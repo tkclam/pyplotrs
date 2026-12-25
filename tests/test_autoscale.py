@@ -189,3 +189,13 @@ def test_sharing_shares_the_axis_itself(change, want):
     assert a.get_xlim() == b.get_xlim()
     assert a.get_xscale() == b.get_xscale()
     assert want is None or a.get_xlim() == pytest.approx(want)
+
+
+@pytest.mark.parametrize("scale", ["linear", "log", "symlog", "logit"])
+def test_an_empty_axis_has_a_usable_view(scale):
+    fig, ax = pp.subplots()
+    ax.set(yscale=scale)
+    lo, hi = ax.get_ylim()
+    t = ax.yaxis.scale.transform
+    assert lo < hi and math.isfinite(t(lo)) and math.isfinite(t(hi))
+    assert len(ax.get_yticks()) >= 2 and fig.to_bytes("svg")

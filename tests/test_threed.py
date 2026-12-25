@@ -271,3 +271,41 @@ def test_the_panes_stand_behind_the_data(elev, azim):
         ]
         got.append({tuple(v > 0 for v in c) for c in near})
     assert len(got) == 3 and all(face in got for face in want)
+
+
+def test_boxes_stand_on_their_base():
+    fig, ax = pp.subplots(projection="3d")
+    ax.bar3d([2], [-0.5], [120], 3, 0.5, 40, color=(200, 100, 40))
+    ax.set(elev=30, azim=-60, **LIMITS)
+    faces = [s for s in shapes(fig) if s.fill == (200, 100, 40, 255)]
+    corners = [(x, y, z) for x in (2, 5) for y in (-0.5, 0) for z in (120, 160)]
+    drawn = {(round(x, 1), round(y, 1)) for s in faces for x, y in s.points}
+    want = expected(fig, 30, -60, corners)
+    assert len(faces) == 6 and all(min(math.dist(p, q) for q in drawn) < 0.1 for p in want)
+    assert all(min(math.dist(p, q) for q in want) < 0.1 for p in drawn)
+    assert {s.stroke for s in faces} == {(130, 65, 26, 255)}  # darker edges tell faces apart
+
+
+def test_surface_cells_take_the_color_of_their_mean_height():
+    fig, ax = pp.subplots(projection="3d")
+    ax.surface([0, 1, 2], [0, 1], [[0, 4, 8], [2, 2, 8]], cmap="viridis")
+    cmap = pp.colormaps.get("viridis")
+    fills = {s.fill for s in shapes(fig) if s.fill and s.fill == s.stroke}
+    assert fills == {cmap(2 / 8), cmap(5.5 / 8)}
+
+
+def test_tick_labels_stand_outside_the_box():
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(elev=30, azim=-60, xlabel="along x", ylabel="along y", zlabel="along z", **LIMITS)
+    measure, size = fig._render().measure, ax.theme.axis_label_size
+    drawn = dict(texts(fig))
+    # Seen from here, x runs along the front left edge, y along the front right, z on the left.
+    for label, p in (("x", (5, -1, 100)), ("y", (10, 0, 100)), ("z", (0, -1, 150))):
+        x, y = drawn[f"along {label}"]
+        e = measure(f"along {label}", size)
+        at = (x + e.width / 2, y - (e.ascent - e.depth) / 2)
+        (edge,), (center,) = (expected(fig, 30, -60, [q]) for q in (p, (5, 0, 150)))
+        away = math.dist(edge, center)
+        distance = 30 if label == "z" else 26
+        want = [b + (b - a) / away * distance for a, b in zip(center, edge, strict=True)]
+        assert at == pytest.approx(want, abs=0.1), label

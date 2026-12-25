@@ -452,18 +452,21 @@ def test_text_is_aligned_to_its_point(ha, va):
         assert at[s] == near(x + dx, y + dy)
 
 
-def test_annotation_arrow_points_from_the_text_to_the_target():
+@pytest.mark.parametrize("va", ["center", "top", "bottom", "baseline"])
+@pytest.mark.parametrize("ha", ["left", "center", "right"])
+def test_annotation_arrow_points_from_the_text_to_the_target(ha, va):
     fig, ax = pp.subplots()
     ax.set(xlim=(0, 10), ylim=(0, 10))
-    ax.annotate("peak", (2, 3), (7, 8))
+    ax.annotate("peak", (2, 3), (7, 8), ha=ha, va=va)
     head = next(s for s in shapes(fig) if s.fill and len(s.points) == 3)
     shaft = next(
         s for s in shapes(fig) if s.stroke and s.points[1] != s.points[0] and near_tip(s, head)
     )
-    target, label = page(ax, 2, 3), page(ax, 7, 8)
+    target, (x, y) = page(ax, 2, 3), dict(texts(fig))["peak"]
     assert head.points[0] == near(*target)
     start = shaft.points[0]
     e = fig._render().measure("peak", ax.theme.axis_label_size)
+    label = (x + e.width / 2, y - (e.ascent - e.depth) / 2)
     # It starts on the box around the text, on the line to its center.
     out = max(
         abs(start[0] - label[0]) / (e.width / 2 + 2), abs(start[1] - label[1]) / (e.height / 2 + 2)
@@ -530,6 +533,11 @@ def test_outliers_stand_over_their_own_box():
     ax.boxplot([[*skewed, -4.5, 10.5], [*skewed, -5.5, 12]], positions=[1, 4], color=RED)
     dots = [data(ax, s.points[0]) for s in red(fig) if s.kind == "marker"]
     assert dots == [near(4, -5.5), near(4, 12)]
+    boxes = [s for s in red(fig) if len(s.points) == 4]
+    assert boxes and all(s.stroke == RED for s in boxes)
+    assert all(
+        40 < s.fill[3] < 90 for s in shapes(fig) if s.fill and s.clipped and len(s.points) == 4
+    )
     assert all(s.stroke == RED and s.fill is None for s in red(fig) if s.kind == "marker")
 
 
@@ -603,3 +611,17 @@ def test_a_pie_shows_its_whole_radius():
     )
     assert min(b[0] for b in bounds) > left and max(b[3] for b in bounds) < bottom
     assert min(b[1] for b in bounds) > top and max(b[2] for b in bounds) < right
+
+
+def test_streamplot_takes_the_grid_as_coordinates_or_as_a_mesh():
+    xs, ys = [0.0, 1.0, 2.0], [5.0, 7.0]
+    u, v = [[1.0] * 3] * 2, [[0.5] * 3] * 2
+
+    def drawn(x, y):
+        fig, ax = pp.subplots()
+        ax.streamplot(x, y, u, v)
+        return fig.to_bytes("svg"), ax.get_ylim()
+
+    svg, (lo, hi) = drawn(xs, ys)
+    assert 4.5 < lo < hi < 7.5
+    assert drawn([xs, xs], [[y] * 3 for y in ys])[0] == svg

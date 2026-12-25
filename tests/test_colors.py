@@ -260,20 +260,25 @@ ALPHA = {
 }
 
 
-def test_every_mark_with_an_alpha_is_covered():
-    takes = {
+@pytest.fixture
+def all_red(monkeypatch):
+    """A colormap named ``_red`` that has no other color."""
+    cmap, find = pp.Colormap.from_colors(["r", "r"]), colormaps.get
+    monkeypatch.setattr(colormaps, "get", lambda c: cmap if c == "_red" else find(c))
+
+
+def takes(option):
+    """The plotting methods that accept ``option``."""
+    return {
         n
         for n, m in inspect.getmembers(pp.Axes, inspect.isfunction)
-        if not n.startswith("_") and "alpha" in inspect.signature(m).parameters
+        if not n.startswith("_") and option in inspect.signature(m).parameters
     }
-    assert takes == {k.split()[0] for k in ALPHA}
 
 
 @pytest.mark.parametrize("name", ALPHA)
-def test_alpha_reaches_the_ink(name, monkeypatch):
-    all_red = pp.Colormap.from_colors(["r", "r"])
-    find = colormaps.get
-    monkeypatch.setattr(colormaps, "get", lambda c: all_red if c == "_red" else find(c))
+def test_alpha_reaches_the_ink(name, all_red):
+    assert takes("alpha") == {k.split()[0] for k in ALPHA}
 
     def alphas(alpha):
         fig, ax = pp.subplots()
@@ -295,3 +300,38 @@ def test_alpha_multiplies_a_translucent_color():
     fig, ax = pp.subplots()
     ax.bar(X, Y, color=(255, 0, 0, 100), alpha=0.5)
     assert {s.fill for s in marks(fig) if s.fill} == {(255, 0, 0, 50)}
+
+
+# -- strokes ----------------------------------------------------------------------------------------------
+
+STROKED = {
+    "line": lambda ax, **kw: ax.line(X, Y, color="r", **kw),
+    "line c": lambda ax, **kw: ax.line(X, Y, c=Y, cmap="_red", simplify=False, **kw),
+    "stairs": lambda ax, **kw: ax.stairs([1, 2], color="r", **kw),
+    "stem": lambda ax, **kw: ax.stem(X, Y, color="r", **kw),
+    "errorbar": lambda ax, **kw: ax.errorbar(X, Y, yerr=1, color="r", **kw),
+    "contour": lambda ax, **kw: ax.contour(GRID, colors="r", **kw),
+    "quiver": lambda ax, **kw: ax.quiver([0], [0], [1], [1], color="r", **kw),
+    "streamplot": lambda ax, **kw: ax.streamplot([0, 1], [0, 1], GRID, GRID, color="r", **kw),
+    "hlines": lambda ax, **kw: ax.hlines([1], 0, 1, color="r", **kw),
+    "vlines": lambda ax, **kw: ax.vlines([1], 0, 1, color="r", **kw),
+    "eventplot": lambda ax, **kw: ax.eventplot([1.0, 2.0], colors="r", **kw),
+    "axhline": lambda ax, **kw: ax.axhline(1, color="r", **kw),
+    "axvline": lambda ax, **kw: ax.axvline(1, color="r", **kw),
+    "axline": lambda ax, **kw: ax.axline((0, 0), (1, 1), color="r", **kw),
+    "polygon": lambda ax, **kw: ax.polygon([(0, 0), (1, 0), (0, 1)], edgecolor="r", **kw),
+    "arrow": lambda ax, **kw: ax.arrow(0, 0, 1, 1, color="r", **kw),
+    "scalebar": lambda ax, **kw: ax.scalebar(x=0.5, color="r", **kw),
+    "bracket": lambda ax, **kw: ax.bracket(0, 1, "", color="r", **kw),
+}
+
+
+@pytest.mark.parametrize("name", STROKED)
+def test_width_and_dashes_reach_the_ink(name, all_red):
+    assert takes("linewidth") == {k.split()[0] for k in STROKED}
+    fig, ax = pp.subplots()
+    dashed = name.split()[0] in takes("linestyle")
+    STROKED[name](ax, linewidth=3, **({"linestyle": "--"} if dashed else {}))
+    strokes = [s for s in shapes(fig) if s.stroke == RED and len(s.points) > 1]
+    assert strokes and all(s.width == 3 for s in strokes)
+    assert any(s.dash for s in strokes) == dashed

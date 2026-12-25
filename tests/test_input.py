@@ -266,3 +266,13 @@ def test_the_engine_colors_values_like_the_norm(norm):
     for v, c in zip(values, out, strict=False):
         assert c == pytest.approx((*cmap(norm(v))[:3], 128), abs=2), v
     assert out[-1][3] == 0  # a missing value has no color
+
+
+@pytest.mark.parametrize("code", "bBhHiIlLqQf")
+def test_typed_arrays_are_read_by_their_own_type(code):
+    def drawn(y):
+        fig, ax = pp.subplots()
+        ax.line([0, 1, 2], y)
+        return fig.to_bytes("svg")
+
+    assert drawn(array.array(code, [1, 3, 2])) == drawn([1.0, 3.0, 2.0])

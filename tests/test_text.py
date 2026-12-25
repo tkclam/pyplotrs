@@ -117,6 +117,7 @@ def test_highlights_and_rules_sit_around_their_run(measure):
     assert svg.index("#ffe89a") < svg.index(">lit<")
     lines = sorted(red(fig), key=lambda s: s.bounds[0])
     under, through = (s.bounds for s in lines)
+    assert all(0.5 < s.width < 3 for s in lines)
     assert (under[1] + under[3]) / 2 > y > (through[1] + through[3]) / 2 > y - 10
     assert under[0] == pytest.approx(dict(texts(fig))["low"][0], abs=0.05)
     assert under[2] == pytest.approx(through[0], abs=0.05)

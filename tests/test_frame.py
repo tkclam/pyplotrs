@@ -85,9 +85,9 @@ def test_ticks_stand_at_their_values_on_curved_scales(scale):
 
 def test_minor_ticks_divide_the_majors():
     fig, ax = pp.subplots()
-    ax.set(xlim=(-0.1, 2.1), xticks=[0, 1, 2], xminor=4, ylim=(1, 1000), yscale="log")
+    ax.set(xlim=(-0.6, 2.6), xticks=[0, 1, 2], xminor=4, ylim=(1, 1000), yscale="log")
     fig.to_bytes("svg")
-    want = [page(ax, v / 4, 1)[0] for v in range(9) if v % 4]
+    want = [page(ax, v / 4, 1)[0] for v in range(-2, 11) if v % 4]
     assert tick_marks(ax, fig, "bottom", 1.5) == pytest.approx(want, abs=0.05)
     want = [page(ax, 0, m * 10**k)[1] for k in range(3) for m in range(2, 10)]
     assert tick_marks(ax, fig, "left", 1.5) == pytest.approx(sorted(want), abs=0.05)
@@ -405,3 +405,47 @@ def test_the_plot_area_can_be_filled():
     (face,) = [s for s in shapes(fig) if s.fill == (9, 99, 199, 255)]
     assert face.bounds == pytest.approx(frame(ax), abs=0.02)
     assert shapes(fig)[0] == face  # below everything else
+
+
+def test_a_broken_axis_keeps_its_minor_ticks():
+    fig, ax = pp.subplots()
+    ax.set(xlim=(0, 10), xbreak=(3, 7), xticks=[0, 1, 2, 8, 9, 10], xminor=2)
+    fig.to_bytes("svg")
+    assert len(tick_marks(ax, fig, "bottom", 1.5)) >= 4
+
+
+@pytest.mark.parametrize("axis", "xy")
+def test_break_marks_cross_the_spine_on_both_sides_of_the_gap(axis):
+    fig, ax = pp.subplots()
+    ax.set(**{f"{axis}lim": (0, 10), f"{axis}break": (3, 7)})
+    slanted = [s for s in lines(fig) if s[0] != s[2] and s[1] != s[3]]
+    left, _, _, bottom = frame(ax)
+    assert len(slanted) == 2 and all(math.dist(s[:2], s[2:]) > 4 for s in slanted)
+    middles = [((a + c) / 2, (b + d) / 2) for a, b, c, d in slanted]
+    along, across, spine = (0, 1, bottom) if axis == "x" else (1, 0, left)
+    assert [m[across] for m in middles] == pytest.approx([spine] * 2, abs=0.02)
+    assert abs(middles[0][along] - middles[1][along]) == pytest.approx(5, abs=0.02)
+
+
+def test_the_shared_multiplier_stays_on_the_page():
+    fig, ax = pp.subplots()
+    ax.line([0, 1], [0, 5e7])
+    ax.set(title="t")
+    measure = fig._render().measure
+    ascent = measure("0", ax.theme.tick_label_size).ascent
+    raised = [y for s, (_, y) in texts(fig) if s in "×10"]
+    top = frame(ax)[1]
+    corner = [y for y in raised if y < top]
+    assert corner and min(corner) - ascent >= 0
+    title = dict(texts(fig))["t"][1]
+    assert measure("t", ax.theme.title_size).ascent <= title < min(corner) - ascent
+
+
+def test_marks_stack_by_zorder_then_by_call():
+    fig, ax = pp.subplots()
+    ax.bar([1], [1], color=RED, zorder=2)
+    ax.bar([1], [2], color="lime")
+    ax.bar([1], [3], color="b")
+    ax.axhline(1, color="k", zorder=-1)
+    drawn = [s.fill or s.stroke for s in shapes(fig) if s.clipped]
+    assert drawn == [(0, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255), RED]

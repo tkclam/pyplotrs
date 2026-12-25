@@ -372,3 +372,13 @@ def test_a_colorbar_clears_the_tick_labels(orientation):
     w, h, rows = decode_png(strip.png)
     colors = {pixel(rows, x, y) for x in range(w) for y in range(h)}
     assert colors == {cs.cmap((i + 0.5) / 3) for i in range(3)}
+
+
+def test_a_colorbar_clears_a_twin_axis():
+    fig, ax = pp.subplots()
+    fig.colorbar(ax.imshow([[0.0, 1.0]], aspect="auto"))
+    ax.twinx().line([0, 1], [5000, 6000])
+    canvas, size = fig._render(), ax.theme.tick_label_size
+    strip = [s for s in shapes(fig) if s.kind == "image"][-1].bounds
+    ends = [x + canvas.measure(s, size).width for s, (x, _) in texts(fig) if s in ("5000", "6000")]
+    assert len(ends) == 2 and max(ends) < strip[0]
