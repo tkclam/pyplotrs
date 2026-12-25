@@ -8,6 +8,7 @@ from typing_extensions import Buffer
 _RGBA = tuple[int, int, int, int]
 _Floats = Sequence[float] | Buffer
 _Bytes = bytes | bytearray | Buffer
+_Rect = tuple[float, float, float, float]
 _Cap = Literal["butt", "round", "square"]
 _Join = Literal["miter", "round", "bevel"]
 
@@ -58,6 +59,7 @@ class Scene:
         tf: Transform | None = None,
         *,
         norm: str = "linear",
+        nearest: bool = False,
         width: float = 1.0,
         dash: Sequence[float] | None = None,
         simplify: float | None = None,
@@ -128,30 +130,55 @@ class Scene:
         rgba: _Bytes,
         width: int,
         height: int,
-        x: float,
-        y: float,
-        w: float,
-        h: float,
+        xs: _Floats,
+        ys: _Floats,
+        tf: Transform | None = None,
         *,
-        flip_x: bool = False,
-        flip_y: bool = False,
+        view: _Rect,
+        nearest: bool = False,
     ) -> None: ...
     def colormapped_image(
         self,
         values: _Floats,
         width: int,
         height: int,
+        xs: _Floats,
+        ys: _Floats,
         lut: _Bytes,
         vmin: float,
         vmax: float,
-        x: float,
-        y: float,
-        w: float,
-        h: float,
+        tf: Transform | None = None,
         *,
+        view: _Rect,
         norm: str = "linear",
-        origin_upper: bool = True,
-        flip_x: bool = False,
+        nearest: bool = False,
+        edge: _RGBA | None = None,
+        edge_width: float = 0.5,
+    ) -> None: ...
+    def bars(
+        self,
+        x0: _Floats,
+        y0: _Floats,
+        x1: _Floats,
+        y1: _Floats,
+        tf: Transform | None = None,
+        *,
+        view: _Rect,
+        fill: _RGBA,
+        separator: _RGBA | None = None,
+    ) -> None: ...
+    def contour_bands(
+        self,
+        values: _Floats,
+        width: int,
+        height: int,
+        xs: _Floats,
+        ys: _Floats,
+        levels: _Floats,
+        fills: _Bytes,
+        tf: Transform | None = None,
+        *,
+        view: _Rect,
     ) -> None: ...
     def text(
         self,
@@ -200,25 +227,39 @@ def peak(xs: _Floats, ys: _Floats, lo: float, hi: float) -> float | None: ...
 def offset_range(
     values: _Floats, offsets: _Floats, two_sided: bool = True
 ) -> tuple[float, float] | None: ...
+def bin_edges(bins: int | _Floats, lo: float, hi: float) -> list[float]: ...
 def histogram(
-    values: _Floats, bins: int, range: tuple[float, float] | None = None, density: bool = False
+    values: _Floats,
+    bins: int | _Floats,
+    range: tuple[float, float] | None = None,
+    density: bool = False,
 ) -> tuple[list[float], list[float]]: ...
 def hist2d(
-    xs: _Floats, ys: _Floats, nx: int, ny: int, xlo: float, xhi: float, ylo: float, yhi: float
+    xs: _Floats,
+    ys: _Floats,
+    xbins: int | _Floats,
+    ybins: int | _Floats,
+    xlo: float,
+    xhi: float,
+    ylo: float,
+    yhi: float,
 ) -> list[float]: ...
 def gaussian_kde(samples: _Floats, grid: _Floats, bandwidth: float) -> list[float]: ...
+def point_ranges(
+    xs: _Floats, ys: _Floats
+) -> tuple[tuple[float, float], tuple[float, float]] | None: ...
 def hexbin(
-    xs: _Floats, ys: _Floats, gridsize: int, xlo: float, xhi: float, ylo: float, yhi: float
+    xs: _Floats, ys: _Floats, gridsize: int, mincount: float
 ) -> tuple[list[tuple[float, float, float]], float, float]: ...
+def grid_axes(xs: _Floats, ys: _Floats, w: int) -> tuple[bytes, bytes] | None: ...
+def cell_span(centers: _Floats, width: int, scale: str) -> tuple[float, float] | None: ...
 def contour_lines(
-    values: _Floats, w: int, h: int, levels: _Floats
-) -> list[tuple[int, bool, list[tuple[float, float]]]]: ...
-def contourf_image(
-    values: _Floats, w: int, h: int, edges: _Floats, band_lut: _Bytes, upsample: int
-) -> tuple[bytes, int, int]: ...
+    values: _Floats, w: int, h: int, xs: _Floats, ys: _Floats, levels: _Floats
+) -> list[tuple[bytes, bytes]]: ...
 def map_colors(
     values: _Floats, lut: _Bytes, vmin: float, vmax: float, norm: str = "linear"
 ) -> bytes: ...
+def color_index(t: float) -> int: ...
 def colormap_table(name: str) -> bytes | None: ...
 def colormap_from_stops(
     stops: Sequence[tuple[float, tuple[int, int, int]]], space: str

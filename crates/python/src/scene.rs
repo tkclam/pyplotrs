@@ -6,18 +6,20 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+use pyplotrs_engine::contour::Field;
 use pyplotrs_engine::draw::{self, Paint, SceneBuilder};
+use pyplotrs_engine::fields::{self, Mesh};
 use pyplotrs_engine::fonts::Fonts;
-use pyplotrs_engine::geometry::Scale;
-use pyplotrs_engine::kernels::ColorMapper;
-use pyplotrs_engine::kurbo::{Affine, Rect};
+use pyplotrs_engine::kurbo::Affine;
 use pyplotrs_engine::math::{self, FaceStyle, FontSet};
 use pyplotrs_engine::render::{pdf, raster, svg};
 use pyplotrs_engine::resample::VECTOR_IMAGE_PPI;
 use pyplotrs_engine::scene::{self as ir, FillRule, Node, PathNode};
 use pyplotrs_engine::text;
 
-use crate::convert::{Bytes, F64s, Rgba, Transform, color, stroke, transform, value_err};
+use crate::convert::{
+    Bytes, F64s, Rgba, Transform, color, mapper, page, stroke, transform, value_err,
+};
 
 /// A figure being drawn: device coordinates are points, y down.
 #[pyclass(module = "pyplotrs._core")]
@@ -100,10 +102,11 @@ impl Scene {
         Ok(())
     }
 
-    /// A polyline colored segment by segment: `values` go through `norm` and
-    /// the 256-entry RGBA `lut`.
-    #[pyo3(signature = (xs, ys, values, lut, vmin, vmax, tf=None, *, norm="linear", width=1.0,
-                        dash=None, simplify=None))]
+    /// A polyline colored by `values` through `norm` and the 256-entry RGBA
+    /// `lut`. There is a value per point (each segment shows their mean or, with
+    /// `nearest`, each half that of its own end) or per segment.
+    #[pyo3(signature = (xs, ys, values, lut, vmin, vmax, tf=None, *, norm="linear", nearest=false,
+                        width=1.0, dash=None, simplify=None))]
     #[allow(clippy::too_many_arguments)]
     fn colored_line(
         &mut self,
@@ -116,21 +119,23 @@ impl Scene {
         vmax: f64,
         tf: Option<&Transform>,
         norm: &str,
+        nearest: bool,
         width: f64,
         dash: Option<Vec<f32>>,
         simplify: Option<f64>,
     ) -> PyResult<()> {
-        if lut.0.len() != 1024 {
+        let n = xs.len();
+        if ys.len() != n || (values.len() != n && values.len() + 1 != n) {
             return Err(PyValueError::new_err(
-                "lut must be 256 RGBA entries (1024 bytes)",
+                "a colored line needs a value per point or per segment",
             ));
         }
+        let mapper = mapper(&lut, vmin, vmax, norm)?;
         let stroke = stroke(Some((0, 0, 0, 255)), width, dash, "round", "round")?
             .expect("a stroke color was given");
         let tf = transform(tf);
         let nodes = py.detach(|| {
-            let mapper = ColorMapper::new(&lut.0, Scale::parse(norm), vmin, vmax);
-            draw::colored_line(&xs, &ys, &values, &tf, &mapper, &lut.0, &stroke, simplify)
+            draw::colored_line(&xs, &ys, &values, &tf, &mapper, nearest, &stroke, simplify)
         });
         for node in nodes {
             self.builder.push(node);
@@ -285,79 +290,154 @@ impl Scene {
         Ok(())
     }
 
-    // -- images ------------------------------------------------------------
+    // -- fields ------------------------------------------------------------
 
-    /// An RGBA image (`width * height * 4` bytes) placed at `(x, y, w, h)`.
-    #[pyo3(signature = (rgba, width, height, x, y, w, h, *, flip_x=false, flip_y=false))]
+    // `view` is the visible part `(x, y, w, h)` of the page. What lies beyond is
+    // cut away; ends outside a scale's domain are drawn up to there.
+
+    /// An RGBA image (`width * height * 4` bytes, row 0 first) whose columns
+    /// and rows lie between the edges `xs` and `ys`.
+    #[pyo3(signature = (rgba, width, height, xs, ys, tf=None, *, view, nearest=false))]
     #[allow(clippy::too_many_arguments)]
     fn image(
         &mut self,
         rgba: Bytes,
         width: usize,
         height: usize,
-        x: f64,
-        y: f64,
-        w: f64,
-        h: f64,
-        flip_x: bool,
-        flip_y: bool,
+        xs: F64s,
+        ys: F64s,
+        tf: Option<&Transform>,
+        view: (f64, f64, f64, f64),
+        nearest: bool,
     ) -> PyResult<()> {
         if rgba.0.len() < width * height * 4 {
             return Err(PyValueError::new_err(
                 "image buffer is smaller than width * height * 4",
             ));
         }
-        let node = draw::image(
-            &rgba.0,
-            width,
-            height,
-            flip_x,
-            flip_y,
-            Rect::new(x, y, x + w, y + h),
-        );
-        self.builder.push(node);
+        let mesh = Mesh {
+            w: width,
+            h: height,
+            xs: &xs,
+            ys: &ys,
+            nearest,
+        };
+        if let Some(node) = mesh.image(&rgba.0, &page(tf, view)) {
+            self.builder.push(node);
+        }
         Ok(())
     }
 
-    /// A row-major grid of values colormapped through `lut` (256 RGBA
-    /// entries) and placed at `(x, y, w, h)`. Row 0 is the top row when
-    /// `origin_upper`.
-    #[pyo3(signature = (values, width, height, lut, vmin, vmax, x, y, w, h, *, norm="linear",
-                        origin_upper=true, flip_x=false))]
+    /// A row-major grid of values colormapped through `norm` and `lut` (256
+    /// RGBA entries). `xs` and `ys` are the edges or centers of its columns and
+    /// rows, or the corners or centers of all cells of a curvilinear mesh.
+    /// `nearest` never averages cells; `edge` draws the lines between them.
+    #[pyo3(signature = (values, width, height, xs, ys, lut, vmin, vmax, tf=None, *, view,
+                        norm="linear", nearest=false, edge=None, edge_width=0.5))]
     #[allow(clippy::too_many_arguments)]
     fn colormapped_image(
         &mut self,
         values: F64s,
         width: usize,
         height: usize,
+        xs: F64s,
+        ys: F64s,
         lut: Bytes,
         vmin: f64,
         vmax: f64,
-        x: f64,
-        y: f64,
-        w: f64,
-        h: f64,
+        tf: Option<&Transform>,
+        view: (f64, f64, f64, f64),
         norm: &str,
-        origin_upper: bool,
-        flip_x: bool,
+        nearest: bool,
+        edge: Option<Rgba>,
+        edge_width: f64,
     ) -> PyResult<()> {
-        if lut.0.len() != 1024 {
+        if values.len() < width * height {
             return Err(PyValueError::new_err(
-                "lut must be 256 RGBA entries (1024 bytes)",
+                "a colormapped image needs width * height values",
             ));
         }
-        let mapper = ColorMapper::new(&lut.0, Scale::parse(norm), vmin, vmax);
-        let node = draw::colormapped_image(
-            &values,
-            width,
-            height,
-            &mapper,
-            &lut.0,
-            origin_upper,
-            flip_x,
-            Rect::new(x, y, x + w, y + h),
-        );
-        self.builder.push(node);
+        let mapper = mapper(&lut, vmin, vmax, norm)?;
+        let page = page(tf, view);
+        let mesh = Mesh {
+            w: width,
+            h: height,
+            xs: &xs,
+            ys: &ys,
+            nearest,
+        };
+        if let Some(node) = mesh.colormapped(&values, &mapper, &page) {
+            self.builder.push(node);
+        }
+        if let Some(stroke) = stroke(edge, edge_width, None, "butt", "round")? {
+            self.builder.push(PathNode {
+                stroke: Some(stroke),
+                ..PathNode::new(mesh.lines(&page))
+            });
+        }
+        Ok(())
+    }
+
+    /// Touching bars from `(x0, y0)` to `(x1, y1)` as one shape. `separator`
+    /// draws a line of that color between bars wide enough for one.
+    #[pyo3(signature = (x0, y0, x1, y1, tf=None, *, view, fill, separator=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn bars(
+        &mut self,
+        x0: F64s,
+        y0: F64s,
+        x1: F64s,
+        y1: F64s,
+        tf: Option<&Transform>,
+        view: (f64, f64, f64, f64),
+        fill: Rgba,
+        separator: Option<Rgba>,
+    ) -> PyResult<()> {
+        let (shape, between) = fields::bars(&x0, &y0, &x1, &y1, &page(tf, view));
+        self.builder.push(PathNode {
+            fill: Some(color(fill)),
+            ..PathNode::new(shape)
+        });
+        if let Some(stroke) = stroke(separator, 0.5, None, "butt", "miter")? {
+            self.builder.push(PathNode {
+                stroke: Some(stroke),
+                ..PathNode::new(between)
+            });
+        }
+        Ok(())
+    }
+
+    /// Filled contours of a row-major grid at the points `(xs, ys)` (a
+    /// coordinate per column and row, or per value). `fills` (RGBA bytes) colors
+    /// the band above each level but the last, painted lowest first and each
+    /// over the one before.
+    #[pyo3(signature = (values, width, height, xs, ys, levels, fills, tf=None, *, view))]
+    #[allow(clippy::too_many_arguments)]
+    fn contour_bands(
+        &mut self,
+        py: Python<'_>,
+        values: F64s,
+        width: usize,
+        height: usize,
+        xs: F64s,
+        ys: F64s,
+        levels: F64s,
+        fills: Bytes,
+        tf: Option<&Transform>,
+        view: (f64, f64, f64, f64),
+    ) -> PyResult<()> {
+        let page = page(tf, view);
+        let rgba = fills.0.chunks_exact(4);
+        let colors: Vec<_> = rgba.map(|c| color((c[0], c[1], c[2], c[3]))).collect();
+        let nodes = py
+            .detach(|| {
+                let field = Field::new(&values, width, height, &xs, &ys)?;
+                fields::contour_bands(&field, &levels, &colors, &page)
+            })
+            .map_err(value_err)?;
+        for node in nodes {
+            self.builder.push(node);
+        }
         Ok(())
     }
 

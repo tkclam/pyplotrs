@@ -26,7 +26,7 @@ reporting are:
   as a bug worth fixing on the same footing. The workspace contains **no
   `unsafe` code** and `unsafe_code = "forbid"` keeps it that way.
 - **Unbounded allocation from an ordinary argument.** A dpi, bin count or
-  upsample factor that makes the process abort rather than raise. Several of
+  grid size that makes the process abort rather than raise. Several of
   these have been fixed; more may exist.
 - **Anything unexpected in a generated file** — an `.html` figure that reaches
   the network, an SVG or PDF that embeds more than the figure's own data.

@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import math
 from array import array
-from collections.abc import Callable, Sequence
-from numbers import Real
+from collections.abc import Callable, Sequence, Sized
+from itertools import pairwise
+from numbers import Integral, Real
 from typing import TYPE_CHECKING, Any, Literal
 
 from . import _core
@@ -36,10 +37,14 @@ from .artists import (
     Bracket,
     ContourSet,
     ErrorBars,
+    FilledContours,
     Group,
+    Hexagons,
+    Histogram,
     Image,
     Key,
     Line,
+    Mesh,
     Polygons,
     Rects,
     RefLine,
@@ -385,15 +390,14 @@ class Axes(AxesBase):
         col = self._color(color, alpha)
         if fill:
             base = 0.0 if baseline is None else baseline
-            art = Rects(
+            art = Histogram(
                 edges[:-1],
                 array("d", [base]) * len(vals),
                 edges[1:],
                 vals,
                 col,
-                col if col[3] == 255 else None,
-                0.5,
                 sticky_y=[base],
+                separate=False,
             )
             return self._add(art, label, zorder)
         lw = self.theme.line_width if linewidth is None else float(linewidth)
@@ -582,24 +586,12 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Rects | Line:
-        """A histogram. ``bins`` is a count or the bin edges."""
-        vals = data.f64(values)
-        if isinstance(bins, int):
-            edges, counts = _core.histogram(vals, bins, range, density)
-        else:
-            edges = sorted(float(b) for b in bins)
-            counts = [0.0] * (len(edges) - 1)
-            import bisect
-
-            for v in vals:
-                if edges[0] <= v <= edges[-1]:
-                    counts[min(bisect.bisect_right(edges, v) - 1, len(counts) - 1)] += 1
-            if density:
-                total = sum(counts)
-                counts = [
-                    c / (total * (edges[i + 1] - edges[i])) if total else 0.0
-                    for i, c in enumerate(counts)
-                ]
+        """A histogram. ``bins`` is a number of equal bins, which span ``range``
+        or else the data, or the bin edges. A value on an edge belongs to the bin
+        above it, except on the last one, as in ``numpy.histogram``."""
+        edges, counts = _core.histogram(
+            data.column(values, "hist(): values"), _bins(bins), range, density
+        )
         if cumulative:
             acc = 0.0
             for i, c in enumerate(counts):
@@ -612,14 +604,12 @@ class Axes(AxesBase):
             return step
         n = len(counts)
         return self._add(
-            Rects(
+            Histogram(
                 data.f64(edges[:-1]),
                 array("d", [0.0]) * n,
                 data.f64(edges[1:]),
                 data.f64(counts),
                 col,
-                self.theme.background,
-                0.5,
                 sticky_y=[0.0],
             ),
             label,
@@ -853,6 +843,7 @@ class Axes(AxesBase):
         extent: tuple[float, float, float, float] | None = None,
         origin: Literal["upper", "lower"] = "upper",
         aspect: Literal["equal", "auto"] = "equal",
+        interpolation: Literal["auto", "nearest"] = "auto",
         alpha: float = 1.0,
         zorder: float = 0.0,
     ) -> Image | RGBImage:
@@ -860,19 +851,28 @@ class Axes(AxesBase):
         ``(h, w, 3|4)`` array of 0-255 integers or 0-1 floats.
 
         By default pixel centers sit on integer coordinates and row 0 is at the top.
+
+        Where several values share a pixel of the output, it shows their mean.
+        For a map of classes, whose means are other classes, turn that off with
+        ``interpolation="nearest"``; a `BoundaryNorm` does so by itself.
         """
-        rgb = _rgb_image(z)
+        if interpolation not in ("auto", "nearest"):
+            raise ValueError(f"interpolation must be 'auto' or 'nearest', got {interpolation!r}")
+        nearest = interpolation == "nearest"
+        rgb = _rgb_image(z, alpha)
         if rgb is not None:
             buf, w, h = rgb
             ext = extent or _default_extent(w, h, origin)
             self._image_axes(ext, aspect)
-            return self._add(RGBImage(buf, w, h, ext, origin), None, zorder)
+            return self._add(RGBImage(buf, w, h, ext, origin, nearest), None, zorder)
         values, w, h = data.grid(z)
         nrm = _norms.get(norm, vmin, vmax).autoscale(values)
         ext = extent or _default_extent(w, h, origin)
         self._image_axes(ext, aspect)
         return self._add(
-            Image(values, w, h, ext, _colormaps.get(cmap), nrm, origin, alpha), None, zorder
+            Image(values, w, h, ext, _colormaps.get(cmap), nrm, origin, alpha, nearest),
+            None,
+            zorder,
         )
 
     def _image_axes(self, extent: tuple[float, float, float, float], aspect: str) -> None:
@@ -895,44 +895,25 @@ class Axes(AxesBase):
         alpha: float = 1.0,
         edgecolor: Color = None,
         zorder: float = 0.0,
-    ) -> Image | Rects:
+    ) -> Mesh:
         """A colored grid. ``pcolormesh(Z)``, or ``pcolormesh(x, y, Z)`` with
-        cell edges (length n+1) or centers (length n)."""
-        xc, yc, values, w, h = _mesh_args(args)
-        xe = xc if len(xc) == w + 1 else data.edges_from_centers(xc)
-        ye = yc if len(yc) == h + 1 else data.edges_from_centers(yc)
-        cm = _colormaps.get(cmap)
-        nrm = _norms.get(norm, vmin, vmax).autoscale(values)
-        lin = isinstance(self.xaxis.scale, _scales.Linear) and isinstance(
-            self.yaxis.scale, _scales.Linear
-        )
-        if lin and data.is_uniform(xe) and data.is_uniform(ye) and edgecolor is None:
-            self.xaxis.margin = self.yaxis.margin = 0.0
-            return self._add(
-                Image(values, w, h, (xe[0], xe[-1], ye[0], ye[-1]), cm, nrm, "lower", alpha),
-                None,
-                zorder,
-            )
-        lut, code = nrm.lut(cm, alpha)
-        fills = _core.map_colors(values, lut, *nrm.limits, code)
-        x0 = data.f64([xe[c] for _ in range(h) for c in range(w)])
-        x1 = data.f64([xe[c + 1] for _ in range(h) for c in range(w)])
-        y0 = data.f64([ye[r] for r in range(h) for _ in range(w)])
-        y1 = data.f64([ye[r + 1] for r in range(h) for _ in range(w)])
-        rects = Rects(
-            x0,
-            y0,
-            x1,
-            y1,
-            (0, 0, 0, 255),
+        cell edges (length n+1) or centers (length n). 2D ``x`` and ``y`` give the
+        corners or centers of all cells, which may then form a curvilinear mesh."""
+        xs, ys, values, w, h, curvilinear = _grid_args("pcolormesh", args, cells=True)
+        self.xaxis.margin = self.yaxis.margin = 0.0
+        mesh = Mesh(
+            values,
+            w,
+            h,
+            xs,
+            ys,
+            _colormaps.get(cmap),
+            _norms.get(norm, vmin, vmax).autoscale(values),
+            alpha,
+            curvilinear,
             None if edgecolor is None else self.theme.color(edgecolor),
-            0.5,
-            fills=fills,
-            sticky_x=[xe[0], xe[-1]],
-            sticky_y=[ye[0], ye[-1]],
         )
-        _as_mappable(rects, cm, nrm, alpha)
-        return self._add(rects, None, zorder)
+        return self._add(mesh, None, zorder)
 
     def contour(
         self,
@@ -946,43 +927,33 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> ContourSet:
         """Contour lines of ``Z`` (``contour(Z)`` or ``contour(x, y, Z)``).
-        ``levels`` is a count hint (levels land on round numbers) or the values."""
-        xc, yc, values, w, h = _mesh_args(args)
+        ``levels`` is a count hint (levels land on round numbers) or the values.
+        Lines are colored by level through ``cmap``, unless ``colors`` gives one
+        color for all or a list to cycle through. 2D ``x`` and ``y`` may describe a
+        curvilinear grid."""
+        xs, ys, values, w, h, _ = _grid_args("contour", args, cells=False)
         lv = data.levels(values, levels, filled=False)
         cm = _colormaps.get(cmap or "viridis")
-        nrm = _norms.Norm(min(lv), max(lv)) if lv else _norms.Norm(0.0, 1.0)
-        if colors is None and cmap is None:
-            line_colors = [self._color(None)] * len(lv)
-        elif colors is not None:
-            cs = [colors] if isinstance(colors, str) or _is_color_tuple(colors) else list(colors)
-            line_colors = [self.theme.color(cs[i % len(cs)]) for i in range(len(lv))]
-        else:
+        nrm = _norms.Norm().autoscale(data.f64(lv))
+        if colors is None:
             line_colors = [cm(nrm(v)) for v in lv]
-        children: list[Artist] = []
-        for li, closed, pts in _core.contour_lines(values, w, h, data.f64(lv)):
-            px = [data.interp(xc, p[0]) for p in pts]
-            py = [data.interp(yc, p[1]) for p in pts]
-            if closed:
-                px.append(px[0])
-                py.append(py[0])
-            children.append(
-                Line(
-                    data.f64(px),
-                    data.f64(py),
-                    line_colors[li],
-                    linewidth,
-                    check_linestyle(linestyle),
-                    simplify=False,
-                )
+        else:
+            cs = [colors] if isinstance(colors, str) or is_number_color(colors) else list(colors)
+            line_colors = [self.theme.color(cs[i % len(cs)]) for i in range(len(lv))]
+        lines = _core.contour_lines(values, w, h, xs, ys, data.f64(lv))
+        children: list[Artist] = [
+            Line(
+                array("d", px),
+                array("d", py),
+                color,
+                linewidth,
+                check_linestyle(linestyle),
+                simplify=False,
             )
-        cs_ = ContourSet(
-            children,
-            Key("line", line_colors[len(lv) // 2] if lv else (0, 0, 0, 255), linewidth),
-            lv,
-            cm,
-            nrm,
-        )
-        return self._add(cs_, label, zorder)
+            for (px, py), color in zip(lines, line_colors, strict=True)
+        ]
+        key = Key("line", line_colors[len(lv) // 2] if lv else (0, 0, 0, 255), linewidth)
+        return self._add(ContourSet(children, key, lv, cm, nrm), label, zorder)
 
     def contourf(
         self,
@@ -990,52 +961,43 @@ class Axes(AxesBase):
         levels: int | Sequence[float] | None = None,
         cmap: Cmap = "viridis",
         alpha: float = 1.0,
-        upsample: int = 8,
         zorder: float = 0.0,
-    ) -> ContourSet:
-        """Filled contours of ``Z``, one color per band between levels."""
-        xc, yc, values, w, h = _mesh_args(args)
+    ) -> FilledContours:
+        """Filled contours of ``Z``, one color per band between levels. A value on
+        a level belongs to the band above it, except on the last one. Takes the
+        same grids and ``levels`` as `contour`."""
+        xs, ys, values, w, h, _ = _grid_args("contourf", args, cells=False)
         edges = data.levels(values, levels, filled=True)
-        cm = _colormaps.get(cmap)
-        nrm = _norms.BoundaryNorm(edges) if len(edges) >= 2 else _norms.Norm(0.0, 1.0)
-        nb = max(len(edges) - 1, 1)
-        band_lut = b"".join(bytes(with_alpha(cm((i + 0.5) / nb), alpha)) for i in range(nb))
-        rgba, ow, oh = _core.contourf_image(
-            values, w, h, data.f64(edges), band_lut, max(1, upsample)
-        )
         self.xaxis.margin = self.yaxis.margin = 0.0
-        img = RGBImage(rgba, ow, oh, (xc[0], xc[-1], yc[0], yc[-1]))
-        cs_ = ContourSet([img], Key("patch", cm(0.5)), edges, cm, nrm, alpha)
-        return self._add(cs_, None, zorder)
+        cm, nrm = _colormaps.get(cmap), _norms.BoundaryNorm(edges)
+        bands = FilledContours(values, w, h, xs, ys, edges, cm, nrm, alpha)
+        return self._add(bands, None, zorder)
 
     def hist2d(
         self,
         x: Any,
         y: Any,
         *,
-        bins: int | tuple[int, int] = 20,
+        bins: int | Sequence[Any] = 20,
         range: tuple[Range, Range] | None = None,
         cmap: Cmap = "viridis",
         norm: NormLike = None,
         vmin: float | None = None,
         vmax: float | None = None,
         zorder: float = 0.0,
-    ) -> Image:
-        """A 2D histogram shown as an image."""
+    ) -> Mesh:
+        """A 2D histogram shown as an image. ``bins`` is a number of bins or the
+        bin edges, for both axes or as a pair ``(x, y)``."""
         xs, ys = self._xy("hist2d", x, y)
-        nx, ny = (bins, bins) if isinstance(bins, int) else bins
-        (xlo, xhi), (ylo, yhi) = range or (
-            _core.finite_range(xs) or (0, 1),
-            _core.finite_range(ys) or (0, 1),
-        )
-        counts = data.f64(_core.hist2d(xs, ys, nx, ny, xlo, xhi, ylo, yhi))
+        pair = bins if isinstance(bins, Sized) and len(bins) == 2 else (bins, bins)
+        nx, ny = _bins(pair[0]), _bins(pair[1])
+        xr, yr = range or _core.point_ranges(xs, ys) or ((0.0, 1.0), (0.0, 1.0))
+        counts = data.f64(_core.hist2d(xs, ys, nx, ny, *xr, *yr))
+        xe, ye = data.f64(_core.bin_edges(nx, *xr)), data.f64(_core.bin_edges(ny, *yr))
         self.xaxis.margin = self.yaxis.margin = 0.0
         nrm = _norms.get(norm, vmin, vmax).autoscale(counts)
-        return self._add(
-            Image(counts, nx, ny, (xlo, xhi, ylo, yhi), _colormaps.get(cmap), nrm, "lower"),
-            None,
-            zorder,
-        )
+        mesh = Mesh(counts, len(xe) - 1, len(ye) - 1, xe, ye, _colormaps.get(cmap), nrm)
+        return self._add(mesh, None, zorder)
 
     def hexbin(
         self,
@@ -1049,28 +1011,22 @@ class Axes(AxesBase):
         vmax: float | None = None,
         mincount: int = 1,
         zorder: float = 0.0,
-    ) -> Polygons:
+    ) -> Hexagons:
         """Hexagonal binning of points, colored by count."""
         xs, ys = self._xy("hexbin", x, y)
-        (xlo, xhi), (ylo, yhi) = _core.finite_range(xs) or (0, 1), _core.finite_range(ys) or (0, 1)
-        cells, sx, sy = _core.hexbin(xs, ys, gridsize, xlo, xhi, ylo, yhi)
-        cells = [c for c in cells if c[2] >= mincount]
+        cells, sx, sy = _core.hexbin(xs, ys, data.count("gridsize", gridsize), mincount)
         counts = data.f64([c[2] for c in cells])
-        cm = _colormaps.get(cmap)
-        nrm = _norms.get(norm, vmin, vmax).autoscale(counts)
-        lut, code = nrm.lut(cm)
-        fills = _core.map_colors(counts, lut, *nrm.limits, code)
-        offsets = [
-            (sx * math.cos(a), sy * math.sin(a) * 2 / 3)
-            for a in (math.pi / 6 + k * math.pi / 3 for k in range(6))
-        ]
         hx, hy = array("d"), array("d")
         for cx, cy, _ in cells:
-            hx.extend(cx + ox for ox, _ in offsets)
-            hy.extend(cy + oy for _, oy in offsets)
-        poly = Polygons(hx, hy, [6] * len(cells), None, fills=fills)
-        _as_mappable(poly, cm, nrm, 1.0)
-        return self._add(poly, None, zorder)
+            hx.extend((cx, cx + sx / 2, cx + sx / 2, cx, cx - sx / 2, cx - sx / 2))
+            hy.extend(
+                (cy - sy / 3, cy - sy / 6, cy + sy / 6, cy + sy / 3, cy + sy / 6, cy - sy / 6)
+            )
+        nrm = _norms.get(norm, vmin, vmax).autoscale(counts)
+        tiles = Hexagons(
+            hx, hy, [6] * len(cells), None, values=counts, cmap=_colormaps.get(cmap), norm=nrm
+        )
+        return self._add(tiles, None, zorder)
 
     def quiver(
         self,
@@ -1110,12 +1066,13 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Group:
         """Streamlines of the vector field ``(u, v)`` on the grid ``x``, ``y``."""
-        xc = [float(t) for t in (x[0] if data.is_2d(x) else x)]
-        yc = [float(t) for t in ([r[0] for r in y] if data.is_2d(y) else y)]
-        uu, w, h = data.grid(u, "u")
+        xs, ys, uu, w, h, curvilinear = _grid_args("streamplot", (x, y, u), cells=False)
         vv, w2, h2 = data.grid(v, "v")
-        if (w, h) != (w2, h2) or (len(xc), len(yc)) != (w, h):
-            raise ValueError("streamplot() needs u and v of shape (len(y), len(x))")
+        if (w, h) != (w2, h2):
+            raise ValueError(f"streamplot() needs u and v of one shape; got {h}x{w} and {h2}x{w2}")
+        if curvilinear:
+            raise ValueError("streamplot() needs a grid of straight rows and columns")
+        xc, yc = list(xs), list(ys)
         col = self._color(color)
         parts: list[Artist] = []
         heads = ([], [], [], [])
@@ -1925,10 +1882,6 @@ def _default_extent(w: int, h: int, origin: str) -> tuple[float, float, float, f
     return (-0.5, w - 0.5, -0.5, h - 0.5)
 
 
-def _is_color_tuple(c: Any) -> bool:
-    return isinstance(c, tuple) and len(c) in (3, 4) and all(isinstance(v, (int, float)) for v in c)
-
-
 def _flat(a: Any) -> Any:
     if data.is_2d(a):
         values, _, _ = data.grid(a)
@@ -1936,59 +1889,112 @@ def _flat(a: Any) -> Any:
     return a
 
 
-def _mesh_args(args: tuple[Any, ...]) -> tuple[list[float], list[float], Any, int, int]:
-    """``(Z)`` or ``(x, y, Z)`` as x coordinates, y coordinates and the grid."""
-    if len(args) == 1:
-        values, w, h = data.grid(args[0])
-        return [float(i) for i in range(w)], [float(i) for i in range(h)], values, w, h
-    if len(args) != 3:
-        raise TypeError("expected (Z) or (x, y, Z)")
-    x, y, z = args
-    values, w, h = data.grid(z)
-    xc = [float(v) for v in (data.f64(x[0]) if data.is_2d(x) else data.f64(x))]
-    yc = [float(v) for v in (data.f64([r[0] for r in y]) if data.is_2d(y) else data.f64(y))]
-    if len(xc) not in (w, w + 1) or len(yc) not in (h, h + 1):
-        raise ValueError(
-            f"x and y must match Z's shape {h}x{w} (as centers or edges); "
-            f"got {len(xc)} x and {len(yc)} y values"
-        )
-    return xc, yc, values, w, h
+def _bins(bins: Any) -> Any:
+    """A number of bins, or bin edges in order."""
+    if isinstance(bins, Sized):
+        return data.f64(sorted(data.column(bins, "bins")))
+    return data.count("bins", bins)
 
 
-def _rgb_image(z: Any) -> tuple[bytes, int, int] | None:
-    """``(rgba, w, h)`` if ``z`` is an ``(h, w, 3|4)`` image, else None."""
-    shape = getattr(z, "shape", None)
-    if shape is not None:
-        if len(shape) != 3:
-            return None
-        h, w, c = shape
-        flat = z.reshape(-1)
-        is_float = getattr(z.dtype, "kind", "") == "f"
-        vals = (flat * 255.0 if is_float else flat).clip(0, 255).astype("uint8").tolist()
+def _grid_args(
+    mark: str, args: tuple[Any, ...], *, cells: bool
+) -> tuple[Any, Any, Any, int, int, bool]:
+    """``(Z)`` or ``(x, y, Z)`` as ``(x, y, values, w, h, curvilinear)``.
+
+    Coordinates belong to the values. If those are ``cells``, they may also be
+    the edges between them, one more. On a curvilinear grid there is a pair of
+    coordinates per value (or corner), row by row; 2D ``x`` and ``y`` that only
+    repeat one row and one column are reduced to those.
+    """
+    if len(args) not in (1, 3):
+        raise TypeError(f"{mark}() takes (Z) or (x, y, Z), got {len(args)} arguments")
+    values, w, h = data.grid(args[-1])
+    if not cells and (w < 2 or h < 2):
+        raise ValueError(f"{mark}() needs a grid of at least 2x2 values, got {h}x{w}")
+    x, y = args[:-1] or (range(w), range(h))
+    if data.is_2d(x) and data.is_2d(y):
+        (xs, nx, ny), (ys, nx2, ny2) = data.grid(x, "x"), data.grid(y, "y")
+        if (nx, ny) != (nx2, ny2):
+            raise ValueError(f"2D x and y need the same shape; got {ny}x{nx} and {ny2}x{nx2}")
+        axes = _core.grid_axes(xs, ys, nx)
+        if axes is None:
+            if (nx, ny) != (w, h) and not (cells and (nx, ny) == (w + 1, h + 1)):
+                raise ValueError(f"2D x and y must match the {h}x{w} values; got {ny}x{nx}")
+            if cells and min(nx, ny) < 2:
+                raise ValueError(f"{mark}() needs the corners of cells in a single row or column")
+            return xs, ys, values, w, h, True
+        xs, ys = array("d", axes[0]), array("d", axes[1])
+    elif data.is_2d(x) or data.is_2d(y):
+        raise ValueError(f"{mark}() needs x and y both 1D or both 2D")
     else:
-        try:
-            first = z[0][0]
-        except (TypeError, IndexError):
+        xs, ys = data.column(x, "x"), data.column(y, "y")
+    out = []
+    for name, c, n in (("x", xs, w), ("y", ys, h)):
+        if len(c) != n and not (cells and len(c) == n + 1):
+            edges = f" (or {n + 1} edges)" if cells else ""
+            raise ValueError(
+                f"{name} must have {n} values{edges} to match the {h}x{w} grid, got {len(c)}"
+            )
+        steps = [b - a for a, b in pairwise(c)]
+        up = not steps or steps[0] > 0
+        if not all(0 < (s if up else -s) < math.inf for s in steps) or not all(
+            map(math.isfinite, c[:1])
+        ):
+            raise ValueError(f"{name} must be finite and strictly increasing or decreasing")
+        out.append(data.f64([c[0] - 0.5, c[0] + 0.5]) if cells and len(c) == 1 else c)
+    return out[0], out[1], values, w, h, False
+
+
+def _rgb_image(z: Any, alpha: float) -> tuple[bytes, int, int] | None:
+    """``(rgba, w, h)`` if ``z`` is an ``(h, w, 3|4)`` image, else None. Pixels
+    with a missing channel are transparent."""
+    z = data.unwrap(z)
+    if getattr(z, "shape", None) is not None:
+        if len(z.shape) != 3:
             return None
-        if not hasattr(first, "__len__"):
-            return None
-        h, w, c = len(z), len(z[0]), len(first)
-        is_float = any(isinstance(v, float) for v in first)
-        vals = [
-            min(255, max(0, round(v * 255 if is_float else v)))
-            for row in z
-            for px in row
-            for v in px
-        ]
+        import numpy as np
+
+        z = np.ma.asarray(z)
+        h, w, c = z.shape
+        _check_channels(c)
+        whole = z.dtype.kind in "iu"
+        if whole and z.count() and (z.min() < 0 or z.max() > 255):
+            raise ValueError(_RGB_RANGE)
+        px = z.astype(float).filled(math.nan) * (1.0 if whole else 255.0)
+        out = np.full((h, w, 4), 255.0)
+        out[..., :c] = px.clip(0, 255)
+        out[..., 3] *= alpha
+        out[np.isnan(out).any(-1)] = 0.0
+        return np.rint(out).astype("uint8").tobytes(), w, h
+    try:
+        first = z[0][0]
+    except (TypeError, IndexError):
+        return None
+    if not hasattr(first, "__len__"):
+        return None
+    h, w, c = len(z), len(z[0]), len(first)
+    _check_channels(c)
+    if any(len(row) != w or any(len(px) != c for px in row) for row in z):
+        raise ValueError("every row of an RGB image needs as many pixels, of as many channels")
+    whole = all(type(v) is not bool and isinstance(v, Integral) for r in z for px in r for v in px)
+    if whole and not all(0 <= v <= 255 for r in z for px in r for v in px):
+        raise ValueError(_RGB_RANGE)
+    k = 1.0 if whole else 255.0
+    buf = bytearray()
+    for row in z:
+        for px in row:
+            if any(v != v for v in px):
+                buf += bytes(4)
+                continue
+            level = [min(255.0, max(0.0, v * k)) for v in px] + [255.0] * (4 - c)
+            level[3] *= alpha
+            buf += bytes(round(v) for v in level)
+    return bytes(buf), w, h
+
+
+_RGB_RANGE = "the integers of an RGB image must be 0 to 255; scale other data to floats from 0 to 1"
+
+
+def _check_channels(c: int) -> None:
     if c not in (3, 4):
         raise ValueError(f"an RGB image needs 3 or 4 channels, got {c}")
-    if c == 3:
-        out = bytearray()
-        for i in range(0, len(vals), 3):
-            out += bytes((vals[i], vals[i + 1], vals[i + 2], 255))
-        return bytes(out), w, h
-    return bytes(vals), w, h
-
-
-def _as_mappable(artist: Any, cmap: _colormaps.Colormap, norm: _norms.Norm, alpha: float) -> None:
-    artist.cmap, artist.norm, artist.alpha = cmap, norm, alpha

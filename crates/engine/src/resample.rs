@@ -7,12 +7,15 @@
 //! grid they will occupy, with a separable box filter: an area average when
 //! reducing, and a copy with one antialiased pixel at block edges when
 //! magnifying. The backend's own filter then has a near 1:1 copy to do.
+//! This is also what puts samples that are not evenly spaced (see [`Cells`])
+//! where they belong.
 //!
-//! [`target_grid`] picks the grid for raster output and [`vector_grid`] for
-//! PDF/SVG, where the viewer's filter smooths and so magnified axes are
-//! resampled too.
+//! [`ImageData::raster_grid`] picks the grid for raster output and
+//! [`ImageData::vector_grid`] for PDF/SVG, where the viewer's filter smooths
+//! and so magnified axes are resampled too.
 
-use crate::scene::ImageData;
+use crate::kernels::color_index;
+use crate::scene::{Cells, ImageData};
 
 /// Default resolution, in pixels per inch, of images embedded in PDF and SVG.
 /// Matches the default PNG dpi; `Figure.save(dpi=...)` overrides it.
@@ -22,12 +25,8 @@ pub const VECTOR_IMAGE_PPI: f64 = 200.0;
 /// larger target is scaled down, keeping the aspect ratio.
 const MAX_GRID_PIXELS: f64 = 16.0e6;
 
-/// Round a target to whole pixels, capping the total, and report `None` when
-/// it lands back on the source grid and there is nothing to do.
-fn settle(src_w: u32, src_h: u32, w: f64, h: f64) -> Option<(u32, u32)> {
-    if src_w == 0 || src_h == 0 {
-        return None;
-    }
+/// Round a target to whole pixels, capping the total; `None` if it is empty.
+fn whole(w: f64, h: f64) -> Option<(u32, u32)> {
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return None;
     }
@@ -38,8 +37,7 @@ fn settle(src_w: u32, src_h: u32, w: f64, h: f64) -> Option<(u32, u32)> {
         w = (w * k).round().max(1.0);
         h = (h * k).round().max(1.0);
     }
-    let (w, h) = (w as u32, h as u32);
-    (w != src_w || h != src_h).then_some((w, h))
+    Some((w as u32, h as u32))
 }
 
 /// Magnification beyond which raster output skips resampling: nearest-neighbor
@@ -58,21 +56,9 @@ fn raster_axis(src: u32, dst_px: f64) -> f64 {
     dst_px
 }
 
-/// The grid to resample a `src_w` x `src_h` image onto when it is drawn
-/// `dst_w` x `dst_h` device pixels across, or `None` if nothing is gained.
-pub fn target_grid(src_w: u32, src_h: u32, dst_w: f64, dst_h: f64) -> Option<(u32, u32)> {
-    settle(
-        src_w,
-        src_h,
-        raster_axis(src_w, dst_w),
-        raster_axis(src_h, dst_h),
-    )
-}
-
 /// How many samples one axis should carry in a vector backend, for a source of
-/// `src` samples drawn across `dst_pt` points.
-fn vector_axis(src: u32, dst_pt: f64, ppi: f64) -> f64 {
-    let grid = dst_pt * ppi / 72.0;
+/// `src` samples drawn across `grid` pixels, `per_pt` to a point.
+fn vector_axis(src: u32, grid: f64, per_pt: f64) -> f64 {
     if f64::from(src) > grid {
         // Reducing. Always worth it: it is what stops the viewer decimating,
         // and it makes the embedded image smaller rather than larger.
@@ -80,62 +66,135 @@ fn vector_axis(src: u32, dst_pt: f64, ppi: f64) -> f64 {
     }
     // Magnifying costs bytes, so stop once the source has a sample per point:
     // the viewer's smear is then thinner than any line on the page.
-    if src <= 1 || f64::from(src) >= dst_pt {
+    if src <= 1 || f64::from(src) >= grid / per_pt {
         return f64::from(src);
     }
     grid
 }
 
-/// The pixel grid a **vector** backend should embed for an image drawn across
-/// `dst_w` x `dst_h` **points**, or `None` to embed the source unchanged.
-///
-/// Each axis decides for itself, so the tall case this module exists for -
-/// hundreds of rows reduced onto a short page span, four columns stretched
-/// across a wide one - reduces one axis and magnifies the other in one pass.
-pub fn vector_grid(src_w: u32, src_h: u32, dst_w: f64, dst_h: f64, ppi: f64) -> Option<(u32, u32)> {
-    let ppi = if ppi.is_finite() && ppi > 0.0 {
-        ppi
-    } else {
-        VECTOR_IMAGE_PPI
-    };
-    settle(
-        src_w,
-        src_h,
-        vector_axis(src_w, dst_w, ppi),
-        vector_axis(src_h, dst_h, ppi),
-    )
+impl ImageData {
+    /// The grid to resample onto when the image is drawn `dst_w` x `dst_h`
+    /// device pixels across, or `None` to copy its samples as they are.
+    pub fn raster_grid(&self, dst_w: f64, dst_h: f64) -> Option<(u32, u32)> {
+        self.grid(dst_w, dst_h, raster_axis)
+    }
+
+    /// The pixel grid a **vector** backend should embed for an image drawn
+    /// across `dst_w` x `dst_h` **points**, or `None` to embed the source
+    /// unchanged.
+    ///
+    /// Each axis decides for itself, so the tall case this module exists for -
+    /// hundreds of rows reduced onto a short page span, four columns stretched
+    /// across a wide one - reduces one axis and magnifies the other in one pass.
+    pub fn vector_grid(&self, dst_w: f64, dst_h: f64, ppi: f64) -> Option<(u32, u32)> {
+        let ppi = if ppi.is_finite() && ppi > 0.0 {
+            ppi
+        } else {
+            VECTOR_IMAGE_PPI
+        };
+        let k = ppi / 72.0;
+        self.grid(dst_w * k, dst_h * k, |src, px| vector_axis(src, px, k))
+    }
+
+    fn grid(&self, w: f64, h: f64, axis: impl Fn(u32, f64) -> f64) -> Option<(u32, u32)> {
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+        match self.cells {
+            Cells::Even => whole(axis(self.width, w), axis(self.height, h))
+                .filter(|&grid| grid != (self.width, self.height)),
+            _ => whole(w, h),
+        }
+    }
+
+    /// This image as evenly spaced samples on a `w` x `h` grid. A colormapped
+    /// image (one carrying a [`crate::scene::ColorField`]) resamples its
+    /// **data** and then applies the colormap, so every output pixel is a color
+    /// on the colormap; averaging colors would invent some that are not on the
+    /// colorbar. Anything else resamples its pixels.
+    pub fn resampled_to(&self, w: u32, h: u32) -> ImageData {
+        let taps = |src: u32, dst: u32, edges: Option<&Vec<f64>>| {
+            let edges: Vec<f64> = match edges {
+                Some(edges) => edges.iter().map(|e| e * f64::from(dst)).collect(),
+                None => even_edges(src, dst),
+            };
+            Taps::new(&edges, dst, self.nearest)
+        };
+        let (ex, ey) = match &self.cells {
+            Cells::Grid { xs, ys } => (Some(&**xs), Some(&**ys)),
+            _ => (None, None),
+        };
+        let rgba = match (&self.field, &self.cells) {
+            (Some(field), Cells::Quads { xs, ys }) => {
+                let fine = if self.nearest { 1 } else { supersampling(w, h) };
+                let size = (self.width as usize, self.height as usize);
+                let t = paint_quads(&field.t, size, xs, ys, (w * fine, h * fine));
+                resample_field(
+                    &t,
+                    &taps(w * fine, w, None),
+                    &taps(h * fine, h, None),
+                    &field.lut,
+                )
+            }
+            (Some(field), _) => resample_field(
+                &field.t,
+                &taps(self.width, w, ex),
+                &taps(self.height, h, ey),
+                &field.lut,
+            ),
+            (None, _) => resample_rgba(
+                &self.rgba,
+                &taps(self.width, w, ex),
+                &taps(self.height, h, ey),
+            ),
+        };
+        ImageData::from_rgba8(rgba, w, h)
+    }
+}
+
+/// The edges of `src` equal cells across `dst` pixels.
+fn even_edges(src: u32, dst: u32) -> Vec<f64> {
+    let s = f64::from(dst) / f64::from(src);
+    (0..=src).map(|i| f64::from(i) * s).collect()
 }
 
 /// The source samples feeding each destination sample along one axis, with
 /// their weights.
-struct AxisTaps {
+struct Taps {
+    src: usize,
     /// `taps[offsets[j]..offsets[j + 1]]` feeds destination sample `j`.
     offsets: Vec<u32>,
     /// `(source index, weight)`, the weights for one destination summing to 1.
     taps: Vec<(u32, f32)>,
 }
 
-impl AxisTaps {
-    /// Box-filter weights mapping `src` samples onto `dst`: destination sample
-    /// `j` covers the source interval `[j*s, (j+1)*s)` for `s = src/dst`, and
-    /// each source sample is weighted by how much of that interval it holds.
-    fn box_filter(src: u32, dst: u32) -> Self {
-        let s = f64::from(src) / f64::from(dst);
+impl Taps {
+    /// Box-filter weights mapping cells between `edges` (increasing, in
+    /// destination pixels) onto `dst` pixels: each cell counts by how much of
+    /// the pixel it covers. With `nearest`, the cell at the pixel's center
+    /// counts alone.
+    fn new(edges: &[f64], dst: u32, nearest: bool) -> Self {
+        let src = edges.len() - 1;
         let mut offsets = Vec::with_capacity(dst as usize + 1);
-        let mut taps = Vec::with_capacity((dst as usize) * (s.ceil() as usize + 1));
+        let mut taps: Vec<(u32, f32)> = Vec::with_capacity(src + 2 * dst as usize);
         offsets.push(0);
+        let mut first = 0;
         for j in 0..dst {
-            let lo = f64::from(j) * s;
-            let hi = lo + s;
-            let first = (lo.floor() as u32).min(src - 1);
-            let last = (hi.ceil() as u32).clamp(first + 1, src);
+            let (lo, hi) = (f64::from(j), f64::from(j) + 1.0);
+            let from = if nearest { lo + 0.5 } else { lo };
+            while first + 1 < src && edges[first + 1] <= from {
+                first += 1;
+            }
             let start = taps.len();
             let mut total = 0.0;
-            for i in first..last {
-                let overlap = hi.min(f64::from(i) + 1.0) - lo.max(f64::from(i));
-                if overlap > 0.0 {
-                    taps.push((i, overlap as f32));
-                    total += overlap;
+            if !nearest {
+                for i in (first..src).take_while(|&i| edges[i] < hi) {
+                    let overlap = hi.min(edges[i + 1]) - lo.max(edges[i]);
+                    // Slivers are rounding noise in the edges.
+                    if overlap > 1e-6 {
+                        taps.push((i as u32, overlap as f32));
+                        total += overlap;
+                    }
                 }
             }
             if total > 0.0 {
@@ -144,18 +203,77 @@ impl AxisTaps {
                     tap.1 *= inv;
                 }
             } else {
-                // Unreachable for a positive scale, but a degenerate tap list
-                // would silently blank the sample rather than fail loudly.
-                taps.push((first, 1.0));
+                taps.push((first as u32, 1.0));
             }
             offsets.push(taps.len() as u32);
         }
-        Self { offsets, taps }
+        Self { src, offsets, taps }
+    }
+
+    /// The number of destination samples.
+    fn dst(&self) -> usize {
+        self.offsets.len() - 1
     }
 
     fn of(&self, j: usize) -> &[(u32, f32)] {
         &self.taps[self.offsets[j] as usize..self.offsets[j + 1] as usize]
     }
+}
+
+/// How many samples per output pixel and axis to paint curved cells at, before
+/// averaging them: enough for smooth edges, fewer on a grid so large that the
+/// edges are smooth anyway.
+fn supersampling(w: u32, h: u32) -> u32 {
+    let pixels = f64::from(w) * f64::from(h);
+    let fits = |s: &u32| pixels * f64::from(s * s) <= MAX_GRID_PIXELS;
+    [4, 2].into_iter().find(fits).unwrap_or(1)
+}
+
+/// The values `t` of a `w x h` mesh of quadrilaterals, sampled at the centers
+/// of a `dw x dh` grid; NaN where there is no cell. Cells that share an edge
+/// share its rounding too, so no sample falls between them or into both.
+fn paint_quads(
+    t: &[f32],
+    (w, h): (usize, usize),
+    xs: &[f64],
+    ys: &[f64],
+    (dw, dh): (u32, u32),
+) -> Vec<f32> {
+    let (sx, sy) = (f64::from(dw), f64::from(dh));
+    let mut out = vec![f32::NAN; dw as usize * dh as usize];
+    // The first sample whose center lies at or past `v`.
+    let sample = |v: f64, n: f64| (v - 0.5).ceil().clamp(0.0, n) as usize;
+    for (cell, &value) in t.iter().enumerate().take(w * h) {
+        if value.is_nan() {
+            continue;
+        }
+        let a = cell + cell / w;
+        let quad = [a, a + 1, a + w + 2, a + w + 1].map(|i| (xs[i] * sx, ys[i] * sy));
+        if quad.iter().any(|p| !(p.0.is_finite() && p.1.is_finite())) {
+            continue;
+        }
+        let top = quad.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let bottom = quad.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+        for row in sample(top, sy)..sample(bottom, sy) {
+            let y = row as f64 + 0.5;
+            let mut cuts = [f64::INFINITY; 4];
+            for s in 0..4 {
+                let (mut p, mut q) = (quad[s], quad[(s + 1) % 4]);
+                if p.1 > q.1 {
+                    (p, q) = (q, p);
+                }
+                if p.1 <= y && y < q.1 {
+                    cuts[s] = p.0 + (y - p.1) / (q.1 - p.1) * (q.0 - p.0);
+                }
+            }
+            cuts.sort_unstable_by(f64::total_cmp);
+            for span in cuts.chunks_exact(2).filter(|c| c[1].is_finite()) {
+                let line = row * dw as usize;
+                out[line + sample(span[0], sx)..line + sample(span[1], sx)].fill(value);
+            }
+        }
+    }
+    out
 }
 
 /// Read pixel `i` as premultiplied RGBA, with alpha kept on a 0..255 scale.
@@ -174,19 +292,6 @@ fn premultiplied(src: &[u8], i: usize) -> [f32; 4] {
         f32::from(p[2]) * k,
         a,
     ]
-}
-
-fn plane_pixel(plane: &[f32], i: usize) -> [f32; 4] {
-    [
-        plane[i * 4],
-        plane[i * 4 + 1],
-        plane[i * 4 + 2],
-        plane[i * 4 + 3],
-    ]
-}
-
-fn store_plane(plane: &mut [f32], i: usize, p: [f32; 4]) {
-    plane[i * 4..i * 4 + 4].copy_from_slice(&p);
 }
 
 /// Undo [`premultiplied`], writing the straight RGBA8 the IR carries.
@@ -208,233 +313,83 @@ fn store_straight(out: &mut [u8], i: usize, p: [f32; 4]) {
     o[3] = (a + 0.5).clamp(0.0, 255.0) as u8;
 }
 
-/// One separable pass along x: `w` columns in, `dw` out, `h` rows untouched.
-///
-/// Reads through `get` and writes through `put` so one implementation serves
-/// both passes - the first reading RGBA8 and filling an `f32` plane, the last
-/// reading that plane and writing RGBA8 straight out.
-fn scale_x<F, W>(get: F, w: u32, h: u32, dw: u32, taps: &AxisTaps, mut put: W)
-where
-    F: Fn(usize) -> [f32; 4],
-    W: FnMut(usize, [f32; 4]),
-{
-    let (w, h, dw) = (w as usize, h as usize, dw as usize);
-    for y in 0..h {
-        for x in 0..dw {
-            let mut acc = [0.0f32; 4];
-            for &(i, weight) in taps.of(x) {
-                let p = get(y * w + i as usize);
-                for (a, v) in acc.iter_mut().zip(p) {
-                    *a += v * weight;
-                }
-            }
-            put(y * dw + x, acc);
+/// The weighted sum of the samples that `taps` names.
+#[inline]
+fn sum<const N: usize>(taps: &[(u32, f32)], sample: impl Fn(usize) -> [f32; N]) -> [f32; N] {
+    let mut acc = [0.0f32; N];
+    for &(i, weight) in taps {
+        for (a, v) in acc.iter_mut().zip(sample(i as usize)) {
+            *a += v * weight;
         }
     }
+    acc
 }
 
-/// One separable pass along y: rows in, `dh` out, `w` columns untouched.
-fn scale_y<F, W>(get: F, w: u32, dh: u32, taps: &AxisTaps, mut put: W)
-where
-    F: Fn(usize) -> [f32; 4],
-    W: FnMut(usize, [f32; 4]),
-{
-    let (w, dh) = (w as usize, dh as usize);
-    for y in 0..dh {
-        let row = taps.of(y);
-        for x in 0..w {
-            let mut acc = [0.0f32; 4];
-            for &(i, weight) in row {
-                let p = get(i as usize * w + x);
-                for (a, v) in acc.iter_mut().zip(p) {
-                    *a += v * weight;
-                }
-            }
-            put(y * w + x, acc);
-        }
-    }
-}
-
-/// Resample straight RGBA8 `src` (`sw` x `sh`) onto a `dw` x `dh` grid with a
-/// separable box filter - see the module docs for why that filter.
-///
-/// Returns the source unchanged if any dimension is zero or `src` is not
-/// `sw * sh * 4` bytes, so a malformed node degrades to today's behavior
-/// rather than panicking inside a renderer.
-pub fn resample_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
-        return src.to_vec();
-    }
-    if src.len() != (sw as usize) * (sh as usize) * 4 {
-        return src.to_vec();
-    }
-    let tx = AxisTaps::box_filter(sw, dw);
-    let ty = AxisTaps::box_filter(sh, dh);
-    let mut out = vec![0u8; (dw as usize) * (dh as usize) * 4];
-    // Run whichever pass shrinks the buffer first, so the intermediate plane
+/// Resample a grid of `N`-channel samples along both axes. Reads through `get`
+/// and writes through `put`, so that neither end needs a plane of its own.
+fn resample<const N: usize>(
+    tx: &Taps,
+    ty: &Taps,
+    get: impl Fn(usize) -> [f32; N],
+    mut put: impl FnMut(usize, [f32; N]),
+) {
+    let (sw, sh, dw, dh) = (tx.src, ty.src, tx.dst(), ty.dst());
+    // Run whichever pass shrinks the buffer first, so the plane between them
     // is the smaller of the two it could be.
-    let x_first = u64::from(dw) * u64::from(sh) <= u64::from(sw) * u64::from(dh);
-    if x_first {
-        let mut mid = vec![0.0f32; (dw as usize) * (sh as usize) * 4];
-        scale_x(
-            |i| premultiplied(src, i),
-            sw,
-            sh,
-            dw,
-            &tx,
-            |i, p| store_plane(&mut mid, i, p),
-        );
-        scale_y(
-            |i| plane_pixel(&mid, i),
-            dw,
-            dh,
-            &ty,
-            |i, p| store_straight(&mut out, i, p),
-        );
+    if dw * sh <= sw * dh {
+        let mut mid = Vec::with_capacity(dw * sh);
+        for y in 0..sh {
+            mid.extend((0..dw).map(|x| sum(tx.of(x), |i| get(y * sw + i))));
+        }
+        for y in 0..dh {
+            for x in 0..dw {
+                put(y * dw + x, sum(ty.of(y), |i| mid[i * dw + x]));
+            }
+        }
     } else {
-        let mut mid = vec![0.0f32; (sw as usize) * (dh as usize) * 4];
-        scale_y(
-            |i| premultiplied(src, i),
-            sw,
-            dh,
-            &ty,
-            |i, p| store_plane(&mut mid, i, p),
-        );
-        scale_x(
-            |i| plane_pixel(&mid, i),
-            sw,
-            dh,
-            dw,
-            &tx,
-            |i, p| store_straight(&mut out, i, p),
-        );
+        let mut mid = Vec::with_capacity(sw * dh);
+        for y in 0..dh {
+            mid.extend((0..sw).map(|x| sum(ty.of(y), |i| get(i * sw + x))));
+        }
+        for y in 0..dh {
+            for x in 0..dw {
+                put(y * dw + x, sum(tx.of(x), |i| mid[y * sw + i]));
+            }
+        }
     }
+}
+
+/// Resample straight RGBA8 pixels.
+fn resample_rgba(src: &[u8], tx: &Taps, ty: &Taps) -> Vec<u8> {
+    let mut out = vec![0u8; tx.dst() * ty.dst() * 4];
+    resample(
+        tx,
+        ty,
+        |i| premultiplied(src, i),
+        |i, p| store_straight(&mut out, i, p),
+    );
     out
 }
 
-/// Resample a field of colormap positions, then look the colors up, so every
-/// output pixel is a color on the colormap (averaging RGBA would invent colors
-/// that are not on the colorbar). NaN samples are masked and lower coverage.
-pub fn resample_field(
-    t: &[f32],
-    sw: u32,
-    sh: u32,
-    dw: u32,
-    dh: u32,
-    lut: &[u8],
-) -> Option<Vec<u8>> {
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
-        return None;
-    }
-    if t.len() != (sw as usize) * (sh as usize) || lut.len() != 256 * 4 {
-        return None;
-    }
-    // Channel 0 carries `t` weighted by coverage, channel 1 the coverage.
-    let load = |v: f32| -> [f32; 4] {
-        if v.is_finite() {
-            [v, 1.0, 0.0, 0.0]
-        } else {
-            [0.0; 4]
-        }
-    };
-    let xt = AxisTaps::box_filter(sw, dw);
-    let yt = AxisTaps::box_filter(sh, dh);
-    let mut mid = vec![0.0f32; (dw as usize) * (sh as usize) * 4];
-    scale_x(
-        |i| load(t[i]),
-        sw,
-        sh,
-        dw,
-        &xt,
-        |i, p| store_plane(&mut mid, i, p),
-    );
-    let mut out = vec![0u8; (dw as usize) * (dh as usize) * 4];
-    scale_y(
-        |i| plane_pixel(&mid, i),
-        dw,
-        dh,
-        &yt,
-        |i, p| {
-            let cov = p[1];
-            let o = i * 4;
-            if cov <= 0.0 {
-                return; // fully masked: leave it clear
-            }
-            let tv = (p[0] / cov).clamp(0.0, 1.0);
-            let k = ((tv * 255.0).round() as usize).min(255) * 4;
-            out[o] = lut[k];
-            out[o + 1] = lut[k + 1];
-            out[o + 2] = lut[k + 2];
-            out[o + 3] = (f32::from(lut[k + 3]) * cov + 0.5).clamp(0.0, 255.0) as u8;
-        },
-    );
-    Some(out)
-}
-
-impl ImageData {
-    /// This image resampled onto a `w` x `h` grid. A colormapped image (one
-    /// carrying a [`crate::scene::ColorField`]) resamples its **data** and
-    /// re-applies the colormap; anything else falls back to [`resample_rgba`]
-    /// on the pixels. Pair it with [`target_grid`] or [`vector_grid`] to pick
-    /// that grid.
-    pub fn resampled_to(&self, w: u32, h: u32) -> ImageData {
-        if let Some(field) = &self.field
-            && let Some(rgba) = resample_field(&field.t, self.width, self.height, w, h, &field.lut)
-        {
-            let mut out = ImageData::from_rgba8(rgba, w, h);
-            // The resampled field travels with the pixels, so a second
-            // resample (raster caches one grid, vector another) still
-            // averages data rather than the colors of the first pass.
-            if let Some(t) = resample_field_plane(&field.t, self.width, self.height, w, h) {
-                out = out.with_field(t, (*field.lut).clone());
-            }
-            return out;
-        }
-        ImageData::from_rgba8(
-            resample_rgba(&self.rgba, self.width, self.height, w, h),
-            w,
-            h,
-        )
-    }
-}
-
-/// The `t` plane alone, resampled the same way [`resample_field`] does, with
-/// fully-masked destination samples staying `NaN`.
-fn resample_field_plane(t: &[f32], sw: u32, sh: u32, dw: u32, dh: u32) -> Option<Vec<f32>> {
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || t.len() != (sw as usize) * (sh as usize) {
-        return None;
-    }
-    let load = |v: f32| -> [f32; 4] {
-        if v.is_finite() {
-            [v, 1.0, 0.0, 0.0]
-        } else {
-            [0.0; 4]
-        }
-    };
-    let xt = AxisTaps::box_filter(sw, dw);
-    let yt = AxisTaps::box_filter(sh, dh);
-    let mut mid = vec![0.0f32; (dw as usize) * (sh as usize) * 4];
-    scale_x(
-        |i| load(t[i]),
-        sw,
-        sh,
-        dw,
-        &xt,
-        |i, p| store_plane(&mut mid, i, p),
-    );
-    let mut out = vec![f32::NAN; (dw as usize) * (dh as usize)];
-    scale_y(
-        |i| plane_pixel(&mid, i),
-        dw,
-        dh,
-        &yt,
-        |i, p| {
-            if p[1] > 0.0 {
-                out[i] = (p[0] / p[1]).clamp(0.0, 1.0);
+/// Resample a field of colormap positions, then look the colors up. NaN samples
+/// are masked and lower the coverage.
+fn resample_field(t: &[f32], tx: &Taps, ty: &Taps, lut: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; tx.dst() * ty.dst() * 4];
+    resample(
+        tx,
+        ty,
+        // Position weighted by coverage, and the coverage.
+        |i| if t[i].is_nan() { [0.0; 2] } else { [t[i], 1.0] },
+        |i, [sum, coverage]| {
+            if coverage > 0.0 {
+                let k = color_index((sum / coverage).min(1.0)) * 4;
+                let pixel = &mut out[i * 4..i * 4 + 4];
+                pixel.copy_from_slice(&lut[k..k + 4]);
+                pixel[3] = (f32::from(lut[k + 3]) * coverage + 0.5) as u8;
             }
         },
     );
-    Some(out)
+    out
 }
 
 /// The device lengths of `rect`'s own x and y edges under `transform`.
@@ -468,10 +423,37 @@ mod tests {
         px[((y * w + x) * 4) as usize]
     }
 
+    /// `src` on a `dw` x `dh` grid.
+    fn resample_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+        let image = ImageData::from_rgba8(src.to_vec(), sw, sh);
+        (*image.resampled_to(dw, dh).rgba).clone()
+    }
+
+    fn mapped(t: &[f32], w: u32, h: u32) -> ImageData {
+        ImageData::from_rgba8(vec![0; t.len() * 4], w, h).with_field(t.to_vec(), two_tone_lut())
+    }
+
+    /// An image whose samples do not matter, only their number.
+    fn blank(w: u32, h: u32) -> ImageData {
+        ImageData {
+            width: w,
+            height: h,
+            ..ImageData::from_rgba8(Vec::new(), 0, 0)
+        }
+    }
+
+    fn target_grid(w: u32, h: u32, dw: f64, dh: f64) -> Option<(u32, u32)> {
+        blank(w, h).raster_grid(dw, dh)
+    }
+
+    fn vector_grid(w: u32, h: u32, dw: f64, dh: f64, ppi: f64) -> Option<(u32, u32)> {
+        blank(w, h).vector_grid(dw, dh, ppi)
+    }
+
     #[test]
     fn box_weights_sum_to_one() {
         for (src, dst) in [(1, 1), (4, 300), (1000, 215), (7, 7), (3, 1000), (999, 1)] {
-            let taps = AxisTaps::box_filter(src, dst);
+            let taps = Taps::new(&even_edges(src, dst), dst, false);
             for j in 0..dst as usize {
                 let total: f32 = taps.of(j).iter().map(|t| t.1).sum();
                 assert!(
@@ -681,10 +663,9 @@ mod tests {
     /// - so a reader matching a pixel against the bar gets no answer.
     #[test]
     fn reducing_a_field_stays_on_the_colormap() {
-        let lut = two_tone_lut();
         // Two source samples straddling the step, reduced onto one pixel.
         let t = vec![0.0f32, 1.0];
-        let out = resample_field(&t, 2, 1, 1, 1, &lut).expect("resampled");
+        let out = mapped(&t, 2, 1).resampled_to(1, 1).rgba;
         assert_eq!(out.len(), 4);
         let px = (out[0], out[1], out[2]);
         // Mean t = 0.5 -> index 128 -> the upper entry, which is on the map.
@@ -708,9 +689,8 @@ mod tests {
     /// toward an arbitrary value.
     #[test]
     fn a_masked_field_sample_only_lowers_coverage() {
-        let lut = two_tone_lut();
         let t = vec![1.0f32, f32::NAN];
-        let out = resample_field(&t, 2, 1, 1, 1, &lut).expect("resampled");
+        let out = mapped(&t, 2, 1).resampled_to(1, 1).rgba;
         assert_eq!((out[0], out[1], out[2]), (255, 255, 0), "value was dragged");
         assert!(
             (120..=134).contains(&out[3]),
@@ -720,23 +700,66 @@ mod tests {
 
         // Fully masked stays clear.
         let all_nan = vec![f32::NAN; 2];
-        let out = resample_field(&all_nan, 2, 1, 1, 1, &lut).expect("resampled");
+        let out = mapped(&all_nan, 2, 1).resampled_to(1, 1).rgba;
         assert_eq!(out[3], 0, "a fully masked pixel must stay transparent");
     }
 
-    /// The field travels with the pixels, so a second resample still averages
-    /// data rather than the colors the first pass produced.
+    /// Which entry of the two-tone table each pixel shows; `None` where clear.
+    fn tones(image: &ImageData) -> Vec<Option<bool>> {
+        let px = image.rgba.chunks_exact(4);
+        px.map(|p| (p[3] > 0).then_some(p[0] == 255)).collect()
+    }
+
+    /// Classes 0 and 1 in unequal shares of every output pixel: no averages, so
+    /// a map whose middle is a third class never shows it.
     #[test]
-    fn a_resampled_image_keeps_its_field() {
-        let lut = two_tone_lut();
-        let img =
-            ImageData::from_rgba8(vec![0u8; 4 * 4 * 4], 4, 4).with_field(vec![0.5f32; 16], lut);
-        let once = img.resampled_to(2, 2);
-        assert!(once.field.is_some(), "the field was dropped on resample");
-        let twice = once.resampled_to(1, 1);
-        assert!(twice.field.is_some());
-        let t = twice.field.as_ref().unwrap().t[0];
-        assert!((t - 0.5).abs() < 1e-6, "field drifted to {t}");
+    fn nearest_sampling_takes_one_sample_per_pixel() {
+        let t: Vec<f32> = (0..70).map(|i| f32::from(u8::from(i % 7 < 3))).collect();
+        let mut image = mapped(&t, 70, 1);
+        image.nearest = true;
+        for width in [9, 33, 70, 400] {
+            let out = image.resampled_to(width, 1);
+            for (j, tone) in tones(&out).into_iter().enumerate() {
+                let source = ((j as f64 + 0.5) * 70.0 / f64::from(width)) as usize;
+                assert_eq!(tone, Some(t[source] == 1.0), "pixel {j} of {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn uneven_cells_land_between_their_edges() {
+        let mut image = mapped(&[1.0, 0.0, 1.0], 3, 1);
+        let edges = vec![0.0, 0.1, 0.65, 1.0];
+        image.cells = Cells::Grid {
+            xs: edges.into(),
+            ys: vec![0.0, 1.0].into(),
+        };
+        // Even a grid of the image's own size has to move the samples.
+        assert_eq!(image.raster_grid(3.0, 1.0), Some((3, 1)));
+        let got = tones(&image.resampled_to(20, 1));
+        let want = (0..20).map(|j| Some(!(2..13).contains(&j)));
+        assert_eq!(got, want.collect::<Vec<_>>());
+    }
+
+    /// Two skewed quads sharing an edge, one of them sampled at every pixel
+    /// either side of it.
+    #[test]
+    fn quads_meet_without_a_gap_or_an_overlap() {
+        let mut image = mapped(&[0.0, 1.0], 2, 1);
+        image.cells = Cells::Quads {
+            xs: vec![0.0, 0.3, 1.0, 0.0, 0.7, 1.0].into(),
+            ys: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0].into(),
+        };
+        image.nearest = true;
+        let got = tones(&image.resampled_to(50, 40));
+        for (i, tone) in got.into_iter().enumerate() {
+            let (x, y) = ((i % 50) as f64 + 0.5, (i / 50) as f64 + 0.5);
+            assert_eq!(tone, Some(x / 50.0 >= 0.3 + 0.4 * y / 40.0), "pixel {i}");
+        }
+        // Averaged, every pixel is still fully covered.
+        image.nearest = false;
+        let out = image.resampled_to(50, 40);
+        assert!(out.rgba.chunks_exact(4).all(|p| p[3] == 255));
     }
 
     #[test]

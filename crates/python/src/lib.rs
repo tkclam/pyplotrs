@@ -10,10 +10,11 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use pyplotrs_engine::geometry::Scale;
+use pyplotrs_engine::kernels::Bins;
 use pyplotrs_engine::render::raster;
-use pyplotrs_engine::{color, kernels, threed};
+use pyplotrs_engine::{color, contour, fields, kernels, threed};
 
-use convert::{Bytes, F64s, Transform, value_err};
+use convert::{Bytes, F64s, Transform, f64_bytes, mapper, value_err};
 use scene::Scene;
 
 /// `(min, max)` of the finite values that `scale` can place (positive values
@@ -37,35 +38,65 @@ fn peak(xs: F64s, ys: F64s, lo: f64, hi: f64) -> Option<f64> {
     kernels::peak(&xs, &ys, lo, hi)
 }
 
-/// `(edges, counts)` of a fixed-width histogram.
+/// A number of equal bins, or the edges between bins.
+#[derive(FromPyObject)]
+enum BinArg {
+    Even(usize),
+    Edges(F64s),
+}
+
+impl From<BinArg> for Bins {
+    fn from(bins: BinArg) -> Bins {
+        match bins {
+            BinArg::Even(n) => Bins::Even(n),
+            BinArg::Edges(e) => Bins::Edges(e.0),
+        }
+    }
+}
+
+/// The edges of `bins`, a number of equal bins from `lo` to `hi` or edges.
+#[pyfunction]
+fn bin_edges(bins: BinArg, lo: f64, hi: f64) -> PyResult<Vec<f64>> {
+    Bins::from(bins).edges((lo, hi)).map_err(value_err)
+}
+
+/// `(edges, counts)` as `numpy.histogram` gives them. `range` places a number
+/// of equal bins; without it they span the finite values.
 #[pyfunction]
 #[pyo3(signature = (values, bins, range=None, density=false))]
 fn histogram(
     py: Python<'_>,
     values: F64s,
-    bins: usize,
+    bins: BinArg,
     range: Option<(f64, f64)>,
     density: bool,
-) -> (Vec<f64>, Vec<f64>) {
-    py.detach(|| kernels::histogram(&values, bins, range, density))
+) -> PyResult<(Vec<f64>, Vec<f64>)> {
+    let bins = bins.into();
+    py.detach(|| kernels::histogram(&values, &bins, range, density))
+        .map_err(value_err)
 }
 
-/// Row-major `ny x nx` counts of points binned over the given ranges.
+/// Row-major counts of points, a row per y bin. Each axis takes a number of
+/// equal bins over its range, or edges.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 fn hist2d(
     py: Python<'_>,
     xs: F64s,
     ys: F64s,
-    nx: usize,
-    ny: usize,
+    xbins: BinArg,
+    ybins: BinArg,
     xlo: f64,
     xhi: f64,
     ylo: f64,
     yhi: f64,
 ) -> PyResult<Vec<f64>> {
-    py.detach(|| kernels::hist2d(&xs, &ys, nx, ny, xlo, xhi, ylo, yhi))
-        .map_err(value_err)
+    let (xbins, ybins) = (Bins::from(xbins), Bins::from(ybins));
+    py.detach(|| {
+        let (xe, ye) = (xbins.edges((xlo, xhi))?, ybins.edges((ylo, yhi))?);
+        kernels::hist2d(&xs, &ys, &xe, &ye)
+    })
+    .map_err(value_err)
 }
 
 /// Gaussian kernel density of `samples` evaluated at `grid`.
@@ -74,51 +105,71 @@ fn gaussian_kde(py: Python<'_>, samples: F64s, grid: F64s, bandwidth: f64) -> Ve
     py.detach(|| kernels::gaussian_kde(&samples, &grid, bandwidth))
 }
 
-/// `([(x, y, count), ...], cell_width, cell_height)` for hexagonal bins.
+/// `((xmin, xmax), (ymin, ymax))` of the points with two finite coordinates.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+fn point_ranges(xs: F64s, ys: F64s) -> Option<((f64, f64), (f64, f64))> {
+    kernels::point_ranges(&xs, &ys)
+}
+
+/// `([(x, y, count), ...], column_pitch, row_pitch)` of the hexagonal bins
+/// holding at least `mincount` points.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
 fn hexbin(
     py: Python<'_>,
     xs: F64s,
     ys: F64s,
     gridsize: usize,
-    xlo: f64,
-    xhi: f64,
-    ylo: f64,
-    yhi: f64,
-) -> (Vec<(f64, f64, f64)>, f64, f64) {
-    py.detach(|| kernels::hexbin(&xs, &ys, gridsize, xlo, xhi, ylo, yhi))
-}
-
-/// Iso-lines of a row-major `w x h` grid as `(level index, closed, points)`,
-/// points in fractional grid coordinates.
-#[pyfunction]
-fn contour_lines(
-    py: Python<'_>,
-    values: F64s,
-    w: usize,
-    h: usize,
-    levels: F64s,
-) -> PyResult<Vec<kernels::ContourLine>> {
-    py.detach(|| kernels::contour_lines(&values, w, h, &levels))
+    mincount: f64,
+) -> PyResult<(Vec<(f64, f64, f64)>, f64, f64)> {
+    py.detach(|| kernels::hexbin(&xs, &ys, gridsize, mincount))
         .map_err(value_err)
 }
 
-/// Filled contours as `(rgba, width, height)`, `upsample` pixels per cell.
+/// The one row of x and one column of y that a plain grid of `h x w` points
+/// repeats, as float64 bytes, or `None` for a curvilinear grid.
 #[pyfunction]
-fn contourf_image<'py>(
+#[allow(clippy::type_complexity)]
+fn grid_axes<'py>(
+    py: Python<'py>,
+    xs: F64s,
+    ys: F64s,
+    w: usize,
+) -> Option<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+    let (x, y) = py.detach(|| fields::grid_axes(&xs, &ys, w))?;
+    Some((f64_bytes(py, &x), f64_bytes(py, &y)))
+}
+
+/// The range covered by mesh cells around `centers`, `width` to a row, on a
+/// `scale`, in that scale's units.
+#[pyfunction]
+fn cell_span(centers: F64s, width: usize, scale: &str) -> Option<(f64, f64)> {
+    fields::cell_span(&centers, width, Scale::parse(scale))
+}
+
+/// The contour lines of each level of a row-major `w x h` grid, as `(xs, ys)`
+/// float64 bytes with NaN between lines. `xs` and `ys` hold a coordinate per
+/// column and row, or per value.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn contour_lines<'py>(
     py: Python<'py>,
     values: F64s,
     w: usize,
     h: usize,
-    edges: F64s,
-    band_lut: Bytes,
-    upsample: usize,
-) -> PyResult<(Bound<'py, PyBytes>, usize, usize)> {
-    let (buf, ow, oh) = py
-        .detach(|| kernels::contourf_image(&values, w, h, &edges, &band_lut.0, upsample))
+    xs: F64s,
+    ys: F64s,
+    levels: F64s,
+) -> PyResult<Vec<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)>> {
+    let lines = py
+        .detach(|| {
+            let field = contour::Field::new(&values, w, h, &xs, &ys)?;
+            contour::contour_lines(&field, &levels)
+        })
         .map_err(value_err)?;
-    Ok((PyBytes::new(py, &buf), ow, oh))
+    let bytes = |(x, y): (Vec<f64>, Vec<f64>)| (f64_bytes(py, &x), f64_bytes(py, &y));
+    Ok(lines.into_iter().map(bytes).collect())
 }
 
 /// One RGBA quadruple per value (flat bytes) through `norm` and a 256-entry
@@ -133,14 +184,15 @@ fn map_colors<'py>(
     vmax: f64,
     norm: &str,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    if lut.0.len() != 1024 {
-        return Err(PyValueError::new_err(
-            "lut must be 256 RGBA entries (1024 bytes)",
-        ));
-    }
-    let norm = Scale::parse(norm);
-    let out = py.detach(|| kernels::map_colors(&values, &lut.0, norm, vmin, vmax));
+    let mapper = mapper(&lut, vmin, vmax, norm)?;
+    let out = py.detach(|| kernels::map_colors(&values, &mapper));
     Ok(PyBytes::new(py, &out))
+}
+
+/// The entry of a 256-entry color table at the position `t` in `0..=1`.
+#[pyfunction]
+fn color_index(t: f64) -> usize {
+    kernels::color_index(t as f32)
 }
 
 fn table_bytes(table: color::Table) -> Vec<u8> {
@@ -290,12 +342,16 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(finite_range, m)?)?;
     m.add_function(wrap_pyfunction!(offset_range, m)?)?;
     m.add_function(wrap_pyfunction!(peak, m)?)?;
+    m.add_function(wrap_pyfunction!(bin_edges, m)?)?;
     m.add_function(wrap_pyfunction!(histogram, m)?)?;
     m.add_function(wrap_pyfunction!(hist2d, m)?)?;
     m.add_function(wrap_pyfunction!(gaussian_kde, m)?)?;
     m.add_function(wrap_pyfunction!(hexbin, m)?)?;
     m.add_function(wrap_pyfunction!(contour_lines, m)?)?;
-    m.add_function(wrap_pyfunction!(contourf_image, m)?)?;
+    m.add_function(wrap_pyfunction!(point_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(grid_axes, m)?)?;
+    m.add_function(wrap_pyfunction!(cell_span, m)?)?;
+    m.add_function(wrap_pyfunction!(color_index, m)?)?;
     m.add_function(wrap_pyfunction!(map_colors, m)?)?;
     m.add_function(wrap_pyfunction!(colormap_table, m)?)?;
     m.add_function(wrap_pyfunction!(colormap_from_stops, m)?)?;

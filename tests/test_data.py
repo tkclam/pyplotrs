@@ -55,7 +55,6 @@ def test_numpy_datetimes():
 
 def test_helpers():
     assert _data.steps([0, 1, 2], [1, 2, 3], "post") == ([0, 1, 1, 2, 2], [1, 1, 2, 2, 3])
-    assert _data.edges_from_centers([0, 1, 2]) == [-0.5, 0.5, 1.5, 2.5]
     stats = _data.boxstats([1, 2, 3, 4, 100])
     assert stats["med"] == 3 and stats["fliers"] == [100.0]
     lv = _data.levels(_data.f64([0.0, 1.0]), 4, filled=False)

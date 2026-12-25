@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import itertools
+import bisect
 import math
-import operator
 import sys
 import warnings
 from array import array
-from collections.abc import Iterator, Mapping, Sequence, Sized
+from collections.abc import Iterable, Iterator, Mapping, Sequence, Sized
 from decimal import Decimal
-from numbers import Real
+from numbers import Integral, Real
 from typing import Any, TypeGuard
 
 from . import _core
@@ -55,13 +54,6 @@ def is_missing(v: Any) -> bool:
     if v is None or type(v).__name__ in ("NAType", "NaTType", "MaskedConstant"):
         return True
     return not isinstance(v, str) and bool(v != v)
-
-
-def as_int(v: Any, what: str) -> int:
-    try:
-        return operator.index(v.item() if getattr(v, "ndim", None) == 0 else v)
-    except TypeError:
-        raise TypeError(f"{what} must be an integer, got {v!r}") from None
 
 
 def unwrap(values: Any) -> Any:
@@ -268,11 +260,6 @@ def union(
     return (min(a[0], b[0]), max(a[1], b[1]))
 
 
-def span(values: Sequence[float]) -> tuple[float, float] | None:
-    vals = [v for v in values if math.isfinite(v)]
-    return (min(vals), max(vals)) if vals else None
-
-
 # -- statistics ------------------------------------------------------------------
 
 
@@ -333,35 +320,10 @@ def steps(xs: Sequence[float], ys: Sequence[float], where: str) -> tuple[list[fl
     return px, py
 
 
-def edges_from_centers(c: Sequence[float]) -> list[float]:
-    if len(c) == 0:
-        return [0.0, 1.0]
-    if len(c) == 1:
-        return [c[0] - 0.5, c[0] + 0.5]
-    mids = [(a + b) / 2 for a, b in itertools.pairwise(c)]
-    return [c[0] - (c[1] - c[0]) / 2, *mids, c[-1] + (c[-1] - c[-2]) / 2]
-
-
-def is_uniform(c: Sequence[float], tol: float = 1e-6) -> bool:
-    if len(c) < 3:
-        return True
-    step = c[1] - c[0]
-    return step != 0 and all(
-        abs((b - a) - step) <= abs(step) * tol for a, b in itertools.pairwise(c)
-    )
-
-
-def interp(coords: Sequence[float], t: float) -> float:
-    """The value of a coordinate vector at fractional index ``t``."""
-    n = len(coords)
-    if n == 0:
-        return t
-    if t <= 0 or n == 1:
-        return coords[0]
-    if t >= n - 1:
-        return coords[-1]
-    i = math.floor(t)
-    return coords[i] + (coords[i + 1] - coords[i]) * (t - i)
+def count(name: str, n: Any) -> int:
+    if not isinstance(n, Integral) or n < 1:
+        raise ValueError(f"{name} must be a whole number of at least 1, got {n!r}")
+    return int(n)
 
 
 # -- contour levels --------------------------------------------------------------
@@ -383,19 +345,27 @@ def _lattice(lo: float, hi: float, n: int) -> list[float]:
     places = max(0, -math.floor(math.log10(step))) + 2
     k0 = math.floor((lo - origin) / step + 1e-9)
     k1 = math.ceil((hi - origin) / step - 1e-9)
-    return [round(origin + k * step, places) for k in range(k0, k1 + 1)]
+    return sorted({round(origin + k * step, places) for k in range(k0, k1 + 1)})
 
 
 def levels(values: Array, spec: int | Sequence[float] | None, *, filled: bool) -> list[float]:
     """Contour levels. An int is a hint for how many; levels land on round
     numbers. Lines get the levels inside the data range; filled bands get the
     whole bracketing lattice as edges."""
-    if spec is not None and not isinstance(spec, int):
-        return sorted({float(v) for v in spec})
+    if isinstance(spec, Iterable):
+        out = sorted({float(v) for v in spec})
+        if not all(map(math.isfinite, out)):
+            raise ValueError(f"levels must be finite, got {out}")
+        if filled and len(out) < 2:
+            raise ValueError(f"filled contours need two or more levels, got {out}")
+        return out
+    n = 7 if spec is None else count("levels", spec)
     lo, hi = _core.finite_range(values) or (0.0, 1.0)
+    if not math.isfinite(hi - lo):
+        raise ValueError(f"no contour levels fit values from {lo:g} to {hi:g}")
     if hi <= lo:
-        return [lo, lo + 1.0] if filled else []
-    lattice = _lattice(lo, hi, max(spec or 7, 1))
+        return [lo, lo + max(1.0, abs(lo) * 1e-6)] if filled else []
+    lattice = _lattice(lo, hi, n)
     return lattice if filled else [v for v in lattice if lo < v < hi]
 
 
@@ -413,77 +383,104 @@ def streamlines(
     """Trace streamlines of ``(u, v)`` over the grid ``(xc, yc)``, yielding
     ``(xs, ys)`` in data coordinates.
 
-    RK4 in index space on the normalized field (so steps are arc length), seeded
-    on a lattice; an occupancy mask stops lines entering cells already covered.
+    RK4 along the field's direction, in steps of a quarter of the cell they start
+    from (or less, where a cell is so large that curves would look angular), so an
+    uneven grid costs no accuracy. Lines are seeded on a lattice; an
+    occupancy mask stops them entering squares already covered.
     """
     h, w = len(u), len(u[0]) if u else 0
     if h < 2 or w < 2:
         return
-    dx = (xc[-1] - xc[0]) / (w - 1) or 1.0
-    dy = (yc[-1] - yc[0]) / (h - 1) or 1.0
+    if xc[-1] < xc[0]:
+        xc, u, v = xc[::-1], [r[::-1] for r in u], [r[::-1] for r in v]
+    if yc[-1] < yc[0]:
+        yc, u, v = yc[::-1], u[::-1], v[::-1]
+    x0, y0, wx, wy = xc[0], yc[0], xc[-1] - xc[0], yc[-1] - yc[0]
+    # Slower than this, the field counts as standing still.
+    still = 1e-12 * max(
+        (
+            abs(t) * (n - 1) / size
+            for g, n, size in ((u, w, wx), (v, h, wy))
+            for r in g
+            for t in r
+            if math.isfinite(t)
+        ),
+        default=0.0,
+    )
 
-    def sample(g: list[list[float]], r: float, c: float) -> float:
-        r0, c0 = min(int(r), h - 2), min(int(c), w - 2)
-        tr, tc = r - r0, c - c0
-        top = g[r0][c0] + (g[r0][c0 + 1] - g[r0][c0]) * tc
-        bot = g[r0 + 1][c0] + (g[r0 + 1][c0 + 1] - g[r0 + 1][c0]) * tc
-        return top + (bot - top) * tr
+    def inside(x: float, y: float) -> bool:
+        return xc[0] <= x <= xc[-1] and yc[0] <= y <= yc[-1]
 
-    def inside(r: float, c: float) -> bool:
-        return 0.0 <= r <= h - 1 and 0.0 <= c <= w - 1
+    def locate(x: float, y: float) -> tuple[int, int]:
+        return (
+            min(bisect.bisect_right(yc, y) - 1, h - 2),
+            min(bisect.bisect_right(xc, x) - 1, w - 2),
+        )
 
-    def direction(r: float, c: float) -> tuple[float, float] | None:
-        if not inside(r, c):
+    def heading(x: float, y: float, dx: float, dy: float) -> tuple[float, float] | None:
+        """The way the field points, one cell of ``dx`` by ``dy`` long."""
+        if not inside(x, y):
             return None
-        uu, vv = sample(u, r, c) / dx, sample(v, r, c) / dy
-        mag = math.hypot(uu, vv)
-        return None if mag < 1e-12 or mag != mag else (vv / mag, uu / mag)
+        r, c = locate(x, y)
+        tr, tc = (y - yc[r]) / (yc[r + 1] - yc[r]), (x - xc[c]) / (xc[c + 1] - xc[c])
+
+        def sample(g: list[list[float]]) -> float:
+            top = g[r][c] + (g[r][c + 1] - g[r][c]) * tc
+            bot = g[r + 1][c] + (g[r + 1][c + 1] - g[r + 1][c]) * tc
+            return top + (bot - top) * tr
+
+        uu, vv = sample(u), sample(v)
+        speed = math.hypot(uu / dx, vv / dy)
+        return (uu / speed, vv / speed) if still < speed < math.inf else None
 
     ds = 0.25
     nm = max(2, round(25 * density))
     mask = [[False] * nm for _ in range(nm)]
 
-    def cell(r: float, c: float) -> tuple[int, int]:
-        return min(nm - 1, int(r / (h - 1) * nm)), min(nm - 1, int(c / (w - 1) * nm))
+    def square(x: float, y: float) -> tuple[int, int]:
+        return min(nm - 1, int((y - y0) / wy * nm)), min(nm - 1, int((x - x0) / wx * nm))
 
-    def step(r: float, c: float, sign: float) -> tuple[float, float] | None:
-        k1 = direction(r, c)
-        k2 = k1 and direction(r + sign * ds / 2 * k1[0], c + sign * ds / 2 * k1[1])
-        k3 = k2 and direction(r + sign * ds / 2 * k2[0], c + sign * ds / 2 * k2[1])
-        k4 = k3 and direction(r + sign * ds * k3[0], c + sign * ds * k3[1])
+    def step(x: float, y: float, sign: float) -> tuple[float, float] | None:
+        r, c = locate(x, y)
+        cell = min(xc[c + 1] - xc[c], wx / 24), min(yc[r + 1] - yc[r], wy / 24)
+        s = sign * ds
+        k1 = heading(x, y, *cell)
+        k2 = k1 and heading(x + s / 2 * k1[0], y + s / 2 * k1[1], *cell)
+        k3 = k2 and heading(x + s / 2 * k2[0], y + s / 2 * k2[1], *cell)
+        k4 = k3 and heading(x + s * k3[0], y + s * k3[1], *cell)
         if not (k1 and k2 and k3 and k4):
             return None
         return (
-            r + sign * ds / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]),
-            c + sign * ds / 6 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]),
+            x + s / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]),
+            y + s / 6 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]),
         )
 
-    max_steps = max(1, int(max_length * max(h, w) / ds))
+    max_steps = max(1, int(max_length * max(h, w, 25) / ds))
 
-    def trace(r: float, c: float, sign: float) -> list[tuple[float, float]]:
-        pts, home = [(r, c)], cell(r, c)
+    def trace(x: float, y: float, sign: float) -> list[tuple[float, float]]:
+        pts, home = [(x, y)], square(x, y)
         for _ in range(max_steps):
-            nxt = step(r, c, sign)
+            nxt = step(x, y, sign)
             if nxt is None or not inside(*nxt):
                 break
-            r, c = nxt
-            here = cell(r, c)
+            x, y = nxt
+            here = square(x, y)
             if here != home:
                 if mask[here[0]][here[1]]:
                     break
                 mask[here[0]][here[1]] = True
                 home = here
-            pts.append((r, c))
+            pts.append((x, y))
         return pts
 
     for i in range(nm):
         for j in range(nm):
             if mask[i][j]:
                 continue
-            r0, c0 = (i + 0.5) / nm * (h - 1), (j + 0.5) / nm * (w - 1)
-            if direction(r0, c0) is None:
+            x, y = x0 + (j + 0.5) / nm * wx, y0 + (i + 0.5) / nm * wy
+            if heading(x, y, wx, wy) is None:
                 continue
             mask[i][j] = True
-            path = trace(r0, c0, -1.0)[::-1] + trace(r0, c0, 1.0)[1:]
+            path = trace(x, y, -1.0)[::-1] + trace(x, y, 1.0)[1:]
             if len(path) >= 2:
-                yield [interp(xc, c) for _, c in path], [interp(yc, r) for r, _ in path]
+                yield [p[0] for p in path], [p[1] for p in path]

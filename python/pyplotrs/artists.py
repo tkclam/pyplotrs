@@ -13,7 +13,9 @@ and describes its legend key.
 from __future__ import annotations
 
 import math
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal
 
 from . import _core
@@ -22,6 +24,7 @@ from ._data import Array, f64, union
 from .colormaps import Colormap
 from .colors import RGBA, with_alpha
 from .norms import Norm
+from .scales import Linear
 from .text import Label
 
 if TYPE_CHECKING:
@@ -179,18 +182,18 @@ class Line(Artist, Mappable):
     def _draw_mapped(
         self, canvas: Canvas, view: View, cmap: Colormap, norm: Norm, values: Array
     ) -> None:
-        lut, code = norm.lut(cmap, self.alpha)
-        lo, hi = norm.limits
         if self.linestyle not in NO_LINE and len(self.xs) >= 2:
+            at, lo, hi, code = norm.encode(values, line=True)
             canvas.colored_line(
                 self.xs,
                 self.ys,
-                values,
-                lut,
+                at,
+                cmap.lut(self.alpha),
                 lo,
                 hi,
                 view.tf,
                 norm=code,
+                nearest=norm.discrete,
                 width=self.linewidth,
                 dash=dash(self.linestyle),
                 simplify=0.1 if self.simplify else None,
@@ -203,7 +206,7 @@ class Line(Artist, Mappable):
                 marker=self.marker,
                 size=self.markersize,
                 fill=self.color,
-                fills=_core.map_colors(values, lut, lo, hi, code),
+                fills=norm.colors(values, cmap, self.alpha),
             )
 
     def legend_key(self) -> Key:
@@ -238,8 +241,7 @@ class Scatter(Artist, Mappable):
     def draw(self, canvas: Canvas, view: View) -> None:
         fills = None
         if self.values is not None and self.cmap is not None and self.norm is not None:
-            lut, code = self.norm.lut(self.cmap, self.alpha)
-            fills = _core.map_colors(self.values, lut, *self.norm.limits, code)
+            fills = self.norm.colors(self.values, self.cmap, self.alpha)
         canvas.markers(
             self.xs,
             self.ys,
@@ -489,33 +491,158 @@ class Polygons(Artist):
         return xs, ys
 
 
-# -- images ------------------------------------------------------------------------
+# -- fields ------------------------------------------------------------------------
 
 
-def _image_rect(
-    view: View, extent: tuple[float, float, float, float], origin: str
-) -> tuple[float, float, float, float, bool, bool]:
-    """Device ``(x, y, w, h)`` of an image and whether column 0 is on the left
-    and row 0 on top. Row 0 sits at ``extent[3]`` for ``origin="upper"``, at
-    ``extent[2]`` for ``"lower"``."""
-    x0, x1, y0, y1 = extent
-    row0, row_last = (y1, y0) if origin == "upper" else (y0, y1)
-    left, right = view.tf.x(x0), view.tf.x(x1)
-    first, last = view.tf.y(row0), view.tf.y(row_last)
-    return (
-        min(left, right),
-        min(first, last),
-        abs(right - left),
-        abs(last - first),
-        left <= right,
-        first <= last,
-    )
+def _shown(artist: Artist, canvas: Canvas, view: View) -> tuple[float, float, float, float]:
+    """The part ``(x, y, w, h)`` of the page where ``artist`` can be seen."""
+    if artist.clip:
+        return view.clip or (view.x, view.y, view.w, view.h)
+    return 0.0, 0.0, canvas.width, canvas.height
+
+
+@dataclass(eq=False)
+class Histogram(Rects):
+    """Bars that touch. They are drawn as one shape, so that no seam shows
+    between them; ``separate`` sets wide ones apart with a thin line."""
+
+    separate: bool = True
+
+    def draw(self, canvas: Canvas, view: View) -> None:
+        if self.edgecolor or self.fills or self.hatch:
+            super().draw(canvas, view)
+            return
+        canvas.bars(
+            self.x0,
+            self.y0,
+            self.x1,
+            self.y1,
+            view.tf,
+            view=_shown(self, canvas, view),
+            fill=self.color,
+            separator=canvas.theme.background if self.separate else None,
+        )
+
+
+@dataclass(eq=False)
+class Hexagons(Polygons, Mappable):
+    """Hexagonal bins, colored by the count in ``values``."""
+
+    values: Array = field(default_factory=lambda: f64([]), repr=False)
+    cmap: Colormap = None  # type: ignore[assignment]
+    norm: Norm = None  # type: ignore[assignment]
+    alpha: float = 1.0
+
+    def draw(self, canvas: Canvas, view: View) -> None:
+        self.fills = self.norm.colors(self.values, self.cmap, self.alpha)
+        super().draw(canvas, view)
+
+
+def _edges(lo: float, hi: float, n: int) -> Array:
+    return f64([lo + (hi - lo) * i / n for i in range(n)] + [hi])
+
+
+@dataclass(eq=False)
+class RGBImage(Artist):
+    """An RGBA image (``width * height * 4`` bytes, row 0 first) covering ``extent``
+    (``x0, x1, y0, y1``). Row 0 is at ``y1`` when ``origin="upper"``, at ``y0``
+    when ``"lower"``."""
+
+    rgba: bytes = field(repr=False)
+    width: int = 0
+    height: int = 0
+    extent: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
+    origin: Literal["upper", "lower"] = "upper"
+    #: Never average neighboring pixels: for maps of classes.
+    nearest: bool = False
+
+    def edges(self) -> tuple[Array, Array]:
+        """The edges of the columns and rows of pixels."""
+        x0, x1, y0, y1 = self.extent
+        if self.origin == "upper":
+            y0, y1 = y1, y0
+        return _edges(x0, x1, self.width), _edges(y0, y1, self.height)
+
+    def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
+        xs, ys = self.edges()
+        return _range(xs, xscale), _range(ys, yscale)
+
+    def sticky(self) -> tuple[list[float], list[float]]:
+        x0, x1, y0, y1 = self.extent
+        return [x0, x1], [y0, y1]
+
+    def draw(self, canvas: Canvas, view: View) -> None:
+        canvas.image(
+            self.rgba,
+            self.width,
+            self.height,
+            *self.edges(),
+            view.tf,
+            view=_shown(self, canvas, view),
+            nearest=self.nearest,
+        )
+
+
+@dataclass(eq=False)
+class Mesh(Artist, Mappable):
+    """A grid of values drawn as colored cells. ``xs`` and ``ys`` are the edges
+    of its columns and rows, or their centers; if ``curvilinear``, the corners
+    or centers of all the cells, row by row."""
+
+    values: Array = field(repr=False)
+    width: int
+    height: int
+    xs: Array = field(repr=False)
+    ys: Array = field(repr=False)
+    cmap: Colormap
+    norm: Norm
+    alpha: float = 1.0
+    curvilinear: bool = False
+    edgecolor: RGBA | None = None
+    linewidth: float = 0.5
+
+    def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
+        def reach(values: Array, n: int, scale: Scale) -> Range | None:
+            if len(values) != (self.width * self.height if self.curvilinear else n):
+                return _range(values, scale)
+            # Centers: how far their cells reach depends on the scale.
+            row = self.width if self.curvilinear else n
+            span = _core.cell_span(values, row, scale.code)
+            return span and (scale.inverse(span[0]), scale.inverse(span[1]))
+
+        return reach(self.xs, self.width, xscale), reach(self.ys, self.height, yscale)
+
+    def sticky(self) -> tuple[list[float], list[float]]:
+        x, y = self.limits(Linear(), Linear())
+        return list(x or ()), list(y or ())
+
+    def draw(self, canvas: Canvas, view: View) -> None:
+        values, lo, hi, code = self.norm.encode(self.values)
+        canvas.colormapped_image(
+            values,
+            self.width,
+            self.height,
+            self.xs,
+            self.ys,
+            self.cmap.lut(self.alpha),
+            lo,
+            hi,
+            view.tf,
+            view=_shown(self, canvas, view),
+            norm=code,
+            nearest=self.norm.discrete,
+            edge=self.edgecolor,
+            edge_width=self.linewidth,
+        )
+
+    def legend_key(self) -> Key:
+        return Key("patch", self.cmap(0.5))
 
 
 @dataclass(eq=False)
 class Image(Artist, Mappable):
-    """A grid of values colormapped into an image covering ``extent``
-    (``x0, x1, y0, y1``). Row 0 is at the top when ``origin="upper"``."""
+    """A grid of values colormapped into an image covering ``extent``, placed
+    like an `RGBImage`."""
 
     values: Array = field(repr=False)
     width: int = 0
@@ -525,66 +652,72 @@ class Image(Artist, Mappable):
     norm: Norm = None  # type: ignore[assignment]
     origin: Literal["upper", "lower"] = "upper"
     alpha: float = 1.0
+    #: Never average neighboring pixels: for maps of classes.
+    nearest: bool = False
 
-    def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
-        x0, x1, y0, y1 = self.extent
-        return (min(x0, x1), max(x0, x1)), (min(y0, y1), max(y0, y1))
-
-    def sticky(self) -> tuple[list[float], list[float]]:
-        x0, x1, y0, y1 = self.extent
-        return [x0, x1], [y0, y1]
+    edges = RGBImage.edges
+    limits = RGBImage.limits
+    sticky = RGBImage.sticky
+    legend_key = Mesh.legend_key
 
     def draw(self, canvas: Canvas, view: View) -> None:
-        if not (self.width and self.height):
-            return
-        x, y, w, h, col0_left, row0_top = _image_rect(view, self.extent, self.origin)
-        lut, code = self.norm.lut(self.cmap, self.alpha)
+        values, lo, hi, code = self.norm.encode(self.values)
         canvas.colormapped_image(
-            self.values,
+            values,
             self.width,
             self.height,
-            lut,
-            *self.norm.limits,
-            x,
-            y,
-            w,
-            h,
+            *self.edges(),
+            self.cmap.lut(self.alpha),
+            lo,
+            hi,
+            view.tf,
+            view=_shown(self, canvas, view),
             norm=code,
-            origin_upper=row0_top,
-            flip_x=not col0_left,
+            nearest=self.nearest or self.norm.discrete,
         )
-
-    def legend_key(self) -> Key:
-        return Key("patch", self.cmap(0.5))
 
 
 @dataclass(eq=False)
-class RGBImage(Artist):
-    """An RGBA image (``width * height * 4`` bytes, row 0 first) covering ``extent``."""
+class FilledContours(Artist, Mappable):
+    """The bands between neighboring ``levels`` of a grid of values, one color
+    each. ``xs`` and ``ys`` hold a coordinate per column and row or, for a
+    curvilinear grid, per value."""
 
-    rgba: bytes = field(repr=False)
-    width: int = 0
-    height: int = 0
-    extent: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
-    origin: Literal["upper", "lower"] = "upper"
+    values: Array = field(repr=False)
+    width: int
+    height: int
+    xs: Array = field(repr=False)
+    ys: Array = field(repr=False)
+    levels: list[float]
+    cmap: Colormap
+    norm: Norm
+    alpha: float = 1.0
 
-    limits = Image.limits
-    sticky = Image.sticky
+    def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
+        return _range(self.xs, xscale), _range(self.ys, yscale)
+
+    def sticky(self) -> tuple[list[float], list[float]]:
+        x, y = self.limits(Linear(), Linear())
+        return list(x or ()), list(y or ())
 
     def draw(self, canvas: Canvas, view: View) -> None:
-        if self.width and self.height:
-            x, y, w, h, col0_left, row0_top = _image_rect(view, self.extent, self.origin)
-            canvas.image(
-                self.rgba,
+        middles = f64([(a + b) / 2 for a, b in pairwise(self.levels)])
+        # The bands overlap, so they turn translucent together.
+        with canvas.group(opacity=self.alpha) if self.alpha < 1 else nullcontext():
+            canvas.contour_bands(
+                self.values,
                 self.width,
                 self.height,
-                x,
-                y,
-                w,
-                h,
-                flip_x=not col0_left,
-                flip_y=not row0_top,
+                self.xs,
+                self.ys,
+                f64(self.levels),
+                self.norm.colors(middles, self.cmap),
+                view.tf,
+                view=_shown(self, canvas, view),
             )
+
+    def legend_key(self) -> Key:
+        return Key("patch", with_alpha(self.cmap(0.5), self.alpha))
 
 
 # -- composite marks -------------------------------------------------------------
@@ -637,12 +770,11 @@ class Group(Artist):
 
 @dataclass(eq=False)
 class ContourSet(Group, Mappable):
-    """Contour lines or filled contours; colormapped, so it can have a colorbar."""
+    """Contour lines, with one child `Line` for each of the ``levels``."""
 
     levels: list[float] = field(default_factory=list)
     cmap: Colormap = None  # type: ignore[assignment]
     norm: Norm = None  # type: ignore[assignment]
-    alpha: float = 1.0
 
 
 @dataclass(eq=False)

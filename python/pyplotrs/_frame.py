@@ -16,9 +16,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from . import _core, _legend
 from . import scales as _scales
 from ._axis import Axis, Range, Ticks
-from ._canvas import Canvas
-from .artists import Mappable, View
-from .colormaps import Colormap
+from ._canvas import Canvas, dash
+from .artists import ContourSet, Line, Mappable, View
 from .norms import BoundaryNorm, LogNorm, Norm, TwoSlopeNorm
 from .text import Label
 from .ticker import get as get_formatter
@@ -218,7 +217,7 @@ class ColorbarSpec:
         if isinstance(n, BoundaryNorm):
             b = n.boundaries
             return [_piecewise(b, v) for v in values]
-        return [n(v) for v in values]
+        return [min(1.0, max(0.0, n(v))) for v in values]
 
     def located(self, minus: bool, canvas: Canvas | None = None, length: float = 120.0) -> Ticks:
         """Ticks along a strip ``length`` points long, fitted to it if a
@@ -246,17 +245,13 @@ class ColorbarSpec:
             return _fit_pieces(canvas, axis, cuts, horizontal)
         return axis.join([axis.locate(*r, minus=minus, length=size) for r, _, size in cuts], minus)
 
-    def strip_lut(self) -> bytes:
-        cmap: Colormap = self.mappable.cmap
+    def strip(self) -> tuple[list[float], bool]:
+        """The colormap positions shown along the strip, and whether they are
+        separate classes."""
         n = self.norm()
-        if not isinstance(n, BoundaryNorm):
-            return cmap.lut(self.mappable.alpha)
-        bins = len(n.boundaries) - 1
-        out = bytearray()
-        for i in range(256):
-            r, g, b, _ = cmap((min(int(i / 256 * bins), bins - 1) + 0.5) / bins)
-            out += bytes((r, g, b, round(self.mappable.alpha * 255)))
-        return bytes(out)
+        if isinstance(n, BoundaryNorm):
+            return [n((a + b) / 2) for a, b in pairwise(n.boundaries)], True
+        return [i / 255 for i in range(256)], False
 
 
 def _piecewise(bounds: tuple[float, ...], v: float) -> float:
@@ -281,21 +276,34 @@ def draw_colorbar(
     x, y, w, h = plot
     vertical = cb.orientation == "vertical"
     shrink = min(1.0, max(0.05, cb.shrink))
-    ramp = [i / 255 for i in range(256)]
     if vertical:
         sh = h * shrink
         rect = (x + w + outset + CBAR_GAP, y + (h - sh) / 2, CBAR_WIDTH, sh)
-        canvas.colormapped_image(ramp, 1, 256, cb.strip_lut(), 0.0, 1.0, *rect, origin_upper=False)
     else:
         sw = w * shrink
         rect = (x + (w - sw) / 2, y + h + outset + CBAR_GAP, sw, CBAR_WIDTH)
-        canvas.colormapped_image(ramp, 256, 1, cb.strip_lut(), 0.0, 1.0, *rect)
     rx, ry, rw, rh = rect
+
+    def along(positions: list[float]) -> list[float]:
+        return [ry + rh * (1 - p) if vertical else rx + rw * p for p in positions]
+
+    contours = cb.mappable if isinstance(cb.mappable, ContourSet) else None
+    if contours is None:
+        t, classes = cb.strip()
+        n = len(t)
+        edges, ends = along([i / n for i in range(n + 1)]), [rx, rx + rw]
+        size = (1, n, ends, edges) if vertical else (n, 1, edges, [ry, ry + rh])
+        lut = cb.mappable.cmap.lut(cb.mappable.alpha)
+        canvas.colormapped_image(t, *size, lut, 0.0, 1.0, view=rect, nearest=classes)
     canvas.rects([rx], [ry], [rx + rw], [ry + rh], stroke=canvas.theme.spine_color, width=0.8)
-    majors, minors = (
-        [ry + rh * (1 - p) if vertical else rx + rw * p for p in cb.positions(values)]
-        for values in (cb.band.ticks.values, cb.band.ticks.minor)
-    )
+    if contours:  # shown as the lines they are
+        for line, p in zip(contours.children, along(cb.positions(contours.levels)), strict=True):
+            assert isinstance(line, Line)
+            ends = ([rx], [p], [rx + rw], [p]) if vertical else ([p], [ry], [p], [ry + rh])
+            stroke = dash(line.linestyle)
+            canvas.segments(*ends, color=line.color, width=line.linewidth, dash=stroke)
+    ticks = cb.band.ticks
+    majors, minors = (along(cb.positions(v)) for v in (ticks.values, ticks.minor))
     draw_band(canvas, cb.band, rect, majors, minors)
 
 

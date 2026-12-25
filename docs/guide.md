@@ -126,7 +126,20 @@ There are about 125 colormaps (`pp.colormaps.names()`) and 25 palettes
 (`pp.colormaps.palette("tab10")`); add `_r` to reverse one, or build your own
 with `pp.Colormap.from_colors(["navy", "white", "firebrick"])`. Norms are in
 `pp.norms`: `LogNorm`, `TwoSlopeNorm` (diverging around a center) and
-`BoundaryNorm` (discrete bins).
+`BoundaryNorm` (discrete bins). For one of your own, subclass `pp.norms.Norm`
+and define `__call__(self, v)`, the position of `v` from 0 to 1.
+
+Where an image has more pixels than the output, each output pixel shows the
+mean of the values it covers. For labels and segmentation masks, whose means
+are other labels, use a `BoundaryNorm` or `interpolation="nearest"`:
+
+```python
+ax.imshow(labels, norm=pp.norms.BoundaryNorm(range(n + 1)))
+```
+
+`pcolormesh`, `contour` and `contourf` take the grid as `(Z)` or `(x, y, Z)`.
+`x` and `y` may be unevenly spaced, or 2D for a curvilinear grid. For
+`pcolormesh` they are the centers of the cells or their edges, one more.
 
 ## Scale bars and significance brackets
 

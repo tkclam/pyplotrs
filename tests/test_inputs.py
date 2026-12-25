@@ -134,6 +134,11 @@ def test_every_mark_takes_every_container(make):
     ax.violinplot([x, y])
     ax.eventplot([x, y])
     ax.pie(x)
+    ax.hist(x, bins=make([0.0, 2.0, 4.0]))
+    ax.hist2d(x, y, bins=np.int64(3))
+    ax.hexbin(x, y, gridsize=np.int64(3))
+    for name in ("pcolormesh", "contour", "contourf"):
+        getattr(ax, name)(x, e, np.arange(9.0).reshape(3, 3))
     fig.to_bytes("svg")
 
 
