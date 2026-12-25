@@ -36,8 +36,15 @@ Or place axes on a grid yourself with `fig = pp.figure(nrows=2, ncols=3)` and
 
 ## Plotting
 
-Every plotting method returns the artist it creates, so it can be adjusted or
-passed on (for example to `fig.colorbar`).
+Every plotting method returns the mark it adds. Pass it on (to `fig.colorbar`,
+for example), or change it later by the names the method uses:
+
+```python
+line = ax.line(x, y)
+line.color = "C3"  # any spelling of a color
+line.linewidth = 2
+line.remove()
+```
 
 | | |
 |---|---|
@@ -53,9 +60,10 @@ passed on (for example to `fig.colorbar`).
 
 Data can be lists, `array.array`, NumPy arrays, or columns from pandas, polars,
 xarray or PyTorch. They are copied, so changing your data later does not change
-the figure. Strings make a categorical axis and datetimes a date axis. `boxplot`
-and `violinplot` also take a dict or a data frame, and name the groups on the
-axis.
+the figure. Strings make a categorical axis and datetimes a date axis, and both
+work wherever a position does: `ax.axvline(date)`, `ax.text("control", 3, "n = 5")`,
+`xlim=(start, end)`. `boxplot` and `violinplot` also take a dict or a data frame,
+and name the groups on the axis. Categories and groups stand at 0, 1, 2, ...
 
 NaN and `None` leave a gap in a line or band, and so does a value the axis cannot
 show, such as 0 on a log axis, in a line. Bars, bands and error bars that reach
@@ -67,6 +75,10 @@ bytes, and any other tuple is 0-1 fractions: write red as `(1.0, 0.0, 0.0)` or
 `(255, 0, 0)`. Line styles are `"solid"`, `"dashed"`, `"dotted"`, `"dashdot"` (or
 `-`, `--`, `:`, `-.`), with dashes in proportion to the width; markers are
 `o s ^ v D + x | _`.
+
+Without `color=`, lines, markers and bands each go through the palette from its
+start, so a line matches its band and its markers. Bars, boxes and other solid
+areas take a color that nothing else has.
 
 ## Configuring an axes
 
@@ -180,14 +192,18 @@ Unknown TeX commands and characters no font can draw raise a
 
 ## Themes
 
-A theme holds every style default: fonts, sizes, colors, spines, ticks and
-grid. Pass one per figure, or set the default:
+A theme holds every style default: fonts, sizes, colors, spines, ticks, grid,
+line widths, marker sizes, the colormap, the page size and the resolution. Pass
+one per figure, or set the default:
 
 ```python
 fig, ax = pp.subplots(theme="dark")
 pp.set_theme(font_family=("Helvetica", "Arial"), tick_direction="in")
 mine = pp.themes.default.replace(grid=True, title_weight="bold")
 ```
+
+`line_width` and `marker_size` scale every mark: those that are usually thinner
+than a line, such as error bars and contours, keep their proportion.
 
 Built in: `default`, `dark` and `grayscale`. Fonts are looked up on your
 system in the order given; the bundled Liberation Sans (metric-compatible with
@@ -232,4 +248,5 @@ The names are mostly the same. The main differences:
   figure and axes.
 - `figsize` is in points; pass `units="in"` for inches (or `"mm"`, `"cm"`).
 - Marker `size` is a diameter in points, not an area.
-- Calling a matplotlib name that doesn't exist tells you what to use instead.
+- A matplotlib name that doesn't exist here (`ax.plot`, `plt.show`, `lw=2`) tells you what to
+  use instead.

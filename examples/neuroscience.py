@@ -21,7 +21,7 @@ fig, (raster, psth) = pp.subplots(2, 1, figsize=(250, 220), sharex=True, height_
 raster.eventplot(trials, linewidth=0.8)
 raster.axvspan(0, 0.3, color="C1", alpha=0.15)
 raster.set(ylabel="trial", title="Evoked response", margin=0.01)
-psth.hist(np.concatenate(trials), bins=np.arange(-0.5, 1.51, 0.05), color="C5")
+psth.hist(np.concatenate(trials), bins=np.arange(-0.5, 1.51, 0.05), color="C4")
 psth.axvline(0, linestyle=":")
 psth.set(xlabel="time from stimulus (s)", ylabel="spikes")
 fig.save(out / "neuroscience.png")

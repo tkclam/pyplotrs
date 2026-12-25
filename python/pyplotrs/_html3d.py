@@ -41,7 +41,9 @@ def interactive_html(fig: Figure, title: str, alt: str) -> str:
     bg = to_hex(th.figure_facecolor) if th.figure_facecolor else "#fff"
     ink = to_hex(th.text_color)
     suptitle = (
-        f'<div class="suptitle">{html.escape(plain(fig.suptitle))}</div>\n' if fig.suptitle else ""
+        f'<div class="suptitle">{html.escape(plain(fig._suptitle))}</div>\n'
+        if fig._suptitle
+        else ""
     )
     return f"""<!DOCTYPE html>
 <html lang="en">

@@ -65,10 +65,9 @@ def test_scalebar_sits_in_its_corner():
 
 
 def test_scalebar_rejects_unknown_corners():
-    fig, ax = pp.subplots()
-    ax.scalebar(x=1, loc="middle")
-    with pytest.raises(ValueError, match="scalebar loc"):
-        fig.to_bytes("png")
+    _, ax = pp.subplots()
+    with pytest.raises(ValueError, match="'upper left' or a data point"):
+        ax.scalebar(x=1, loc="middle")
 
 
 # -- brackets --------------------------------------------------------------------------
@@ -190,5 +189,5 @@ def test_a_bracket_makes_room_for_its_label():
     ax.bar([0, 1], [2, 3])
     b = ax.bracket(0, 1, "label")
     y = dict(texts(fig))["label"][1]
-    size = b.size or ax.theme.tick_label_size
+    size = b.fontsize or ax.theme.tick_label_size
     assert y - fig._render().measure("label", size).ascent > frame(ax)[1] - 1

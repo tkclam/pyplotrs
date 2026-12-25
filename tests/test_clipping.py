@@ -205,7 +205,7 @@ def test_shapes_wholly_off_a_log_axis_draw_nothing():
     ax.bar([0.5], [-3], color="#ff0000", hatch="/", edgecolor="#ff0000")
     ax.axhspan(-2, -1, color="#ff0000")
     ax.axhline(-1, color="#ff0000")
-    ax.polygon([(0, -1), (1, -1), (1, -2)], facecolor="#ff0000", alpha=1)
+    ax.polygon([(0, -1), (1, -1), (1, -2)], color="#ff0000", alpha=1)
     ax.set(yscale="log")
     for s in _reds(fig):
         assert s.bounds[3] - s.bounds[1] == 0 or s.bounds[1] >= frame(ax)[3]

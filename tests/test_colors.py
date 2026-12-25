@@ -212,7 +212,6 @@ def test_the_theme_sets_the_default_sizes():
     assert {s.width for s in marks(fig) if s.stroke == RED} == {3.5}
 
 
-@known("UX-27")
 @pytest.mark.parametrize(
     "draw",
     [
@@ -247,14 +246,30 @@ ALPHA = {
     "hist": lambda ax, **kw: ax.hist(Y, 2, color="r", **kw),
     "fill_between": lambda ax, **kw: ax.fill_between(X, Y, color="r", **kw),
     "fill_betweenx": lambda ax, **kw: ax.fill_betweenx(X, Y, color="r", **kw),
-    "stackplot": lambda ax, **kw: ax.stackplot(X, Y, colors=["r"], **kw),
+    "stackplot": lambda ax, **kw: ax.stackplot(X, Y, color=["r"], **kw),
     "violinplot": lambda ax, **kw: ax.violinplot([Y], color="r", **kw),
     "axhspan": lambda ax, **kw: ax.axhspan(1, 2, color="r", **kw),
     "axvspan": lambda ax, **kw: ax.axvspan(1, 2, color="r", **kw),
-    "polygon": lambda ax, **kw: ax.polygon([(0, 0), (1, 0), (0, 1)], facecolor="r", **kw),
+    "polygon": lambda ax, **kw: ax.polygon([(0, 0), (1, 0), (0, 1)], color="r", **kw),
     "contourf": lambda ax, **kw: ax.contourf(GRID, cmap="_red", **kw),
     "pcolormesh": lambda ax, **kw: ax.pcolormesh(GRID, cmap="_red", **kw),
     "imshow": lambda ax, **kw: ax.imshow(GRID, cmap="_red", **kw),
+    "hist2d": lambda ax, **kw: ax.hist2d(X, Y, bins=2, cmap="_red", **kw),
+    "hexbin": lambda ax, **kw: ax.hexbin(X, Y, gridsize=3, cmap="_red", **kw),
+    "contour": lambda ax, **kw: ax.contour(GRID, color="r", **kw),
+    "errorbar": lambda ax, **kw: ax.errorbar(X, Y, yerr=1, color="r", **kw),
+    "stem": lambda ax, **kw: ax.stem(X, Y, color="r", **kw),
+    "pie": lambda ax, **kw: ax.pie([1, 2], color=["r", "r"], **kw),
+    "boxplot": lambda ax, **kw: ax.boxplot([Y], color="r", **kw),
+    "quiver": lambda ax, **kw: ax.quiver([0], [0], [1], [1], color="r", **kw),
+    "streamplot": lambda ax, **kw: ax.streamplot([0, 1], [0, 1], GRID, GRID, color="r", **kw),
+    "hlines": lambda ax, **kw: ax.hlines([1], 0, 1, color="r", **kw),
+    "vlines": lambda ax, **kw: ax.vlines([1], 0, 1, color="r", **kw),
+    "eventplot": lambda ax, **kw: ax.eventplot([1.0, 2.0], color="r", **kw),
+    "axhline": lambda ax, **kw: ax.axhline(1, color="r", **kw),
+    "axvline": lambda ax, **kw: ax.axvline(1, color="r", **kw),
+    "axline": lambda ax, **kw: ax.axline((0, 0), (1, 1), color="r", **kw),
+    "arrow": lambda ax, **kw: ax.arrow(0, 0, 1, 1, color="r", **kw),
 }
 
 
@@ -276,7 +291,7 @@ def takes(option):
 
 @pytest.mark.parametrize("name", ALPHA)
 def test_alpha_reaches_the_ink(name, all_red):
-    assert takes("alpha") == {k.split()[0] for k in ALPHA}
+    assert takes("alpha") - {"text", "annotate"} == {k.split()[0] for k in ALPHA}
 
     def alphas(alpha):
         fig, ax = pp.subplots()
@@ -289,7 +304,7 @@ def test_alpha_reaches_the_ink(name, all_red):
                 seen.add(pixel(rows, w // 2, h // 2)[3])
         return seen
 
-    assert min(alphas(0.4)) == 102
+    assert min(alphas(0.4)) == (26 if name == "boxplot" else 102)  # a box is a light tint
     assert max(alphas(0.4)) == 102 or name in ("violinplot", "stairs", "fill_between")
     assert 255 in alphas(1.0)
 
@@ -308,16 +323,15 @@ STROKED = {
     "stairs": lambda ax, **kw: ax.stairs([1, 2], color="r", **kw),
     "stem": lambda ax, **kw: ax.stem(X, Y, color="r", **kw),
     "errorbar": lambda ax, **kw: ax.errorbar(X, Y, yerr=1, color="r", **kw),
-    "contour": lambda ax, **kw: ax.contour(GRID, colors="r", **kw),
+    "contour": lambda ax, **kw: ax.contour(GRID, color="r", **kw),
     "quiver": lambda ax, **kw: ax.quiver([0], [0], [1], [1], color="r", **kw),
     "streamplot": lambda ax, **kw: ax.streamplot([0, 1], [0, 1], GRID, GRID, color="r", **kw),
     "hlines": lambda ax, **kw: ax.hlines([1], 0, 1, color="r", **kw),
     "vlines": lambda ax, **kw: ax.vlines([1], 0, 1, color="r", **kw),
-    "eventplot": lambda ax, **kw: ax.eventplot([1.0, 2.0], colors="r", **kw),
+    "eventplot": lambda ax, **kw: ax.eventplot([1.0, 2.0], color="r", **kw),
     "axhline": lambda ax, **kw: ax.axhline(1, color="r", **kw),
     "axvline": lambda ax, **kw: ax.axvline(1, color="r", **kw),
     "axline": lambda ax, **kw: ax.axline((0, 0), (1, 1), color="r", **kw),
-    "polygon": lambda ax, **kw: ax.polygon([(0, 0), (1, 0), (0, 1)], edgecolor="r", **kw),
     "arrow": lambda ax, **kw: ax.arrow(0, 0, 1, 1, color="r", **kw),
     "scalebar": lambda ax, **kw: ax.scalebar(x=0.5, color="r", **kw),
     "bracket": lambda ax, **kw: ax.bracket(0, 1, "", color="r", **kw),
@@ -326,7 +340,7 @@ STROKED = {
 
 @pytest.mark.parametrize("name", STROKED)
 def test_width_and_dashes_reach_the_ink(name, all_red):
-    assert takes("linewidth") == {k.split()[0] for k in STROKED}
+    assert takes("linewidth") - {"boxplot"} == {k.split()[0] for k in STROKED}
     fig, ax = pp.subplots()
     dashed = name.split()[0] in takes("linestyle")
     STROKED[name](ax, linewidth=3, **({"linestyle": "--"} if dashed else {}))
@@ -334,6 +348,16 @@ def test_width_and_dashes_reach_the_ink(name, all_red):
     assert strokes and all(s.width == 3 for s in strokes)
     # The dashes of a line of many colors are cut before it is drawn.
     assert any(s.dash or (name == "line c" and len(s.runs) > 2) for s in strokes) == dashed
+
+
+@pytest.mark.parametrize("name", ["bar", "barh", "polygon", "scatter"])
+def test_the_edge_width_reaches_the_ink(name):
+    assert takes("edgewidth") == {"bar", "barh", "polygon", "scatter"}
+    fig, ax = pp.subplots()
+    points = ([(0, 0), (1, 0), (0, 1)],) if name == "polygon" else (X, Y)
+    getattr(ax, name)(*points, edgecolor="r", edgewidth=3)
+    strokes = [s for s in marks(fig) if s.stroke == RED]
+    assert strokes and all(s.width == 3 for s in strokes)
 
 
 def test_the_css_color_table():

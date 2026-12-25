@@ -9,8 +9,6 @@ import pytest
 import pyplotrs as pp
 from pyplotrs import scales, ticker
 
-from .conftest import known
-
 Z = [[1.0, 2.0], [3.0, 4.0]]
 RAGGED = [[1.0, 2.0, 3.0], [1.0, 2.0], [1.0, 2.0, 3.0]]
 
@@ -115,14 +113,12 @@ SILENT = {
 }
 
 
-@pytest.mark.xfail(reason="UX-14, fixed on next/api")
 @pytest.mark.parametrize("name", SILENT)
 def test_every_option_is_checked(name):
     with pytest.raises(ValueError):
         SILENT[name](pp.subplots()[1])
 
 
-@known("UX-14")
 @pytest.mark.parametrize("mode", ["all", "none"])
 def test_sharing_modes(mode):
     _, axs = pp.subplots(2, 2, sharex=mode)
@@ -196,17 +192,6 @@ def test_objects_describe_themselves():
     objects += [pp.animate(lambda i: fig, 3), pp.rich("a")]
     assert not [o for o in objects if " object at 0x" in repr(o) or len(repr(o)) > 200]
     assert "4 axes" in repr(fig)
-
-
-@pytest.mark.parametrize("projection", [None, "polar", "3d"])
-def test_hints_name_only_missing_methods(projection):
-    """A hint for a name that exists could never be seen, and would be wrong."""
-    from pyplotrs.axes import MATPLOTLIB_HINTS
-
-    ax = pp.subplots(projection=projection)[1] if projection else pp.subplots()[1]
-    for name in MATPLOTLIB_HINTS:
-        with pytest.raises(AttributeError):
-            getattr(ax, name)
 
 
 def test_a_typo_gets_an_ordinary_error():

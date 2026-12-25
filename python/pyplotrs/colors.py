@@ -5,6 +5,7 @@ A color can be given as:
 * a palette reference, ``"C0"``, ``"C1"``, ... (the figure theme's palette)
 * hex: ``"#rgb"``, ``"#rgba"``, ``"#rrggbb"`` or ``"#rrggbbaa"``
 * a CSS color name (``"steelblue"``) or a single letter (``"k"``, ``"r"``, ...)
+* ``"none"``, which paints nothing
 * a tuple or array of 3 or 4 numbers: fractions in 0-1 (``(1.0, 0.5, 0)``) or
   bytes in 0-255 (``(255, 128, 0)``). All integers means bytes; otherwise every
   entry must lie in 0-1.
@@ -12,6 +13,7 @@ A color can be given as:
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Sequence
 from numbers import Integral, Real
 from typing import Any, TypeAlias
@@ -247,9 +249,14 @@ def to_rgba(color: ColorLike, palette: Sequence[RGBA] = ()) -> RGBA:
             return tuple(palette[int(color[1:]) % len(palette)])  # type: ignore[return-value]
         if color.startswith("#"):
             return _hex(color)
-        named = CSS_COLORS.get(color.lower().replace(" ", ""))
+        name = color.lower().replace(" ", "")
+        if name == "none":
+            return (255, 255, 255, 0)
+        named = CSS_COLORS.get(name)
         if named is None:
-            raise ValueError(f"unknown color {color!r}")
+            meant = difflib.get_close_matches(name, CSS_COLORS, 1)
+            hint = f"; did you mean {meant[0]!r}?" if meant else ""
+            raise ValueError(f"unknown color {color!r}{hint}")
         return (*named, 255)
     try:
         values = tuple(color)

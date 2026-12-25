@@ -18,9 +18,9 @@ for i, g in enumerate(groups):
 h.legend()
 h.set(title="Histogram", ylabel="count")
 
-bx.boxplot(groups, color="C5")
-bx.violinplot(groups, positions=[1, 2, 3], color="C1", alpha=0.25)
-bx.set(title="Box + violin", xticks=[1, 2, 3], xticklabels=["A", "B", "C"])
+bx.boxplot(groups, color="C4")
+bx.violinplot(groups, color="C1", alpha=0.25)
+bx.set(title="Box + violin", xticklabels=["A", "B", "C"])
 
 doses = np.array([1, 2, 5, 10, 20])
 er.errorbar(doses, np.log(doses) + 1, yerr=0.2 + 0.05 * doses, linestyle="-", capsize=3)

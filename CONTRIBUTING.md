@@ -54,7 +54,22 @@ per-point loops out of Python: if a mark needs one, add a batched primitive to
 
 - A bug fix comes with a test that fails without it.
 - Invalid input raises a clear error instead of drawing something wrong.
-- `linewidth` is a stroke width in points, `width` an extent in data units,
-  marker `size` a diameter in points.
+- One word per concept, the same in every method, on 2D, polar and 3D axes, and
+  as the attribute of the returned mark (`tests/test_api.py` checks this):
+
+  | | |
+  |---|---|
+  | `color` | what a mark is painted in; where there are several bars, rows, levels, ... also a list |
+  | `edgecolor`, `edgewidth` | the outline of something filled |
+  | `linewidth`, `linestyle` | a stroke; the width is in points |
+  | `size` | the diameter of `scatter`'s markers in points; `markersize` where markers are an extra |
+  | `fontsize` | text, in points |
+  | `width`, `height` | an extent in data units |
+  | `bottom`, `left` | where a bar, stem or step starts |
+  | `scale` | what arrow lengths are multiplied by |
+  | `alpha` | opacity from 0 to 1, for every mark |
+  | `orientation` | `"vertical"` or `"horizontal"` |
+  | `text`, `label` | what is written on the plot, what the legend says |
+  | `formatter` | how ticks are written |
 - Comments explain why, briefly. History belongs in commit messages.
 - American English: color, center, gray.

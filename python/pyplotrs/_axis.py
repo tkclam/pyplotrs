@@ -37,7 +37,10 @@ class Axis:
     #: The axis runs downward (or leftward), also between pinned limits.
     inverted: bool = False
     ticks: list[float] | None = None
-    #: One label per entry of ``ticks`` or per category; empty for no labels.
+    #: Where unnamed groups (boxes, violins) stand: one tick each, unless
+    #: `ticks` says otherwise.
+    groups: list[float] = field(default_factory=list)
+    #: One label per tick set by hand, group or category; empty for no labels.
     ticklabels: list[Label] | None = None
     formatter: Callable[..., str] | None = None
     #: Minor intervals per major interval on a linear axis (0 = none).
@@ -47,6 +50,11 @@ class Axis:
     breaks: list[Range] = field(default_factory=list)
     #: The ticks of the last drawing.
     drawn: Ticks | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def placed(self) -> list[float] | None:
+        """Where the ticks are if not chosen for the view: set by hand, or groups."""
+        return self.ticks if self.ticks is not None else self.groups or None
 
     def set_view(
         self, name: str, limits: Sequence[Any] | None, scale: Scale | str | None = None
@@ -74,8 +82,9 @@ class Axis:
         texts = None if labels is None else [as_label(s) for s in labels]
         if at is not None and not all(map(math.isfinite, at)):
             raise ValueError(f"{name}ticks must be finite, got {at}")
-        if texts and not (at is None and isinstance(self.scale, _scales.Categorical)):
-            self.check_ticklabels(at, texts, name)
+        placed = at if at is not None else self.groups or None
+        if texts and not (placed is None and isinstance(self.scale, _scales.Categorical)):
+            self.check_ticklabels(placed, texts, name)
         self.ticks, self.ticklabels = at, texts
 
     def pieces(self, view: Range) -> list[Range]:
@@ -168,10 +177,10 @@ class Axis:
         s = self.scale
         count = max_ticks or self.max_ticks
         labels: Sequence[Label]
-        if self.ticks is not None:
+        if (placed := self.placed) is not None:
             t0, t1 = s.transform(a), s.transform(b)
             eps = (t1 - t0) * 1e-9
-            values = [v for v in self.ticks if t0 - eps <= s.transform(v) <= t1 + eps]
+            values = [v for v in placed if t0 - eps <= s.transform(v) <= t1 + eps]
             labels, offset = s.labels(values, minus)
         else:
             pairs, offset = s.locate(a, b, count, minus)
@@ -187,7 +196,7 @@ class Axis:
         assert self.ticklabels is not None
         if not self.ticklabels:
             return [""] * len(values)
-        at = self.ticks
+        at = self.placed
         if at is None and isinstance(self.scale, _scales.Categorical):
             at = [float(i) for i in range(len(self.scale.categories))]
         self.check_ticklabels(at, self.ticklabels)

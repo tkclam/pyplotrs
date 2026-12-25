@@ -23,7 +23,7 @@ fig.colorbar(im, label="anomaly")
 a.set(title="imshow + diverging norm")
 
 filled = b.contourf(x, y, Z, levels=10, cmap="viridis")
-b.contour(x, y, Z, levels=10, colors="k", linewidth=0.5)
+b.contour(x, y, Z, levels=10, color="k", linewidth=0.5)
 fig.colorbar(filled, label="z")
 b.set(title="contourf + contour", aspect="equal")
 fig.save(out / "images.png")

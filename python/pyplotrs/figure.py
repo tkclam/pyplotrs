@@ -8,6 +8,9 @@ Sizes are in points by default, so a figure can be planned against its type
 size; the 250 x 200 pt default is one journal column wide.
 """
 
+# pyright: reportOverlappingOverload=false
+# (`subplots` returns one axes, a list or a grid, and an ``int`` may be 1)
+
 from __future__ import annotations
 
 import html
@@ -15,9 +18,9 @@ import math
 import os
 import textwrap
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload
 
-from . import _data, _frame, _legend
+from . import _check, _data, _frame, _hints, _legend
 from ._canvas import Canvas
 from ._frame import ColorbarSpec, Margins
 from .artists import Mappable
@@ -25,6 +28,7 @@ from .axes import Axes, AxesBase
 from .colors import to_hex
 from .text import Label, as_label, plain
 from .theme import Theme, resolve
+from .ticker import FormatterLike
 
 if TYPE_CHECKING:
     from .axes3d import Axes3D
@@ -32,7 +36,6 @@ if TYPE_CHECKING:
 
 __all__ = ["Figure", "figure", "subplot_mosaic", "subplots"]
 
-DEFAULT_FIGSIZE = (250.0, 200.0)
 OUTER = 6.0  # page margin
 WSPACE = 16.0  # between one plot's frame and the next one's
 HSPACE = 14.0
@@ -40,10 +43,12 @@ SUPTITLE_GAP = 6.0
 LEGEND_GAP = 10.0
 MIN_PLOT = 10.0  # no plot is drawn smaller than this, whatever the page
 SMALL_PLOT = 40.0  # the smallest plot worth suggesting
-INLINE_DPI = 150.0
+INLINE_DPI = 192.0  # in notebooks: twice the 96 pixels per inch of a web page
 
 Projection = Literal["3d", "polar"] | None
-Share = bool | Literal["row", "col"]
+Units = Literal["pt", "in", "cm", "mm"]
+Size = tuple[float, float] | list[float]
+Share = bool | Literal["all", "row", "col", "none"]
 Span = tuple[int, int, int, int]  # row, col, rowspan, colspan
 
 
@@ -61,39 +66,46 @@ def _axes_class(projection: Projection) -> type:
     raise ValueError(f"unknown projection {projection!r}; expected None, '3d' or 'polar'")
 
 
-class Figure:
+@_hints.explained
+class Figure(_hints.Strict):
     """A page holding axes on a grid. Create with `subplots`, `subplot_mosaic`
     or `figure`."""
 
+    _ATTRIBUTES = frozenset(
+        {"size", "theme", "nrows", "ncols", "width_ratios", "height_ratios", "sharex", "sharey"}
+    )
+    _HINTS = _hints.FIGURE
+
     def __init__(
         self,
-        figsize: tuple[float, float] = DEFAULT_FIGSIZE,
+        figsize: Size | None = None,
         *,
-        units: str = "pt",
+        units: Units = "pt",
         theme: Theme | str | None = None,
         nrows: int = 1,
         ncols: int = 1,
-        width_ratios: Sequence[float] | None = None,
-        height_ratios: Sequence[float] | None = None,
+        width_ratios: _data.Floats | None = None,
+        height_ratios: _data.Floats | None = None,
         sharex: Share = False,
         sharey: Share = False,
     ) -> None:
-        self.size = _data.figsize_points(figsize, units)
         self.theme = resolve(theme)
-        self.nrows, self.ncols = int(nrows), int(ncols)
+        _check.choice("units", units, _data.UNIT_TO_PT)
+        self.size = self.theme.figsize if figsize is None else _data.figsize_points(figsize, units)
+        self.nrows, self.ncols = _check.count("nrows", nrows), _check.count("ncols", ncols)
         self.width_ratios = _ratios(width_ratios, self.ncols, "width_ratios")
         self.height_ratios = _ratios(height_ratios, self.nrows, "height_ratios")
-        self.sharex, self.sharey = sharex, sharey
-        self.suptitle: Label | None = None
+        self.sharex, self.sharey = _share("sharex", sharex), _share("sharey", sharey)
+        self._suptitle: Label | None = None
         self._slots: list[tuple[Any, Span]] = []
         self._legend: _legend.LegendSpec | None = None
 
     # -- building ------------------------------------------------------------------
 
     @property
-    def axes(self) -> list[Any]:
+    def axes(self) -> tuple[Any, ...]:
         """Every axes in the figure, in the order added."""
-        return [ax for ax, _ in self._slots]
+        return tuple(ax for ax, _ in self._slots)
 
     @overload
     def add_axes(
@@ -155,8 +167,12 @@ class Figure:
     def set(self, *, suptitle: Label | None = None) -> Figure:
         """Set the figure title."""
         if suptitle is not None:
-            self.suptitle = as_label(suptitle)
+            self._suptitle = as_label(suptitle)
         return self
+
+    def suptitle(self, text: Label) -> Figure:
+        """A title above all the axes: short for ``set(suptitle=text)``."""
+        return self.set(suptitle=text)
 
     def legend(
         self,
@@ -169,10 +185,15 @@ class Figure:
     ) -> None:
         """One legend for the labeled marks of every axes, in its own space
         beside (``"right"``) or below (``"bottom"``) the plots."""
-        if loc not in ("right", "bottom"):
-            raise ValueError(f"figure legend loc must be 'right' or 'bottom', got {loc!r}")
+        _check.choice("loc", loc, ("right", "bottom"))
+        if not any(a.label for ax in self.axes for a in ax._drawn(insets=True)):
+            _data.warn("legend(): no mark has a label yet; pass label= when plotting")
         self._legend = _legend.LegendSpec(
-            "best", ncols or (1 if loc == "right" else 4), title, frameon, fontsize
+            "best",
+            _check.count("ncols", ncols) if ncols is not None else (1 if loc == "right" else 4),
+            title,
+            frameon,
+            _size(fontsize),
         )
         self._legend_loc = loc
 
@@ -183,37 +204,31 @@ class Figure:
         label: Label | None = None,
         orientation: Literal["vertical", "horizontal"] = "vertical",
         shrink: float = 1.0,
-        ticks: Sequence[float] | None = None,
-        format: Any = None,
+        ticks: _data.Floats | None = None,
+        formatter: FormatterLike | None = None,
     ) -> None:
         """A colorbar for a colormapped mark (from ``imshow``, ``scatter(c=...)``,
-        ``contourf``, ...), beside or below the axes holding it."""
+        ``contourf``, ...), beside or below the axes holding it. Colorbars of
+        several marks on one axes stand side by side."""
         if getattr(mappable, "cmap", None) is None or getattr(mappable, "norm", None) is None:
             raise TypeError(
                 "colorbar() needs a colormapped mark, e.g. the result of imshow() or scatter(c=...)"
             )
-        if orientation not in ("vertical", "horizontal"):
-            raise ValueError(f"orientation must be 'vertical' or 'horizontal', got {orientation!r}")
-        ax = self._owner(mappable)
-        ax._colorbar = ColorbarSpec(
+        _check.choice("orientation", orientation, ("vertical", "horizontal"))
+        if isinstance(formatter, str):
+            _check.template("formatter", formatter)
+        ax = next(filter(None, (ax._holder(mappable) for ax in self.axes)), None)
+        if ax is None:
+            raise ValueError("colorbar(): that mark is not in this figure")
+        spec = ColorbarSpec(
             mappable,
             None if label is None else as_label(label),
             orientation,
-            float(shrink),
+            _check.positive("shrink", shrink),
             None if ticks is None else [float(t) for t in ticks],
-            format,
+            formatter,
         )
-
-    def _owner(self, artist: Any) -> Axes:
-        for ax in self.axes:
-            if not isinstance(ax, Axes):
-                continue
-            if artist in ax._artists:
-                return ax
-            for twin, _ in ax._twins:
-                if artist in twin._artists:
-                    return ax
-        raise ValueError("that mark does not belong to a 2D axes in this figure")
+        ax._colorbars = [cb for cb in ax._colorbars if cb.mappable is not mappable] + [spec]
 
     # -- layout ----------------------------------------------------------------------
 
@@ -286,9 +301,9 @@ class Figure:
         top, bottom, left, right = OUTER, h - OUTER, OUTER, w - OUTER
 
         title_lines: list[Label] = []
-        if self.suptitle:
+        if self._suptitle:
             title_lines = _wrap(
-                canvas, self.suptitle, w - 2 * OUTER, th.suptitle_size, th.suptitle_weight
+                canvas, self._suptitle, w - 2 * OUTER, th.suptitle_size, th.suptitle_weight
             )
             for line in title_lines:
                 top += canvas.measure(line, th.suptitle_size, th.suptitle_weight).height
@@ -299,10 +314,7 @@ class Figure:
             seen: set[str] = set()
             items = []
             for ax in self.axes:
-                pool = list(ax._artists) + [
-                    a for t, _ in getattr(ax, "_twins", []) for a in t._artists
-                ]
-                for label, key in _legend.entries(pool):
+                for label, key in _legend.entries(ax._drawn(insets=True)):
                     if plain(label) not in seen:
                         seen.add(plain(label))
                         items.append((label, key))
@@ -319,15 +331,13 @@ class Figure:
         plans: list[Any] = []
         margins: list[Margins] = []
         for ax, (_, _, rs, cs) in self._slots:
+            size = width_hint * cs, height_hint * rs
             if isinstance(ax, Axes):
-                xr, yr = views[id(ax)]
-                plan = _frame.measure(ax, canvas, xr, yr, width_hint * cs, height_hint * rs)
-                plans.append(plan)
-                margins.append(plan.margins)
+                plan = _frame.measure(ax, canvas, *views[id(ax)], *size)
             else:
-                plan = ax._measure(canvas)
-                plans.append(plan)
-                margins.append(plan.margins)
+                plan = ax._measure(canvas, *size)
+            plans.append(plan)
+            margins.append(plan.margins)
 
         def edge(attr: str, index: int, is_start: bool, along_rows: bool) -> float:
             best = 0.0
@@ -400,7 +410,7 @@ class Figure:
 
     def _description(self) -> tuple[str, str]:
         """``(title, alt text)`` for accessible output, from the figure's labels."""
-        parts = [plain(self.suptitle)] if self.suptitle else []
+        parts = [plain(self._suptitle)] if self._suptitle else []
         for ax in self.axes:
             if ax.title:
                 parts.append(plain(ax.title))
@@ -410,22 +420,22 @@ class Figure:
             )
             if xl and yl:
                 parts.append(f"{plain(yl)} versus {plain(xl)}")
-        title = plain(self.suptitle) if self.suptitle else (parts[0] if parts else "Figure")
+        title = plain(self._suptitle) if self._suptitle else (parts[0] if parts else "Figure")
         return title, "; ".join(parts) or "Figure"
 
     def to_bytes(
         self,
         format: Literal["png", "pdf", "svg", "html"] = "png",
         *,
-        dpi: float = 200.0,
+        dpi: float | None = None,
         transparent: bool = False,
         tagged: bool = False,
         title: str | None = None,
         alt: str | None = None,
     ) -> bytes:
         """The figure as a file's bytes. See `save`."""
-        if not (0 < dpi < float("inf")):
-            raise ValueError(f"dpi must be positive and finite, got {dpi!r}")
+        dpi = _check.positive("dpi", self.theme.dpi if dpi is None else dpi)
+        _check.choice("format", format, ("png", "pdf", "svg", "html"))
         if format == "html":
             return self._html(title, alt, transparent, dpi).encode()
         if any(not isinstance(ax, AxesBase) for ax in self.axes):
@@ -438,15 +448,13 @@ class Figure:
             return scene.to_pdf(
                 dpi=dpi, tagged=tagged, title=title or auto_title, alt=alt or auto_alt
             )
-        if format == "svg":
-            return scene.to_svg(dpi=dpi).encode()
-        raise ValueError(f"unknown format {format!r}; expected png, pdf, svg or html")
+        return scene.to_svg(dpi=dpi).encode()
 
     def save(
         self,
         path: str | os.PathLike[str],
         *,
-        dpi: float = 200.0,
+        dpi: float | None = None,
         transparent: bool = False,
         tagged: bool = False,
         title: str | None = None,
@@ -510,26 +518,26 @@ class Figure:
             + "\n</body>\n</html>\n"
         )
 
-    def _repr_png_(self) -> bytes:
-        return self.to_bytes("png", dpi=INLINE_DPI)
-
-    def __getattr__(self, name: str) -> Any:
-        hints = {
-            "savefig": "use save(path)",
-            "tight_layout": "layout is automatic",
-            "add_subplot": "use add_axes(row, col, ...)",
-            "suptitle": "use set(suptitle=...)",
-        }
-        if hints.get(name):
-            raise AttributeError(f"Figure has no {name!r}; {hints[name]}")
-        raise AttributeError(f"'Figure' object has no attribute {name!r}")
+    def _repr_png_(self) -> tuple[bytes, dict[str, int]]:
+        """For notebooks: sharp, and shown at the size it has in print."""
+        width, height = (round(v * 96 / 72) for v in self.size)
+        return self.to_bytes("png", dpi=INLINE_DPI), {"width": width, "height": height}
 
     def __repr__(self) -> str:
         w, h = self.size
         return f"<Figure {w:g}x{h:g} pt, {len(self._slots)} axes>"
 
 
-def _ratios(ratios: Sequence[float] | None, n: int, name: str) -> list[float]:
+def _size(fontsize: float | None) -> float | None:
+    return None if fontsize is None else _check.positive("fontsize", fontsize)
+
+
+def _share(name: str, value: Share) -> bool | Literal["row", "col"]:
+    _check.choice(name, value, (True, False, "all", "row", "col", "none"))
+    return {"all": True, "none": False}.get(value, value)  # type: ignore[call-overload,return-value]
+
+
+def _ratios(ratios: _data.Floats | None, n: int, name: str) -> list[float]:
     if ratios is None:
         return [1.0] * n
     out = [float(r) for r in ratios]
@@ -556,17 +564,43 @@ def _wrap(canvas: Canvas, s: Label, width: float, size: float, weight: str) -> l
 # -- constructors --------------------------------------------------------------------
 
 
+@_hints.explain
 def figure(
-    figsize: tuple[float, float] = DEFAULT_FIGSIZE,
+    figsize: Size | None = None,
     *,
     nrows: int = 1,
     ncols: int = 1,
-    units: str = "pt",
+    units: Units = "pt",
     theme: Theme | str | None = None,
-    **kwargs: Any,
+    width_ratios: _data.Floats | None = None,
+    height_ratios: _data.Floats | None = None,
+    sharex: Share = False,
+    sharey: Share = False,
 ) -> Figure:
     """An empty figure with a grid to place axes on with `Figure.add_axes`."""
-    return Figure(figsize, units=units, theme=theme, nrows=nrows, ncols=ncols, **kwargs)
+    return Figure(
+        figsize,
+        units=units,
+        theme=theme,
+        nrows=nrows,
+        ncols=ncols,
+        width_ratios=width_ratios,
+        height_ratios=height_ratios,
+        sharex=sharex,
+        sharey=sharey,
+    )
+
+
+class _Options(TypedDict, total=False):
+    """The options of `subplots` that do not change what it returns."""
+
+    figsize: Size | None
+    units: Units
+    theme: Theme | str | None
+    sharex: Share
+    sharey: Share
+    width_ratios: _data.Floats | None
+    height_ratios: _data.Floats | None
 
 
 @overload
@@ -574,71 +608,84 @@ def subplots(
     nrows: Literal[1] = 1,
     ncols: Literal[1] = 1,
     *,
-    figsize: tuple[float, float] = ...,
-    units: str = ...,
-    theme: Theme | str | None = ...,
     projection: None = None,
-    sharex: Share = ...,
-    sharey: Share = ...,
-    width_ratios: Sequence[float] | None = ...,
-    height_ratios: Sequence[float] | None = ...,
+    **options: Unpack[_Options],
 ) -> tuple[Figure, Axes]: ...
 @overload
 def subplots(
+    nrows: Literal[1] = 1, ncols: int = 1, *, projection: None = None, **options: Unpack[_Options]
+) -> tuple[Figure, list[Axes]]: ...
+@overload
+def subplots(
+    nrows: int = 1, ncols: Literal[1] = 1, *, projection: None = None, **options: Unpack[_Options]
+) -> tuple[Figure, list[Axes]]: ...
+@overload
+def subplots(
+    nrows: int = 1, ncols: int = 1, *, projection: None = None, **options: Unpack[_Options]
+) -> tuple[Figure, list[list[Axes]]]: ...
+@overload
+def subplots(
     nrows: Literal[1] = 1,
     ncols: Literal[1] = 1,
     *,
-    figsize: tuple[float, float] = ...,
-    units: str = ...,
-    theme: Theme | str | None = ...,
     projection: Literal["3d"],
-    sharex: Share = ...,
-    sharey: Share = ...,
-    width_ratios: Sequence[float] | None = ...,
-    height_ratios: Sequence[float] | None = ...,
+    **options: Unpack[_Options],
 ) -> tuple[Figure, Axes3D]: ...
 @overload
 def subplots(
+    nrows: Literal[1] = 1, ncols: int = 1, *, projection: Literal["3d"], **options: Unpack[_Options]
+) -> tuple[Figure, list[Axes3D]]: ...
+@overload
+def subplots(
+    nrows: int = 1, ncols: Literal[1] = 1, *, projection: Literal["3d"], **options: Unpack[_Options]
+) -> tuple[Figure, list[Axes3D]]: ...
+@overload
+def subplots(
+    nrows: int = 1, ncols: int = 1, *, projection: Literal["3d"], **options: Unpack[_Options]
+) -> tuple[Figure, list[list[Axes3D]]]: ...
+@overload
+def subplots(
     nrows: Literal[1] = 1,
     ncols: Literal[1] = 1,
     *,
-    figsize: tuple[float, float] = ...,
-    units: str = ...,
-    theme: Theme | str | None = ...,
     projection: Literal["polar"],
-    sharex: Share = ...,
-    sharey: Share = ...,
-    width_ratios: Sequence[float] | None = ...,
-    height_ratios: Sequence[float] | None = ...,
+    **options: Unpack[_Options],
 ) -> tuple[Figure, PolarAxes]: ...
 @overload
 def subplots(
-    nrows: int = 1,
+    nrows: Literal[1] = 1,
     ncols: int = 1,
     *,
-    figsize: tuple[float, float] = ...,
-    units: str = ...,
-    theme: Theme | str | None = ...,
-    projection: Projection = None,
-    sharex: Share = ...,
-    sharey: Share = ...,
-    width_ratios: Sequence[float] | None = ...,
-    height_ratios: Sequence[float] | None = ...,
-) -> tuple[Figure, Any]: ...
+    projection: Literal["polar"],
+    **options: Unpack[_Options],
+) -> tuple[Figure, list[PolarAxes]]: ...
+@overload
+def subplots(
+    nrows: int = 1,
+    ncols: Literal[1] = 1,
+    *,
+    projection: Literal["polar"],
+    **options: Unpack[_Options],
+) -> tuple[Figure, list[PolarAxes]]: ...
+@overload
+def subplots(
+    nrows: int = 1, ncols: int = 1, *, projection: Literal["polar"], **options: Unpack[_Options]
+) -> tuple[Figure, list[list[PolarAxes]]]: ...
 
 
+@_hints.explain
 def subplots(
     nrows: int = 1,
     ncols: int = 1,
     *,
-    figsize: tuple[float, float] = DEFAULT_FIGSIZE,
-    units: str = "pt",
+    figsize: Size | None = None,
+    units: Units = "pt",
     theme: Theme | str | None = None,
     projection: Projection = None,
     sharex: Share = False,
     sharey: Share = False,
-    width_ratios: Sequence[float] | None = None,
-    height_ratios: Sequence[float] | None = None,
+    width_ratios: _data.Floats | None = None,
+    height_ratios: _data.Floats | None = None,
 ) -> tuple[Figure, Any]:
     """A figure with an ``nrows`` x ``ncols`` grid of axes.
 
@@ -666,14 +713,39 @@ def subplots(
     return fig, grid
 
 
+@overload
 def subplot_mosaic(
     layout: str | Sequence[Sequence[str]],
     *,
-    figsize: tuple[float, float] = DEFAULT_FIGSIZE,
-    units: str = "pt",
+    figsize: Size | None = ...,
+    units: Units = ...,
+    theme: Theme | str | None = ...,
+    width_ratios: _data.Floats | None = ...,
+    height_ratios: _data.Floats | None = ...,
+    projection: None = None,
+) -> tuple[Figure, dict[str, Axes]]: ...
+@overload
+def subplot_mosaic(
+    layout: str | Sequence[Sequence[str]],
+    *,
+    figsize: Size | None = ...,
+    units: Units = ...,
+    theme: Theme | str | None = ...,
+    width_ratios: _data.Floats | None = ...,
+    height_ratios: _data.Floats | None = ...,
+    projection: dict[str, Projection],
+) -> tuple[Figure, dict[str, Any]]: ...
+
+
+@_hints.explain
+def subplot_mosaic(
+    layout: str | Sequence[Sequence[str]],
+    *,
+    figsize: Size | None = None,
+    units: Units = "pt",
     theme: Theme | str | None = None,
-    width_ratios: Sequence[float] | None = None,
-    height_ratios: Sequence[float] | None = None,
+    width_ratios: _data.Floats | None = None,
+    height_ratios: _data.Floats | None = None,
     projection: dict[str, Projection] | None = None,
 ) -> tuple[Figure, dict[str, Any]]:
     """Axes laid out by name. Each letter names an axes; repeat it to span

@@ -33,7 +33,7 @@ def view(draw, axis="y", **settings):
         (lambda ax: ax.bar([0, 1], [4, 2], width=1), "x", (-0.6, 1.6)),
         (lambda ax: ax.barh([0, 1], [3, 5], left=10), "x", (10, 15.25)),
         (lambda ax: ax.hist([1, 2, 2, 3], 3), "y", (0, 2.1)),
-        (lambda ax: ax.stairs([3, 5], baseline=1, fill=True), "y", (1, 5.2)),
+        (lambda ax: ax.stairs([3, 5], bottom=1, fill=True), "y", (1, 5.2)),
         (lambda ax: ax.fill_between([0, 1], [1, 3], 0), "y", (0, 3.15)),
         (lambda ax: ax.fill_between([0, 1], [1, 3], [0, 0]), "y", (-0.15, 3.15)),
         (lambda ax: ax.fill_betweenx([0, 1], [1, 3], 0), "x", (0, 3.15)),
@@ -132,7 +132,7 @@ def test_a_mark_keeps_its_margin_beside_an_image():
 
 @known("new: a box plot's group axis zooms with the box width")
 def test_box_width_does_not_zoom_the_group_axis():
-    views = [view(lambda ax, w=w: ax.boxplot([[1, 2, 3]], widths=w), "x") for w in (0.2, 0.9)]
+    views = [view(lambda ax, w=w: ax.boxplot([[1, 2, 3]], width=w), "x") for w in (0.2, 0.9)]
     assert views[0] == pytest.approx(views[1])
 
 

@@ -8,7 +8,8 @@ import pytest
 
 import pyplotrs as pp
 from tests.conftest import decode_png, pixel
-from tests.drawn import texts
+
+from .drawn import shapes, texts
 
 
 def test_subplots_shapes():
@@ -147,7 +148,10 @@ def test_save_picks_format_from_extension(tmp_path):
 
 def test_notebook_display():
     fig, _ = pp.subplots()
-    assert fig._repr_png_()[:4] == b"\x89PNG"
+    png, shown = fig._repr_png_()
+    # The size in print, at 96 pixels per inch, with twice the pixels.
+    assert shown == {"width": round(fig.size[0] * 96 / 72), "height": round(fig.size[1] * 96 / 72)}
+    assert decode_png(png)[0] == pytest.approx(2 * shown["width"], abs=1)
 
 
 def test_theme_selection():
@@ -220,3 +224,95 @@ def test_axes_go_to_the_first_cell_unless_told():
     fig._render()
     a, b = first._last_view, last._last_view
     assert a.x + a.w < b.x and a.y + a.h < b.y
+
+
+# -- colorbars -----------------------------------------------------------------------
+
+Z = [[1.0, 2.0], [3.0, 4.0]]
+
+
+def strips(fig):
+    """Where each colorbar starts and ends on the page, from left to right."""
+    bounds = [s.bounds for s in shapes(fig) if s.kind == "image" and not s.clipped]
+    return sorted((left, right) for left, _, right, _ in bounds)
+
+
+def names(fig):
+    return {t for t, _ in texts(fig)} & {"one", "two"}
+
+
+def test_colorbars_of_one_axes_stand_side_by_side():
+    fig, ax = pp.subplots()
+    image = ax.imshow(Z)
+    points = ax.scatter([0, 1], [0, 1], c=[1, 2])
+    fig.colorbar(image, label="one")
+    [alone] = strips(fig)
+    fig.colorbar(points, label="two")
+    first, second = strips(fig)
+    assert first[1] < second[0] and second[1] < fig.size[0]
+    assert first[0] < alone[0]  # it made room
+    assert names(fig) == {"one", "two"}
+    fig.colorbar(image, label="one", ticks=[1, 4])  # again: replaced, not doubled
+    assert len(ax._colorbars) == 2
+
+
+def test_colorbars_belong_to_the_axes_of_their_mark():
+    fig, ax = pp.subplots()
+    inset = ax.inset_axes((0.1, 0.5, 0.3, 0.4))
+    fig.colorbar(inset.imshow(Z), label="one")
+    fig.colorbar(ax.twinx().scatter([1, 2], [1, 2], c=[1, 2]), label="two")
+    assert (len(inset._colorbars), len(ax._colorbars)) == (1, 1)
+    assert names(fig) == {"one", "two"}
+    _, other = pp.subplots()
+    with pytest.raises(ValueError, match="not in this figure"):
+        fig.colorbar(other.imshow(Z))
+
+
+def test_a_removed_mark_takes_its_colorbar_along():
+    fig, ax = pp.subplots()
+    first, second = ax.scatter([1, 2], [1, 2], c=[1, 2]), ax.scatter([1, 2], [1, 2], c=[1, 2])
+    fig.colorbar(first, label="one")
+    fig.colorbar(second, label="two")
+    first.remove()
+    assert names(fig) == {"two"}
+
+
+def test_surfaces_have_colorbars_and_norms():
+    fig, ax = pp.subplots(projection="3d")
+    surface = ax.surface([0, 1], [0, 1], Z, vmin=0, vmax=10)
+    assert surface.norm.limits == (0, 10)
+    fig.colorbar(surface, label="one")
+    assert names(fig) == {"one"}
+    assert "10" in {t for t, _ in texts(fig)}
+    with pytest.warns(UserWarning, match="left out of HTML"):
+        fig.to_bytes("html")
+    surface.norm = pp.norms.Norm(0, 5)
+    assert "10" not in {t for t, _ in texts(fig)}
+    surface.color = "red"
+    with pytest.raises(TypeError, match="colormapped"):
+        fig.colorbar(surface)
+
+
+def test_a_figure_legend_lists_the_marks_in_insets():
+    fig, ax = pp.subplots()
+    ax.line([1, 2], label="outer")
+    ax.inset_axes((0.1, 0.5, 0.3, 0.4)).line([1, 2], label="inner")
+    fig.legend()
+    assert {"outer", "inner"} <= {t for t, _ in texts(fig)}
+
+
+def test_marks_print_short():
+    _, ax = pp.subplots()
+    grid = [[float((i * j) % 7) for i in range(30)] for j in range(30)]
+    marks = [
+        ax.contour(grid),
+        ax.contourf(grid),
+        ax.streamplot(range(30), range(30), grid, grid),
+        ax.pcolormesh(grid),
+        ax.boxplot(grid),
+        ax.violinplot(grid),
+        ax.hist2d([1, 2], [1, 2], bins=50),
+        *ax.stackplot(range(30), *grid),
+    ]
+    for mark in marks:
+        assert len(repr(mark)) < 300, type(mark)

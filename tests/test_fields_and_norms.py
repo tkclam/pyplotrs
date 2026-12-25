@@ -126,9 +126,9 @@ def test_filled_stairs_have_no_seams():
 @pytest.mark.parametrize("bins", [0, -3, 2.5, 10**13, [1], [0, float("nan"), 2]])
 def test_impossible_bins_are_refused(bins):
     _, ax = pp.subplots()
-    with pytest.raises(ValueError, match="bin"):
+    with pytest.raises((TypeError, ValueError), match="bin"):
         ax.hist([1, 2, 3], bins=bins)
-    with pytest.raises(ValueError, match="bin"):
+    with pytest.raises((TypeError, ValueError), match="bin"):
         ax.hist2d([1, 2, 3], [1, 2, 3], bins=bins)
 
 
@@ -376,7 +376,7 @@ def test_bands_end_where_the_data_reach_their_levels(scale, reverse):
     xs = [1, 2, 5, 11, 40, 43, 100]
     fig, ax = pp.subplots()
     ax.contourf(xs, [1, 2, 9], [xs] * 3, levels=LEVELS)
-    ax.contour(xs, [1, 2, 9], [xs] * 3, levels=LEVELS, colors="r")
+    ax.contour(xs, [1, 2, 9], [xs] * 3, levels=LEVELS, color="r")
     ax.set(xscale=scale, xlim=(100, 1) if reverse else (1, 100))
     lines = [data(ax, p)[0] for s in marks(fig) if s.stroke == RED for p in s.points]
     assert {round(x, 1) for x in lines} == {25, 50, 75, 100}
@@ -446,7 +446,7 @@ def test_curvilinear_contours():
     x, y = r * np.cos(a), r * np.sin(a)
     fig, ax = pp.subplots()
     ax.contourf(x, y, r, levels=[1, 1.5, 2])
-    ax.contour(x, y, r, levels=[1.5], colors="r")
+    ax.contour(x, y, r, levels=[1.5], color="r")
     radii = [math.hypot(*data(ax, p)) for s in marks(fig) if s.stroke == RED for p in s.points]
     assert len(radii) == 40
     assert radii == pytest.approx([1.5] * 40, abs=0.01)

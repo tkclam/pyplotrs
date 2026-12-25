@@ -21,6 +21,8 @@ from .theme import Theme
 
 HAlign = Literal["left", "center", "right"]
 VAlign = Literal["baseline", "top", "center", "bottom"]
+Weight = Literal["normal", "bold"]
+Style = Literal["normal", "italic"]
 
 Affine = tuple[float, float, float, float, float, float]
 IDENTITY: Affine = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)

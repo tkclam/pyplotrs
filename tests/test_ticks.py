@@ -413,7 +413,7 @@ def colorbar(values: list[float], **kwargs) -> tuple[pp.Figure, Ticks]:
     fig, ax = pp.subplots()
     fig.colorbar(ax.imshow([values], **kwargs))
     fig.to_bytes("svg")
-    spec = ax._colorbar
+    (spec,) = ax._colorbars
     assert spec is not None and spec.band is not None
     return fig, spec.band.ticks
 
@@ -436,7 +436,7 @@ def test_two_slope_colorbar_has_ticks_on_both_sides(orientation):
     im = ax.imshow([[-1.0, 100.0]], norm=pp.norms.TwoSlopeNorm(0))
     fig.colorbar(im, orientation=orientation)
     fig.to_bytes("svg")
-    spec = ax._colorbar
+    (spec,) = ax._colorbars
     assert spec is not None and spec.band is not None
     values = spec.band.ticks.values
     assert sum(v < 0 for v in values) >= 2 and sum(v > 0 for v in values) >= 2

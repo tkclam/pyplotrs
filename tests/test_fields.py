@@ -462,7 +462,7 @@ def test_contour_lines_take_the_color_of_their_level():
 
     cs, seen = by_level(cmap="viridis")
     assert seen == {v: cs.cmap(cs.norm(v)) for v in (1, 2, 3)} and len(set(seen.values())) == 3
-    _, seen = by_level(colors=["r", "b"])
+    _, seen = by_level(color=["r", "b"])
     assert seen == {1: RED, 2: (0, 0, 255, 255), 3: RED}
     assert by_level()[1] == by_level(cmap="viridis")[1]
 
@@ -478,7 +478,7 @@ def test_contour_of_a_grid_given_by_its_edges():
     fig, ax = pp.subplots()
     edges, ramp = [0, 1, 2, 3], [[0.0] * 3, [1.0] * 3, [2.0] * 3]
     try:
-        ax.contour(edges, edges, ramp, levels=[1.0001], colors="r")
+        ax.contour(edges, edges, ramp, levels=[1.0001], color="r")
     except ValueError:
         return
     assert outlines(ax, fig)[0][0][1] == pytest.approx(1.5, abs=0.01)

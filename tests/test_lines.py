@@ -143,7 +143,6 @@ def test_width_zero_draws_no_line():
 
 @pytest.mark.parametrize("bad", [-1, float("nan"), float("inf")])
 def test_unusable_widths_are_errors(bad):
-    fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1], linewidth=bad)
-    with pytest.raises(ValueError, match="line width"):
-        fig.to_bytes("svg")
+    _, ax = pp.subplots()
+    with pytest.raises(ValueError, match="linewidth"):
+        ax.line([0, 1], [0, 1], linewidth=bad)

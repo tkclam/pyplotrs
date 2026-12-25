@@ -1,5 +1,6 @@
 """Colors, colormaps, norms, text and fonts."""
 
+import itertools
 import re
 import warnings
 
@@ -7,6 +8,9 @@ import pytest
 
 import pyplotrs as pp
 from pyplotrs.colors import to_rgba
+from tests.conftest import decode_png
+
+from .drawn import shapes
 
 
 def test_color_spellings():
@@ -86,3 +90,98 @@ def test_fonts_come_from_the_theme():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         pp.subplots(theme=pp.themes.default.replace(math_fontset="stix"))[0].to_bytes("png", dpi=50)
+
+
+# -- themes hold every default --------------------------------------------------------
+
+X = [1.0, 2.0, 3.0]
+SPREAD = [1.0, 2.0, 3.0, 2.0, 9.0]
+
+
+def everything(theme):
+    """One of each mark whose width or marker size has a default, and which of
+    them it uses."""
+    _, ax = pp.subplots(theme=theme)
+    _, solid = pp.subplots(theme=theme, projection="3d")
+    _, polar = pp.subplots(theme=theme, projection="polar")
+    grid = [[0.0, 1.0], [1.0, 3.0]]
+    return [
+        (ax.line(X, marker="o"), "linewidth", "markersize"),
+        (ax.scatter(X, X), "size", "edgewidth"),
+        (ax.errorbar(X, X, yerr=1), "linewidth", "markersize"),
+        (ax.stem(X), "linewidth", "markersize"),
+        (ax.bar(X, X), "edgewidth"),
+        (ax.barh(X, X), "edgewidth"),
+        (ax.hlines(X, 0, 1), "linewidth"),
+        (ax.vlines(X, 0, 1), "linewidth"),
+        (ax.eventplot([X]), "linewidth"),
+        (ax.quiver(X, X, X, X), "linewidth"),
+        (ax.arrow(0, 0, 1, 1), "linewidth"),
+        (ax.boxplot([SPREAD]), "linewidth", "markersize"),
+        (ax.violinplot([SPREAD]), "edgewidth"),
+        (ax.polygon([(0, 0), (1, 1), (1, 0)]), "edgewidth"),
+        (ax.contour(grid, levels=[0.5]), "linewidth"),
+        (ax.streamplot([0, 1], [0, 1], grid, grid), "linewidth"),
+        (ax.scalebar(x=1), "linewidth"),
+        (polar.line(X, X, marker="o"), "linewidth", "markersize"),
+        (polar.scatter(X, X), "size", "edgewidth"),
+        (solid.line(X, X, X), "linewidth"),
+        (solid.scatter(X, X, X), "size"),
+        (solid.quiver(X, X, X, X, X, X), "linewidth"),
+        (solid.wireframe([0, 1], [0, 1], grid), "linewidth"),
+    ]
+
+
+def test_every_mark_follows_the_line_width_and_marker_size():
+    usual = everything(pp.themes.default)
+    scaled = everything(pp.themes.default.replace(line_width=3.6, marker_size=10))
+    for (a, *names), (b, *_) in zip(usual, scaled, strict=True):
+        for name in names:
+            k = 3.0 if name.endswith("width") else 2.0
+            assert getattr(b, name) == pytest.approx(k * getattr(a, name)), (a, name)
+
+
+def test_the_default_widths_are_round_numbers():
+    used = {getattr(m, n) for m, *names in everything("default") for n in names}
+    assert used <= {0.75, 0.8, 1.0, 1.2, 1.5, 4.0, 5.0}
+
+
+def test_themes_choose_the_colormap_the_page_and_the_resolution():
+    theme = pp.themes.default.replace(cmap="magma", figsize=(300, 100), dpi=72)
+    fig, ax = pp.subplots(theme=theme)
+    assert fig.size == (300.0, 100.0)
+    assert decode_png(fig.to_bytes("png"))[:2] == (300, 100)
+    magma = pp.colormaps.get("magma")
+    image = ax.imshow([[1, 2], [3, 4]])
+    assert image.cmap == ax.scatter(X, X, c=X).cmap == magma
+    assert ax.contour([[1, 2], [3, 4]]).cmap == magma
+    assert pp.subplots(theme=theme, figsize=(4, 3), units="in")[0].size == (288.0, 216.0)
+    for wrong in ({"cmap": "nope"}, {"figsize": (3, 2)}, {"dpi": 0}):
+        with pytest.raises(
+            ValueError, match=next(iter(wrong)) if "cmap" not in wrong else "colormap"
+        ):
+            pp.themes.default.replace(**wrong)
+
+
+@pytest.mark.parametrize("theme", ["default", "dark"])
+def test_3d_panes_are_close_to_the_page(theme):
+    fig, ax = pp.subplots(theme=theme, projection="3d")
+    ax.line(X, X, X)
+    page = fig.theme.background
+    panes = [s.fill for s in shapes(fig) if s.fill and s.fill[3]]
+    assert panes and all(abs(a - b) < 20 for p in panes for a, b in zip(p[:3], page, strict=False))
+
+
+def luminance(c):
+    linear = [
+        v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in (x / 255 for x in c)
+    ]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def test_palettes_are_visible_and_distinct():
+    contrast = [1.05 / (luminance(c[:3]) + 0.05) for c in pp.themes.default.palette]
+    assert min(contrast[:-1]) > 2 > contrast[-1]  # only yellow, the last, is faint on white
+    # Lightness (CIE L*) of the grays: clearly apart, and none too light to see.
+    grays = sorted(116 * luminance(c[:3]) ** (1 / 3) - 16 for c in pp.themes.grayscale.palette)
+    assert min(b - a for a, b in itertools.pairwise(grays)) > 15 and grays[-1] < 70

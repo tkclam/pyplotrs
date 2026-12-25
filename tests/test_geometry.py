@@ -42,15 +42,15 @@ MARKS = {
         [path((1, 3), (1.5, 3), (1.5, 1), (3, 1), (3, 5), (6, 5), (6, 2), (8, 2))],
     ),
     "stairs": (
-        lambda ax: ax.stairs([3, 1, 5], X, baseline=0.5, color=RED),
+        lambda ax: ax.stairs([3, 1, 5], X, bottom=0.5, color=RED),
         [path((1, 0.5), (1, 3), (2, 3), (2, 1), (4, 1), (4, 5), (8, 5), (8, 0.5))],
     ),
     "stairs open": (
-        lambda ax: ax.stairs([3, 1, 5], X, baseline=None, color=RED),
+        lambda ax: ax.stairs([3, 1, 5], X, bottom=None, color=RED),
         [path((1, 3), (2, 3), (2, 1), (4, 1), (4, 5), (8, 5))],
     ),
     "stairs fill": (
-        lambda ax: ax.stairs([3, 1, 5], X, baseline=0.5, fill=True, color=RED),
+        lambda ax: ax.stairs([3, 1, 5], X, bottom=0.5, fill=True, color=RED),
         [rect(1, 0.5, 2, 3), rect(2, 0.5, 4, 1), rect(4, 0.5, 8, 5)],
     ),
     "stem": (
@@ -100,7 +100,7 @@ MARKS = {
         [path((2, 1), (2, 5)), path((3, 2), (3, 5))],
     ),
     "polygon": (
-        lambda ax: ax.polygon([(1, 2), (5, 3), (2, 6)], facecolor=RED),
+        lambda ax: ax.polygon([(1, 2), (5, 3), (2, 6)], color=RED),
         [path((1, 2), (5, 3), (2, 6))],
     ),
     "polygon dashed": (
@@ -108,12 +108,12 @@ MARKS = {
         [path((1, 2), (5, 3), (2, 6))],
     ),
     "rectangle": (
-        lambda ax: ax.rectangle((3, 1), 2, 1, angle=90, facecolor=RED),
+        lambda ax: ax.rectangle((3, 1), 2, 1, angle=90, color=RED),
         [path((3, 1), (3, 3), (2, 3), (2, 1))],
     ),
     "boxplot": (
         # Quartiles 2.25, 3.5 and 4.75; 20 lies past the upper fence at 8.5.
-        lambda ax: ax.boxplot([[20, 5, 3, 1, 4, 2]], positions=[3], widths=2, color=RED),
+        lambda ax: ax.boxplot([[20, 5, 3, 1, 4, 2]], positions=[3], width=2, color=RED),
         [
             rect(2, 2.25, 4, 4.75),
             path((2, 3.5), (4, 3.5)),
@@ -126,7 +126,7 @@ MARKS = {
     ),
     "boxplot horizontal": (
         lambda ax: ax.boxplot(
-            [[1, 2, 3, 4, 5]], positions=[3], widths=2, color=RED, vertical=False
+            [[1, 2, 3, 4, 5]], positions=[3], width=2, color=RED, orientation="horizontal"
         ),
         [
             rect(2, 2, 4, 4),
@@ -230,7 +230,7 @@ def test_step_histogram_outlines_the_same_bins():
 
 def test_stacked_areas_stand_on_each_other():
     fig, ax = pp.subplots()
-    ax.stackplot([0, 1, 2], [1, 2, 1], [3, 1, 2], [1, 1, 1], colors=["b", RED, "g"])
+    ax.stackplot([0, 1, 2], [1, 2, 1], [3, 1, 2], [1, 1, 1], color=["b", RED, "g"])
     assert_outlines(ax, fig, [[(0, 1), (1, 2), (2, 1), (0, 4), (1, 3), (2, 3)]])
     assert ax.get_ylim()[0] == 0.0
     assert ax.get_ylim()[1] > 5.0
@@ -238,11 +238,11 @@ def test_stacked_areas_stand_on_each_other():
 
 def test_event_rows_sit_at_their_offsets():
     fig, (ax, bx) = pp.subplots(1, 2)
-    ax.eventplot([[1, 2], [3]], lineoffsets=2, linelengths=1, colors=RED)
+    ax.eventplot([[1, 2], [3]], lineoffset=2, linelength=1, color=RED)
     rows = [path((1, -0.5), (1, 0.5)), path((2, -0.5), (2, 0.5)), path((3, 1.5), (3, 2.5))]
     assert_outlines(ax, fig, rows)
     ax._artists.clear()
-    bx.eventplot([[1, 2], [3]], orientation="vertical", lineoffsets=2, linelengths=1, colors=RED)
+    bx.eventplot([[1, 2], [3]], orientation="vertical", lineoffset=2, linelength=1, color=RED)
     assert_outlines(bx, fig, [[(y, x) for x, y in row] for row in rows])
 
 
@@ -323,7 +323,7 @@ def test_arrows_run_from_tail_to_tip(draw, view):
 
 def test_ellipses_follow_their_equation():
     fig, ax = pp.subplots()
-    ax.ellipse((2, 1), 4, 2, angle=30, facecolor=RED)
+    ax.ellipse((2, 1), 4, 2, angle=30, color=RED)
     ax.set(aspect="equal")
     outline = red(fig)[0].points
     c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
@@ -335,7 +335,7 @@ def test_ellipses_follow_their_equation():
         assert r == pytest.approx(1, abs=0.01)
     assert len(outline) >= 60
     ax._artists.clear()
-    ax.circle((2, 1), 1.5, facecolor=RED)
+    ax.circle((2, 1), 1.5, color=RED)
     assert {round(math.dist(p, page(ax, 2, 1)) / unit_of(ax), 2) for p in red(fig)[0].points} == {
         1.5
     }
@@ -373,7 +373,7 @@ def test_violins_trace_their_density():
     values = [1.0, 2.0, 2.5, 4.0, 7.0]
     fig, ax = pp.subplots()
     ax.violinplot(
-        [values, [v + 1 for v in values]], positions=[1, 2], widths=0.8, bandwidth=0.5, color=RED
+        [values, [v + 1 for v in values]], positions=[1, 2], width=0.8, bandwidth=0.5, color=RED
     )
     bodies = [s for s in red(fig) if s.stroke]
     assert len(bodies) == 2
@@ -394,7 +394,7 @@ def test_violins_trace_their_density():
 def test_pie_wedges_take_their_share_in_order(counterclock):
     fig, ax = pp.subplots()
     sizes = [1, 3, 4]
-    ax.pie(sizes, colors=["b", RED, "g"], startangle=30, counterclock=counterclock)
+    ax.pie(sizes, color=["b", RED, "g"], startangle=30, counterclock=counterclock)
     sign = 1 if counterclock else -1
     (wedge,) = [s for s in red(fig) if s.fill]
     center, r = page(ax, 0, 0), unit_of(ax)
@@ -435,8 +435,8 @@ def test_streamlines_follow_the_field():
 def test_text_is_aligned_to_its_point(ha, va):
     fig, ax = pp.subplots()
     ax.set(xlim=(0, 10), ylim=(0, 10))
-    ax.text(3, 4, "Rgb", ha=ha, va=va, size=20)
-    ax.text(0.5, 0.25, "Axes", ha=ha, va=va, size=20, coords="axes")
+    ax.text(3, 4, "Rgb", ha=ha, va=va, fontsize=20)
+    ax.text(0.5, 0.25, "Axes", ha=ha, va=va, fontsize=20, coords="axes")
     at = dict(texts(fig))
     left, top, right, bottom = frame(ax)
     middle = ((left + right) / 2, bottom - (bottom - top) / 4)
@@ -603,7 +603,7 @@ def test_arrow_heads_are_symmetric():
 
 def test_a_pie_shows_its_whole_radius():
     fig, ax = pp.subplots()
-    ax.pie([1, 2], radius=3, colors=[RED, RED])
+    ax.pie([1, 2], radius=3, color=[RED, RED])
     left, top, right, bottom = frame(ax_rendered(fig, ax))
     bounds = [s.bounds for s in red(fig)]
     assert max(b[2] for b in bounds) - min(b[0] for b in bounds) == pytest.approx(
@@ -629,7 +629,7 @@ def test_streamplot_takes_the_grid_as_coordinates_or_as_a_mesh():
 
 def test_pie_percentages_contrast_with_their_wedge():
     _, ax = pp.subplots()
-    ax.pie([1, 2], colors=["navy", "#eee"], autopct="{:.0f}%")
+    ax.pie([1, 2], color=["navy", "#eee"], autopct="{:.0f}%")
     assert [t.color for t in ax._artists if hasattr(t, "text")] == [
         (255, 255, 255, 255),
         (0, 0, 0, 255),

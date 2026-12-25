@@ -49,21 +49,21 @@ KEYS = {
     "fill_betweenx": (lambda ax: ax.fill_betweenx(*D2, **PATCH), "patch"),
     "boxplot": (lambda ax: ax.boxplot([[1, 2, 3]], **LINE), "patch"),
     "violinplot": (lambda ax: ax.violinplot([[1, 2, 3]], **LINE), "patch"),
-    "contour": (lambda ax: ax.contour(GRID, colors="r", label="k"), "line"),
+    "contour": (lambda ax: ax.contour(GRID, color="r", label="k"), "line"),
     "quiver": (lambda ax: ax.quiver([0], [0], [1], [1], **LINE), "line"),
     "streamplot": (lambda ax: ax.streamplot([0, 1], [0, 1], GRID, GRID, **LINE), "line"),
     "hlines": (lambda ax: ax.hlines([1], 0, 1, **LINE), "line"),
     "vlines": (lambda ax: ax.vlines([1], 0, 1, **LINE), "line"),
-    "eventplot": (lambda ax: ax.eventplot([1, 2], colors=RED, label="k"), "line"),
+    "eventplot": (lambda ax: ax.eventplot([1, 2], color=RED, label="k"), "line"),
     "axhline": (lambda ax: ax.axhline(1, **LINE), "line"),
     "axvline": (lambda ax: ax.axvline(1, **LINE), "line"),
     "axhspan": (lambda ax: ax.axhspan(0, 1, **PATCH), "patch"),
     "axvspan": (lambda ax: ax.axvspan(0, 1, **PATCH), "patch"),
     "axline": (lambda ax: ax.axline((0, 0), slope=1, **LINE), "line"),
-    "polygon": (lambda ax: ax.polygon([(0, 0), (1, 0), (0, 1)], facecolor=RED, label="k"), "patch"),
-    "rectangle": (lambda ax: ax.rectangle((0, 0), 1, 1, facecolor=RED, label="k"), "patch"),
-    "ellipse": (lambda ax: ax.ellipse((0, 0), 1, 1, facecolor=RED, label="k"), "patch"),
-    "circle": (lambda ax: ax.circle((0, 0), 1, facecolor=RED, label="k"), "patch"),
+    "polygon": (lambda ax: ax.polygon([(0, 0), (1, 0), (0, 1)], color=RED, label="k"), "patch"),
+    "rectangle": (lambda ax: ax.rectangle((0, 0), 1, 1, color=RED, label="k"), "patch"),
+    "ellipse": (lambda ax: ax.ellipse((0, 0), 1, 1, color=RED, label="k"), "patch"),
+    "circle": (lambda ax: ax.circle((0, 0), 1, color=RED, label="k"), "patch"),
     "arrow": (lambda ax: ax.arrow(0, 0, 1, 1, **LINE), "line"),
 }
 NO_LABEL = "stackplot pie imshow pcolormesh contourf hist2d hexbin scalebar bracket text annotate"
@@ -107,8 +107,8 @@ def test_the_legend_key_looks_like_its_mark(name):
 def test_stacks_and_pies_label_each_part():
     fig, (ax, bx) = pp.subplots(1, 2)
     colors = ["r", (0, 0, 255), (0, 128, 0)]
-    ax.stackplot([0, 1], [1, 2], [2, 1], [1, 1], labels=["a", "b", "c"], colors=colors)
-    bx.pie([1, 2, 1], labels=["d", "e", "f"], colors=colors)
+    ax.stackplot([0, 1], [1, 2], [2, 1], [1, 1], labels=["a", "b", "c"], color=colors)
+    bx.pie([1, 2, 1], labels=["d", "e", "f"], color=colors)
     ax.legend("upper left")
     bx.legend("upper left")
     fig.to_bytes("svg")
@@ -183,14 +183,14 @@ def test_entries_run_down_the_columns_in_order():
         lambda ax: ax.hist([1] * 9 + [2] * 5 + [3, 4], 4, color=RED),
         lambda ax: ax.fill_between([0, 1, 2, 3], [3, 3, 0.5, 0.2], color=RED, alpha=1),
         lambda ax: ax.scatter([0, 0.1, 3, 2.9], [0, 3, 0, 0.1], color=RED),
-        lambda ax: ax.polygon([(0, 0), (3, 0), (0, 3)], facecolor=RED),
+        lambda ax: ax.polygon([(0, 0), (3, 0), (0, 3)], color=RED),
         pytest.param(
             lambda ax: (ax.vlines([2.7], -9, 9, color=RED), ax.set(xlim=(0, 3), ylim=(0, 3))),
             marks=known("VIS-10"),
             id="line crossing",
         ),
         pytest.param(
-            lambda ax: ax.boxplot([[0, 1, 2], [0, 1, 2], [0, 5, 9]], color=RED, widths=0.9),
+            lambda ax: ax.boxplot([[0, 1, 2], [0, 1, 2], [0, 5, 9]], color=RED, width=0.9),
             marks=known("VIS-10"),
             id="boxplot",
         ),
@@ -245,7 +245,7 @@ def test_colorbar_labels_stand_beside_their_colors(norm, orientation):
     given = pp.norms.BoundaryNorm(edges) if norm == "boundary" else norm
     fig, ax = pp.subplots()
     im = ax.imshow([[1.0, 2.0], [5.0, 10.0]], norm=None if norm == "linear" else given)
-    fig.colorbar(im, orientation=orientation, ticks=[1, 2, 5, 10], format="v{x:g}")
+    fig.colorbar(im, orientation=orientation, ticks=[1, 2, 5, 10], formatter="v{x:g}")
     (left, top, right, bottom), rows = strip(fig)
     assert left > frame(ax)[2] if orientation == "vertical" else top > frame(ax)[3]
     measure = fig._render().measure
@@ -284,7 +284,7 @@ def test_colorbar_options():
     with pytest.raises(ValueError, match="orientation"):
         fig.colorbar(ax.imshow(GRID), orientation="sideways")
     other, _ = pp.subplots()
-    with pytest.raises(ValueError, match="does not belong"):
+    with pytest.raises(ValueError, match="not in this figure"):
         other.colorbar(ax.imshow(GRID))
 
 
@@ -385,7 +385,7 @@ def test_a_colorbar_clears_a_twin_axis():
 
 def test_colorbar_ticks_outside_the_range_are_left_out():
     fig, ax = pp.subplots()
-    fig.colorbar(ax.imshow([[1.0, 2.0]]), ticks=[0, 1, 1.5, 2, 3], format="v{x:g}")
+    fig.colorbar(ax.imshow([[1.0, 2.0]]), ticks=[0, 1, 1.5, 2, 3], formatter="v{x:g}")
     assert [s for s, _ in texts(fig) if s.startswith("v")] == ["v1", "v1.5", "v2"]
 
 

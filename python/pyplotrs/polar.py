@@ -9,14 +9,15 @@ Angles are radians, counter-clockwise from east unless set otherwise.
 
 from __future__ import annotations
 
+import builtins
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import _core, _legend
+from . import _check, _core, _hints, _legend
 from . import _data as data
-from ._canvas import Canvas, check_linestyle, check_marker
+from ._canvas import Canvas
 from ._frame import TITLE_GAP, Margins, draw_artists
 from .artists import Artist, Band, Line, Scatter, View
 from .axes import AxesBase, Color
@@ -44,8 +45,11 @@ class _Plan:
     rlim: tuple[float, float]
 
 
+@_hints.explained
 class PolarAxes(AxesBase):
     """Axes in polar coordinates."""
+
+    _HINTS = _hints.POLAR
 
     def __init__(self, theme: Any, figure: Any = None) -> None:
         super().__init__(theme, figure)
@@ -58,12 +62,14 @@ class PolarAxes(AxesBase):
         self._direction = 1
         self._rlabel = 22.5
 
-    def _mark(self, artist: Artist, theta: Any, r: Any, label: Any, zorder: float) -> Any:
+    def _mark(
+        self, artist: Artist, theta: Any, r: Any, label: Any, zorder: float, alpha: float
+    ) -> Any:
         name = "fill" if isinstance(artist, Band) else type(artist).__name__.lower()
         theta, r = data.column(theta, f"{name}(): theta"), data.column(r, f"{name}(): r")
         data.same_length(name, theta=theta, r=r)
         self._marks.append(_PolarMark(artist, theta, r))
-        return self._add(artist, label, zorder)
+        return self._add(artist, label, zorder, alpha)
 
     def line(
         self,
@@ -84,13 +90,13 @@ class PolarAxes(AxesBase):
             [],
             [],
             self._color(color, alpha),
-            self.theme.line_width if linewidth is None else float(linewidth),
-            check_linestyle(linestyle),
-            check_marker(marker),
-            self.theme.marker_size if markersize is None else float(markersize),
+            self.theme.line_width if linewidth is None else linewidth,
+            linestyle,
+            marker,
+            self.theme.marker_size if markersize is None else markersize,
             False,
         )
-        return self._mark(art, theta, r, label, zorder)
+        return self._mark(art, theta, r, label, zorder, alpha)
 
     def scatter(
         self,
@@ -101,6 +107,7 @@ class PolarAxes(AxesBase):
         size: float | None = None,
         marker: str = "o",
         edgecolor: Color = None,
+        edgewidth: float | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -109,12 +116,13 @@ class PolarAxes(AxesBase):
         art = Scatter(
             [],
             [],
-            self._color(color, alpha),
-            self.theme.marker_size if size is None else float(size),
-            check_marker(marker) or "o",
+            self._color(color, alpha, "marker"),
+            self.theme.marker_size if size is None else size,
+            marker,
             None if edgecolor is None else self.theme.color(edgecolor),
+            self._width(edgewidth, 1.0),
         )
-        return self._mark(art, theta, r, label, zorder)
+        return self._mark(art, theta, r, label, zorder, alpha)
 
     def fill(
         self,
@@ -127,8 +135,12 @@ class PolarAxes(AxesBase):
         zorder: float = 0.0,
     ) -> Band:
         """Fill the region enclosed by ``(theta, r)`` (closed back to the start)."""
-        art = Band([], [], [], self._color(color, alpha))
-        return self._mark(art, theta, r, label, zorder)
+        art = Band([], [], [], self._color(color, alpha, "band"))
+        return self._mark(art, theta, r, label, zorder, alpha)
+
+    def _drop(self, marks: builtins.set[Artist]) -> None:
+        super()._drop(marks)
+        self._marks = [m for m in self._marks if m.artist not in marks]
 
     def set(
         self,
@@ -160,9 +172,9 @@ class PolarAxes(AxesBase):
         if thetagrids is not None:
             self._thetagrids = [float(v) for v in thetagrids]
         if theta_zero is not None:
-            self._zero = (
-                _ZERO[theta_zero.upper()] if isinstance(theta_zero, str) else float(theta_zero)
-            )
+            if isinstance(theta_zero, str):
+                theta_zero = _ZERO[_check.choice("theta_zero", theta_zero.upper(), _ZERO)]
+            self._zero = _check.number("theta_zero", theta_zero)
         if theta_direction is not None:
             if theta_direction not in (1, -1):
                 raise ValueError("theta_direction must be 1 or -1")
@@ -187,7 +199,7 @@ class PolarAxes(AxesBase):
 
     # -- rendering --------------------------------------------------------------
 
-    def _measure(self, canvas: Canvas) -> _Plan:
+    def _measure(self, canvas: Canvas, width: float, height: float) -> _Plan:
         m = Margins()
         if self.title:
             m.top = (
@@ -264,9 +276,9 @@ class PolarAxes(AxesBase):
                 xs.append(rr * math.cos(a))
                 ys.append(rr * math.sin(a))
             if isinstance(art, Band):  # filled as a closed polygon below
-                art.seq, art.lo = data.f64(xs), data.f64(ys)
+                vars(art).update(seq=data.f64(xs), lo=data.f64(ys))
             else:
-                art.xs, art.ys = data.f64(xs), data.f64(ys)  # type: ignore[attr-defined]
+                vars(art).update(xs=data.f64(xs), ys=data.f64(ys))
         with canvas.group(clip_circle=(cx, cy, radius + th.spine_width)):
             for art in sorted(self._artists, key=lambda a: a.zorder):
                 if isinstance(art, Band):

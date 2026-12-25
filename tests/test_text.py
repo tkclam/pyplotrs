@@ -104,7 +104,7 @@ def test_highlights_and_rules_sit_around_their_run(measure):
     label = pp.rich(
         pp.mark("lit"), " ", pp.underline("low", color="r"), pp.strike("mid", color="r")
     )
-    ax.text(0.1, 0.5, label, size=20)
+    ax.text(0.1, 0.5, label, fontsize=20)
     (x, y) = dict(texts(fig))["lit"]
     panel = next(s for s in shapes(fig) if s.fill == YELLOW)
     left, top, right, bottom = panel.bounds
@@ -308,7 +308,10 @@ def test_labels_in_data_units_are_not_clipped():
 def test_runs_are_drawn_at_their_own_size():
     fig, ax = pp.subplots()
     ax.text(
-        0.1, 0.5, pp.rich("body ", pp.rich("small", scale=0.5), pp.rich("large", size=20)), size=10
+        0.1,
+        0.5,
+        pp.rich("body ", pp.rich("small", scale=0.5), pp.rich("large", size=20)),
+        fontsize=10,
     )
     svg = fig.to_bytes("svg").decode()
     sizes = {t: float(v) for v, t in re.findall(r'font-size="([\d.]+)"[^>]*>([^<]*)<', svg)}

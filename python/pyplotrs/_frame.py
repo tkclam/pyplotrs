@@ -207,6 +207,7 @@ class ColorbarSpec:
     ticks: list[float] | None = None
     formatter: Any = None
     band: AxisBand | None = None
+    outset: float = 0.0  # from the plot to where this one's space begins
 
     def norm(self) -> Norm:
         return self.mappable.norm
@@ -269,6 +270,26 @@ def measure_colorbar(canvas: Canvas, cb: ColorbarSpec, length: float) -> float:
     return CBAR_GAP + CBAR_WIDTH + cb.band.thickness
 
 
+def measure_colorbars(
+    canvas: Canvas, colorbars: list[ColorbarSpec], m: Margins, width: float, height: float
+) -> float:
+    """Widen the margins of an axes, about ``width`` by ``height``, for its
+    colorbars, side by side. Returns the height of the offsets above them."""
+    above = 0.0
+    for cb in colorbars:
+        vertical = cb.orientation == "vertical"
+        thickness = measure_colorbar(canvas, cb, height if vertical else width)
+        if vertical:
+            assert cb.band is not None
+            above = max(above, _offset_height(canvas, cb.band))
+            cb.outset = m.right
+            m.right += thickness
+        else:
+            cb.outset = m.bottom
+            m.bottom += thickness
+    return above
+
+
 def draw_colorbar(
     canvas: Canvas, cb: ColorbarSpec, plot: tuple[float, float, float, float], outset: float
 ) -> None:
@@ -321,7 +342,6 @@ class Plan:
     margins: Margins
     offset_h: float = 0.0  # room above the plot for the offset text of the y axes
     twins: list[tuple[Axes, AxisBand, Range]] = field(default_factory=list)
-    cbar_outset: float = 0.0
 
 
 def _clearance(
@@ -507,17 +527,8 @@ def measure(
             overhang(twin.xaxis, cuts, ticks)
             m.top += band.thickness
             plan.twins.append((twin, band, txr))
-    if ax._colorbar is not None:
-        vertical = ax._colorbar.orientation == "vertical"
-        cb_thick = measure_colorbar(canvas, ax._colorbar, height_hint if vertical else width_hint)
-        if vertical:
-            plan.cbar_outset = m.right
-            m.right += cb_thick
-            assert ax._colorbar.band is not None
-            plan.offset_h = max(plan.offset_h, _offset_height(canvas, ax._colorbar.band))
-        else:
-            plan.cbar_outset = m.bottom
-            m.bottom += cb_thick
+    above = measure_colorbars(canvas, ax._colorbars, m, width_hint, height_hint)
+    plan.offset_h = max(plan.offset_h, above)
     m.top += plan.offset_h
     if ax.title:
         m.top += canvas.measure(ax.title, th.title_size, th.title_weight).height + TITLE_GAP
@@ -638,8 +649,8 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
             pos = [tv.tf.x(v) for v in band.ticks.values]
             draw_band(canvas, band, rect, pos, [tv.tf.x(v) for v in band.ticks.minor], top_outset)
             top_outset += band.thickness
-    if ax._colorbar is not None:
-        draw_colorbar(canvas, ax._colorbar, rect, plan.cbar_outset)
+    for cb in ax._colorbars:
+        draw_colorbar(canvas, cb, rect, cb.outset)
     if ax.title:
         e = canvas.measure(ax.title, th.title_size, th.title_weight)
         loc = ax._title_loc

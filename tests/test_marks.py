@@ -29,13 +29,13 @@ MARKS = {
     "fill_between": lambda ax: ax.fill_between(X, Y, 0),
     "fill_betweenx": lambda ax: ax.fill_betweenx(X, Y),
     "stackplot": lambda ax: ax.stackplot(X, [abs(v) for v in Y], [1] * len(X), labels=["a", "b"]),
-    "boxplot": lambda ax: ax.boxplot([Y, [v * 2 for v in Y]], vertical=False),
+    "boxplot": lambda ax: ax.boxplot([Y, [v * 2 for v in Y]], orientation="horizontal"),
     "violinplot": lambda ax: ax.violinplot([Y, [v + 1 for v in Y]]),
     "pie": lambda ax: ax.pie([1, 2, 3], labels=["x", "y", "z"], autopct="{:.0f}%"),
     "imshow": lambda ax: ax.imshow(GRID, origin="lower"),
     "imshow_rgb": lambda ax: ax.imshow([[(255, 0, 0), (0, 255, 0)], [(0, 0, 255), (9, 9, 9)]]),
     "pcolormesh": lambda ax: ax.pcolormesh(GRID, edgecolor="w"),
-    "contour": lambda ax: ax.contour(GRID, levels=[-0.5, 0, 0.5], colors=["C1", "C2"]),
+    "contour": lambda ax: ax.contour(GRID, levels=[-0.5, 0, 0.5], color=["C1", "C2"]),
     "contourf": lambda ax: ax.contourf(list(range(20)), list(range(15)), GRID, levels=5),
     "hist2d": lambda ax: ax.hist2d(X, Y, bins=(5, 4)),
     "hexbin": lambda ax: ax.hexbin(X, Y, gridsize=5),
@@ -83,7 +83,7 @@ def test_marks_return_their_artist():
     fig, ax = pp.subplots()
     line = ax.line(X, Y, label="a")
     assert isinstance(line, pp.artists.Line)
-    assert ax.artists == [line]
+    assert ax.artists == (line,)
     line.color = (255, 0, 0, 255)  # artists can be restyled after the fact
     fig.to_bytes("png", dpi=50)
 

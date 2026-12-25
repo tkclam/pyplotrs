@@ -122,14 +122,14 @@ def test_numpy_scalars_count_as_numbers(scalar):
 @pytest.mark.parametrize("dtype", ["int64", "float32"])
 def test_a_flat_spike_train_is_one_row(dtype):
     fig, ax = pp.subplots()
-    ax.eventplot(np.array([10, 20, 30], dtype), colors="r")
+    ax.eventplot(np.array([10, 20, 30], dtype), color="r")
     ys = {round(y, 2) for run in outlines(ax, fig) for _, y in run}
     assert len(ys) == 2
 
 
 def test_a_flat_float_spike_train_is_one_row():
     fig, ax = pp.subplots()
-    ax.eventplot([10.0, 20.0, 30.0], colors="r")
+    ax.eventplot([10.0, 20.0, 30.0], color="r")
     runs = outlines(ax, fig)
     assert sorted(run[0][0] for run in runs) == pytest.approx([10, 20, 30], abs=0.05)
     assert len({round(y, 2) for run in runs for _, y in run}) == 2

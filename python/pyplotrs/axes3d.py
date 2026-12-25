@@ -17,23 +17,34 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from . import _core, _legend
+from . import _core, _hints, _legend
 from . import _data as data
-from . import colormaps as _colormaps
-from ._canvas import NO_LINE, Canvas, check_linestyle, check_marker, dash
-from ._frame import TITLE_GAP, Margins
-from .artists import Artist, Key, View
-from .axes import AxesBase, Cmap, Color
+from . import norms as _norms
+from ._canvas import NO_LINE, Canvas, dash
+from ._frame import TITLE_GAP, Margins, draw_colorbar, measure_colorbars
+from .artists import (
+    BLACK,
+    NONE,
+    Artist,
+    CmapAttr,
+    ColorAttr,
+    Key,
+    Mappable,
+    NormAttr,
+    OptionalColorAttr,
+    View,
+)
+from .axes import AxesBase, Cmap, Color, NormLike
 from .colors import RGBA, with_alpha
 from .scales import nice_ticks
 from .text import Label, as_label
+from .theme import Theme
 
 __all__ = ["Axes3D"]
 
 Vec3 = tuple[float, float, float]
-PANE_FILL: RGBA = (242, 242, 242, 255)
-PANE_EDGE: RGBA = (170, 170, 170, 255)
-GRID: RGBA = (214, 214, 214, 255)
+# How much of the text color the panes, their edges and grid lines take.
+PANE_FILL, PANE_EDGE, GRID = 0.05, 1 / 3, 0.16
 CUBE_FILL = 0.86  # fraction of the plot area the projected cube fills
 
 
@@ -62,23 +73,31 @@ class Camera:
 
 
 @dataclass(eq=False)
-class Mark3D(Artist):
+class Mark3D(Artist, Mappable):
     """A 3D mark: points in data space and how to draw them."""
 
     kind: str = "scatter"
     xs: Any = field(default=None, repr=False)
     ys: Any = field(default=None, repr=False)
     zs: Any = field(default=None, repr=False)
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     size: float = 5.0
-    marker: str | None = "o"
-    edgecolor: RGBA | None = None
+    marker: str = "o"
+    edgecolor: OptionalColorAttr = NONE
     linewidth: float = 1.2
     linestyle: str = "solid"
     shape: tuple[int, int] = (0, 0)  # grid rows, cols for surfaces/wireframes
-    cmap: _colormaps.Colormap | None = None
-    alpha: float = 1.0
-    extra: Any = field(default=None, repr=False)  # bar sizes / arrow vectors
+    cmap: CmapAttr = NONE
+    norm: NormAttr = NONE
+    #: Bar sizes or arrow vectors.
+    extra: Any = field(default=None, repr=False)
+
+    _FIXED = frozenset({"extra"})
+
+    @property
+    def values(self) -> Any:
+        """What ``cmap`` colors: the heights."""
+        return self.zs
 
     def legend_key(self) -> Key:
         if self.kind == "scatter":
@@ -92,6 +111,9 @@ class Mark3D(Artist):
         if self.kind in ("surface", "bar"):
             return Key("patch", self.color)
         return Key("line", self.color, self.linewidth, self.linestyle)
+
+    def _unmap(self) -> None:
+        vars(self).update(cmap=None, norm=None)
 
     def draw(self, canvas: Canvas, view: View) -> None:  # drawn by Axes3D
         pass
@@ -235,9 +257,8 @@ def _pieces(m: Mark3D, box: Box) -> list[_Pieces]:
         ]
         colors = None
         if m.cmap is not None:
-            lo, hi = _core.finite_range(m.zs) or (0.0, 1.0)
             mean = data.f64([sum(m.zs[i] for i in f) / 4 for f in faces])
-            rgba = _core.map_colors(mean, m.cmap.lut(m.alpha), lo, hi)
+            rgba = m.norm.colors(mean, m.cmap, m.alpha)
             colors = list(zip(*[iter(rgba)] * 4, strict=True))
         out = [_Pieces("poly", cols, faces, m.color, colors)]
     elif m.kind == "bar":
@@ -319,14 +340,30 @@ def _place(v: float, lo: float, span: float) -> float:
     return round((v - lo) / span - 0.5, 5) if math.isfinite(v) else 0.0
 
 
+def _pane_colors(th: Theme) -> tuple[RGBA, RGBA, RGBA]:
+    """The fill, edges and grid lines of the panes, for a light or dark page."""
+
+    def tint(k: float) -> RGBA:
+        r, g, b = (
+            round(a + (t - a) * k)
+            for a, t in zip(th.background[:3], th.text_color[:3], strict=True)
+        )
+        return r, g, b, 255
+
+    return tint(PANE_FILL), tint(PANE_EDGE), tint(GRID)
+
+
 def _darker(c: RGBA, k: float = 0.65) -> RGBA:
     return (round(c[0] * k), round(c[1] * k), round(c[2] * k), c[3])
 
 
+@_hints.explained
 class Axes3D(AxesBase):
     """A 3D axes."""
 
     is_3d = True
+    _ATTRIBUTES = AxesBase._ATTRIBUTES | {"xlabel", "ylabel", "zlabel", "elev", "azim"}
+    _HINTS = _hints.AXES3D
 
     def __init__(self, theme: Any, figure: Any = None) -> None:
         super().__init__(theme, figure)
@@ -336,11 +373,11 @@ class Axes3D(AxesBase):
         self._lims: list[tuple[float, float] | None] = [None, None, None]
         self.elev, self.azim = 30.0, -60.0
 
-    def _mark(self, label: Any, zorder: float, **kw: Any) -> Mark3D:
+    def _mark(self, label: Any, zorder: float, alpha: float, **kw: Any) -> Mark3D:
         for k in ("xs", "ys", "zs"):
             kw[k] = data.column(kw[k], f"{kw['kind']}: {k[0]}")
         data.same_length(kw["kind"], x=kw["xs"], y=kw["ys"], z=kw["zs"])
-        return self._add(Mark3D(**kw), label, zorder)
+        return self._add(Mark3D(**kw), label, zorder, alpha)
 
     def scatter(
         self,
@@ -360,13 +397,14 @@ class Axes3D(AxesBase):
         return self._mark(
             label,
             zorder,
+            alpha,
             kind="scatter",
             xs=x,
             ys=y,
             zs=z,
-            color=self._color(color, alpha),
-            size=self.theme.marker_size if size is None else float(size),
-            marker=check_marker(marker) or "o",
+            color=self._color(color, alpha, "marker"),
+            size=self.theme.marker_size if size is None else size,
+            marker=marker,
             edgecolor=None if edgecolor is None else self.theme.color(edgecolor),
         )
 
@@ -388,30 +426,35 @@ class Axes3D(AxesBase):
         return self._mark(
             label,
             zorder,
+            alpha,
             kind="line",
             xs=x,
             ys=y,
             zs=z,
             color=self._color(color, alpha),
-            linewidth=self.theme.line_width if linewidth is None else float(linewidth),
-            linestyle=check_linestyle(linestyle),
+            linewidth=self.theme.line_width if linewidth is None else linewidth,
+            linestyle=linestyle,
         )
 
     def surface(
         self,
-        X: Any,
-        Y: Any,
-        Z: Any,
+        x: Any,
+        y: Any,
+        z: Any,
         *,
-        cmap: Cmap = "viridis",
+        cmap: Cmap | None = None,
+        norm: NormLike = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
         color: Color = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Mark3D:
-        """A surface over a grid, colored by height through ``cmap`` (or one ``color``)."""
-        xs, ys, zs, nr, nc = _grid3(X, Y, Z)
-        cm = None if color is not None else _colormaps.get(cmap)
+        """A surface over a grid, colored by height through ``cmap`` (or one ``color``).
+        Pass the result to ``Figure.colorbar`` to show the scale."""
+        xs, ys, zs, nr, nc = _grid3(x, y, z)
+        cm = None if color is not None else self._cmap(cmap)
         col = self.theme.color(color) if color is not None else cm(0.5)  # type: ignore[misc]
         return self._add(
             Mark3D(
@@ -422,26 +465,27 @@ class Axes3D(AxesBase):
                 color=with_alpha(col, alpha),
                 shape=(nr, nc),
                 cmap=cm,
-                alpha=alpha,
+                norm=None if cm is None else _norms.get(norm, vmin, vmax).autoscale(zs),
             ),
             label,
             zorder,
+            alpha,
         )
 
     def wireframe(
         self,
-        X: Any,
-        Y: Any,
-        Z: Any,
+        x: Any,
+        y: Any,
+        z: Any,
         *,
         color: Color = None,
-        linewidth: float = 0.8,
+        linewidth: float | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Mark3D:
         """A grid drawn as lines along its rows and columns."""
-        xs, ys, zs, nr, nc = _grid3(X, Y, Z)
+        xs, ys, zs, nr, nc = _grid3(x, y, z)
         return self._add(
             Mark3D(
                 kind="wireframe",
@@ -449,11 +493,12 @@ class Axes3D(AxesBase):
                 ys=ys,
                 zs=zs,
                 color=self._color(color, alpha),
-                linewidth=float(linewidth),
+                linewidth=self._width(linewidth, 0.8),
                 shape=(nr, nc),
             ),
             label,
             zorder,
+            alpha,
         )
 
     def bar3d(
@@ -479,11 +524,12 @@ class Axes3D(AxesBase):
         return self._mark(
             label,
             zorder,
+            alpha,
             kind="bar",
             xs=xs,
             ys=y,
             zs=z,
-            color=self._color(color, alpha),
+            color=self._color(color, alpha, "area"),
             extra=sizes,
         )
 
@@ -496,28 +542,30 @@ class Axes3D(AxesBase):
         v: Any,
         w: Any,
         *,
-        length: float = 1.0,
+        scale: float = 1.0,
         color: Color = None,
-        linewidth: float = 1.2,
+        linewidth: float | None = None,
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Mark3D:
-        """Arrows from each point along ``(u, v, w) * length``."""
+        """Arrows from each point along ``(u, v, w) * scale``."""
         xs = data.column(x, "quiver(): x")
         n = len(xs)
         vec = tuple(
-            data.f64([length * s for s in data.full(c, n, f"quiver(): {k}")])
+            data.f64([scale * s for s in data.full(c, n, f"quiver(): {k}")])
             for k, c in (("u", u), ("v", v), ("w", w))
         )
         return self._mark(
             label,
             zorder,
+            alpha,
             kind="quiver",
             xs=xs,
             ys=y,
             zs=z,
-            color=self._color(color),
-            linewidth=float(linewidth),
+            color=self._color(color, alpha),
+            linewidth=self._width(linewidth, 1.2),
             extra=vec,
         )
 
@@ -549,7 +597,7 @@ class Axes3D(AxesBase):
             self.azim = float(azim)
         return self
 
-    def limits(self) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+    def _limits(self) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
         """The ``(x, y, z)`` ranges shown."""
         spans: list[tuple[float, float] | None] = [None, None, None]
         for m in self._artists:
@@ -576,27 +624,28 @@ class Axes3D(AxesBase):
         return tuple(out)  # type: ignore[return-value]
 
     def get_xlim(self) -> tuple[float, float]:
-        return self.limits()[0]
+        return self._limits()[0]
 
     def get_ylim(self) -> tuple[float, float]:
-        return self.limits()[1]
+        return self._limits()[1]
 
     def get_zlim(self) -> tuple[float, float]:
-        return self.limits()[2]
+        return self._limits()[2]
 
     def _box(self) -> Box:
-        x, y, z = (tuple(sorted(r)) for r in self.limits())
+        x, y, z = (tuple(sorted(r)) for r in self._limits())
         return x, y, z  # type: ignore[return-value]
 
     # -- rendering --------------------------------------------------------------
 
-    def _measure(self, canvas: Canvas) -> _Plan:
+    def _measure(self, canvas: Canvas, width: float, height: float) -> _Plan:
         m = Margins()
         if self.title:
             m.top = (
                 canvas.measure(self.title, self.theme.title_size, self.theme.title_weight).height
                 + TITLE_GAP
             )
+        m.top += measure_colorbars(canvas, self._colorbars, m, width, height)
         return _Plan(m)
 
     def _ticks(self, lo: float, hi: float) -> list[tuple[float, str]]:
@@ -611,7 +660,7 @@ class Axes3D(AxesBase):
         th = canvas.theme
         x, y, w, h = rect
         cam = Camera(self.elev, self.azim)
-        (x0, x1), (y0, y1), (z0, z1) = self.limits()
+        (x0, x1), (y0, y1), (z0, z1) = self._limits()
         bx0, bx1, by0, by1 = _core.cube_bounds(self.elev, self.azim)
         scale = min(w / ((bx1 - bx0) or 1), h / ((by1 - by0) or 1)) * CUBE_FILL
         ccx, ccy, scx, scy = x + w / 2, y + h / 2, (bx0 + bx1) / 2, (by0 + by1) / 2
@@ -645,14 +694,16 @@ class Axes3D(AxesBase):
         xb, yb, zb = back(0), back(1), back(2)
         xt, yt, zt = self._ticks(x0, x1), self._ticks(y0, y1), self._ticks(z0, z1)
 
+        pane_fill, pane_edge, grid = _pane_colors(th)
+
         def pane(corners: list[Vec3], lines: list[tuple[Vec3, Vec3]]) -> None:
             pts = [unit(p) for p in corners]
             canvas.path(
                 [p[0] for p in pts],
                 [p[1] for p in pts],
-                fill=PANE_FILL,
+                fill=pane_fill,
                 close=True,
-                stroke=PANE_EDGE,
+                stroke=pane_edge,
                 width=0.8,
             )
             if lines:
@@ -662,7 +713,7 @@ class Axes3D(AxesBase):
                     [a[1] for a, _ in ends],
                     [b[0] for _, b in ends],
                     [b[1] for _, b in ends],
-                    color=GRID,
+                    color=grid,
                     width=0.6,
                 )
 
@@ -757,6 +808,8 @@ class Axes3D(AxesBase):
                 weight=th.title_weight,
                 ha="center",
             )
+        for cb in self._colorbars:
+            draw_colorbar(canvas, cb, rect, cb.outset)
         if self._legend is not None:
             items = _legend.entries(self._artists)
             if items:
@@ -774,7 +827,7 @@ class Axes3D(AxesBase):
 
     def _payload(self) -> dict[str, Any]:
         """This axes as JSON for the browser viewer, in unit-cube coordinates."""
-        (x0, x1), (y0, y1), (z0, z1) = self.limits()
+        (x0, x1), (y0, y1), (z0, z1) = self._limits()
         sx, sy, sz = (x1 - x0) or 1.0, (y1 - y0) or 1.0, (z1 - z0) or 1.0
 
         def unit(
@@ -802,6 +855,8 @@ class Axes3D(AxesBase):
             for m in sorted(self._artists, key=lambda a: a.zorder)
             for part in _pieces(m, self._box())  # type: ignore[arg-type]
         ]
+        if self._colorbars:
+            data.warn("colorbars of 3D axes are left out of HTML files")
         th = self.theme
         legend = None
         if self._legend is not None:
@@ -834,9 +889,7 @@ class Axes3D(AxesBase):
             "marks": marks,
             "legend": legend,
             "theme": {
-                "grid": list(GRID),
-                "pane_fill": list(PANE_FILL),
-                "pane_edge": list(PANE_EDGE),
+                **dict(zip(("pane_fill", "pane_edge", "grid"), _pane_colors(th), strict=True)),
                 "text": list(th.text_color),
                 "tick_size": th.tick_label_size,
                 "axis_size": th.axis_label_size,

@@ -19,12 +19,12 @@ import os
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from . import _core
+from . import _core, _hints
 from .figure import Figure
 
 __all__ = ["Animation", "animate"]
 
-_INLINE_DPI = 100.0
+_INLINE_DPI = 96.0  # the size in print, on a web page
 
 
 class Animation:
@@ -92,6 +92,7 @@ class Animation:
         return f"<Animation {len(self)} frames at {self.fps:g} fps>"
 
 
+@_hints.explain
 def animate(
     render: Callable[[Any], Figure],
     frames: int | Iterable[Any],

@@ -167,6 +167,7 @@ def test_input_validation():
         ax.line([1], [1], color="notacolor")
     with pytest.raises(ValueError, match="rows"):
         ax.imshow([[1, 2], [3]])
+    ax.line([1], [1], label="a")
     with pytest.raises(ValueError, match="loc"):
         ax.legend("somewhere")
 
