@@ -51,7 +51,7 @@ body:
       description: "Paste the output of the command below."
       render: shell
       placeholder: |
-        python -c "import pyplotrs, sys, platform; print(pyplotrs.__version__, sys.version, platform.platform(), pyplotrs.resolved_font_name())"
+        python -c "import pyplotrs, sys, platform; print(pyplotrs.__version__, sys.version, platform.platform())"
     validations:
       required: true
 

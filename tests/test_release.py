@@ -6,6 +6,8 @@ import tomllib
 
 import pytest
 
+import pyplotrs as pp
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CI = ROOT / ".github/workflows/CI.yml"
 
@@ -92,3 +94,36 @@ def test_readme_works_on_pypi():
     site = r"https://tkclam\.github\.io/pyplotrs/(?:([\w/-]+)/)?"
     pages = [m[1] or "index" for t in targets if (m := re.fullmatch(site, t))]
     assert pages and [p for p in pages if not (ROOT / f"docs/{p}.md").exists()] == []
+
+
+DOCUMENTS = [
+    "README.md",
+    "CONTRIBUTING.md",
+    "RELEASING.md",
+    "SECURITY.md",
+    "THIRD-PARTY-NOTICES.md",
+    "THIRD_PARTY_COLORMAPS.md",
+    "crates/engine/fonts/NOTICE.md",
+    "vendor/krilla-0.8.2/PYPLOTRS_PATCH.md",
+    ".gitattributes",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    ".github/ISSUE_TEMPLATE/bug_report.yml",
+    ".github/workflows/CI.yml",
+    ".github/workflows/docs.yml",
+]
+
+
+@needs_repository
+@pytest.mark.parametrize("name", DOCUMENTS)
+def test_repository_files_name_things_that_exist(name):
+    text = re.sub(r"https?://\S+", "", read(name))
+    top = r"\.github|benchmarks|crates|docs|examples|python|tests|tools|vendor"
+    paths = re.findall(rf"(?<![\w./-])(?:{top})/[\w./*-]*\w", text)
+    assert [p for p in paths if not any(ROOT.glob(p))] == []
+    calls = re.findall(r"\b(?:pyplotrs|pp)\.(\w+)\(", text)
+    assert [c for c in calls if not hasattr(pp, c)] == []
+
+
+@needs_repository
+def test_citation_has_the_current_version():
+    assert f"\nversion: {pp.__version__}\n" in read("CITATION.cff")

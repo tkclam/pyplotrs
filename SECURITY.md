@@ -34,17 +34,19 @@ reporting are:
 - **Anything reachable by opening a file pyplotrs wrote in a viewer.**
 
 Rendering a figure from **untrusted data** is a supported use. Rendering from
-untrusted *code* is not: a `Theme`, a `Colormap` or a `FuncFormatter` holds
-Python callables, and running those is the point.
+untrusted *code* is not: a tick formatter or an animation may be a Python
+function of yours, and running it is the point.
 
 ## Third-party code
 
-The wheels statically link ~110 Rust crates and bundle a copy of MathJax; see
+The wheels statically link the Rust crates, and embed the fonts and colormap
+tables, that are listed with their licenses in
 [`THIRD-PARTY-NOTICES.md`](https://github.com/tkclam/pyplotrs/blob/main/THIRD-PARTY-NOTICES.md).
 
 `vendor/krilla-0.8.2/` is a **patched fork** of the krilla PDF writer, so
 advisories against upstream krilla do not reach this tree through Dependabot.
 The divergence is documented in
 [`vendor/krilla-0.8.2/PYPLOTRS_PATCH.md`](https://github.com/tkclam/pyplotrs/blob/main/vendor/krilla-0.8.2/PYPLOTRS_PATCH.md);
-upstream advisories are tracked manually. If you find one that applies here,
+upstream advisories are tracked manually. The other crates are checked against
+the RustSec database every week. If you find an advisory that applies here,
 report it through the channel above.

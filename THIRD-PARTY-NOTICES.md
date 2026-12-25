@@ -5,7 +5,7 @@ wheels additionally contain third-party material, listed here so that a
 redistributor has a single file to carry.
 
 This file is generated - run `python tools/gen_third_party_notices.py` after
-changing a dependency, and commit the result. `tests/test_packaging.py` checks
+changing a dependency, and commit the result. `tests/test_project.py` checks
 that it is current.
 
 ## Bundled assets

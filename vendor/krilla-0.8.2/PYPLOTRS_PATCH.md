@@ -6,18 +6,18 @@
 > included here as [`LICENSE-MIT`](LICENSE-MIT) and
 > [`LICENSE-APACHE`](LICENSE-APACHE) — both licenses require the notice to
 > travel with the source, and this copy goes out in pyplotrs' sdist and is
-> compiled into every wheel. See also `docs/about/license.md`.
+> compiled into every wheel. See also
+> `THIRD-PARTY-NOTICES.md`.
 
 This is a vendored copy of [`krilla`](https://github.com/LaurenzV/krilla)
 0.8.2 (MIT OR Apache-2.0, per its `Cargo.toml`), pulled from crates.io and
 patched by pyplotrs to remove per-placement overhead that showed up when
 profiling large marker-instanced PDF scatters (see
-`crates/pyplotrs-render-pdf`, which places one shared Form XObject per data
+`crates/engine/src/render/pdf.rs`, which places one shared Form XObject per data
 point - e.g. one per point of a 200k-point scatter). None of this changes
-krilla's output semantics; it only removes redundant work on hot paths. All
-701 of pyplotrs' Python tests and the full Rust workspace test suite
-(including krilla-output-sensitive golden/PDF-structure tests) pass against
-this patch.
+krilla's output semantics; it only removes redundant work on hot paths.
+pyplotrs' own Rust and Python tests, some of which read the PDF back, all run
+against this patch.
 
 Wired into the workspace via `[patch.crates-io] krilla = { path =
 "vendor/krilla-0.8.2" }` in the root `Cargo.toml`, so every crate's plain
@@ -26,7 +26,7 @@ sites needed to change.
 
 ## What changed and why
 
-Profiling `pyplotrs_render_pdf::render_pdf` on a 200k-point scatter (see the
+Profiling pyplotrs' PDF renderer on a 200k-point scatter (see the
 investigation behind this patch) found effectively all of the time in two
 places, in this order of impact:
 
