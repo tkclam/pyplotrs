@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -43,3 +44,12 @@ def test_characters_xml_does_not_allow_are_replaced(char):
 def test_line_breaks_and_tabs_do_not_warn(recwarn):
     _svg(title="a\tb")
     assert not recwarn
+
+
+def test_two_figures_share_no_ids():
+    ids = [set(re.findall(r' id="([^"]+)"', _svg(xlim=(0, hi)))) for hi in (1, 2, 1)]
+    assert ids[0] and not ids[0] & ids[1]
+    assert ids[0] == ids[2]  # the same figure gives the same file
+    svg = _svg(xlim=(0, 1))
+    used = set(re.findall(r'(?:url\(#|href="#)([^")]+)', svg))
+    assert used == ids[0]

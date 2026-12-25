@@ -110,6 +110,10 @@ fn collect_fonts(nodes: &[Node], table: &mut FontTable, css: &mut String) {
     }
 }
 
+/// Stands for the document's own prefix in an id until its content is known.
+/// Never part of a text, as XML does not allow it.
+const PREFIX: char = '\u{1}';
+
 /// SVG serialization state for one document.
 struct SvgWriter<'a> {
     fonts: &'a FontTable,
@@ -226,7 +230,7 @@ impl SvgWriter<'_> {
         // Define the marker outline once in <defs>, then place it with a <use>
         // per point: the SVG stays small and every marker is still a real,
         // editable shape (not flattened pixels).
-        let id = format!("m{}", self.marker_counter);
+        let id = format!("{PREFIX}m{}", self.marker_counter);
         self.marker_counter += 1;
         writeln!(
             self.defs,
@@ -346,7 +350,7 @@ impl SvgWriter<'_> {
             write!(attrs, r#" opacity="{:.3}""#, g.opacity).unwrap();
         }
         if let Some(clip) = &g.clip {
-            let id = format!("clip{}", self.clip_counter);
+            let id = format!("{PREFIX}clip{}", self.clip_counter);
             self.clip_counter += 1;
             let rule = if matches!(clip.rule, FillRule::EvenOdd) {
                 r#" clip-rule="evenodd""#
@@ -390,7 +394,6 @@ fn opacity_attr_named(name: &str, a: u8) -> String {
     }
 }
 
-/// Render `scene` to a complete SVG document string.
 /// Render `scene` to an SVG document, embedding images at `ppi` pixels per
 /// inch (see [`resample::VECTOR_IMAGE_PPI`] for the default).
 pub fn render_svg_at(scene: &Scene, ppi: f64) -> String {
@@ -413,6 +416,13 @@ pub fn render_svg_at(scene: &Scene, ppi: f64) -> String {
     for node in &scene.nodes {
         writer.render_node(node);
     }
+    // Ids are global in an HTML page, so two figures in one must not share any.
+    let mut crc = flate2::Crc::new();
+    crc.update(writer.defs.as_bytes());
+    crc.update(writer.body.as_bytes());
+    let prefix = format!("p{:08x}-", crc.sum());
+    let body = writer.body.replace(PREFIX, &prefix);
+    let defs = writer.defs.replace(PREFIX, &prefix);
 
     let mut out = String::new();
     // Size in `pt` (scene units are points; bare SVG lengths are CSS pixels).
@@ -424,16 +434,16 @@ pub fn render_svg_at(scene: &Scene, ppi: f64) -> String {
     )
     .unwrap();
 
-    if !font_face_css.is_empty() || !writer.defs.is_empty() {
+    if !font_face_css.is_empty() || !defs.is_empty() {
         out.push_str("<defs>");
         if !font_face_css.is_empty() {
             write!(out, "<style>\n{font_face_css}</style>").unwrap();
         }
-        out.push_str(&writer.defs);
+        out.push_str(&defs);
         out.push_str("</defs>\n");
     }
 
-    out.push_str(&writer.body);
+    out.push_str(&body);
     out.push_str("</svg>\n");
     out
 }
