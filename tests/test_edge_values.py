@@ -8,14 +8,10 @@ import pytest
 
 import pyplotrs as pp
 
-from .conftest import decode_png, pixel
+from .conftest import decode_png, known, pixel
 from .drawn import RED, box, data, frame, outlines, page, red
 
 NAN, INF = math.nan, math.inf
-
-
-def known(*ids):
-    return pytest.mark.xfail(strict=True, reason=", ".join(ids))
 
 
 # -- gaps ---------------------------------------------------------------------------------

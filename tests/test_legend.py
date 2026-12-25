@@ -1,0 +1,307 @@
+"""Legends and colorbars: keys, order, position, and that they match the marks."""
+
+import pytest
+
+import pyplotrs as pp
+from pyplotrs._legend import LOCATIONS
+
+from .conftest import decode_png, known, pixel
+from .drawn import RED, frame, shapes, texts
+
+GRID = [[0.0, 1.0], [2.0, 3.0]]
+
+
+# -- keys ---------------------------------------------------------------------------------
+
+
+def key_shapes(fig, label="k"):
+    """The shapes drawn left of ``label`` in its legend row."""
+    x, y = dict(texts(fig))[label]
+    return [
+        s
+        for s in shapes(fig)
+        if s.kind != "image"
+        and not s.clipped
+        and x - 30 < s.bounds[0]
+        and s.bounds[2] < x
+        and abs((s.bounds[1] + s.bounds[3]) / 2 - (y - 3)) < 4
+    ]
+
+
+LINE = {"color": RED, "label": "k"}
+PATCH = {**LINE, "alpha": 1}
+D2 = ([0, 1, 2], [1, 3, 2])
+
+KEYS = {
+    "line": (lambda ax: ax.line(*D2, **LINE, linewidth=2, linestyle="--"), "line"),
+    "line marker": (lambda ax: ax.line(*D2, **LINE, marker="s"), "line+marker"),
+    "scatter": (lambda ax: ax.scatter(*D2, **LINE), "marker"),
+    "step": (lambda ax: ax.step(*D2, **LINE), "line"),
+    "stairs": (lambda ax: ax.stairs([1, 2], **LINE), "line"),
+    "stairs fill": (lambda ax: ax.stairs([1, 2], fill=True, **LINE), "patch"),
+    "stem": (lambda ax: ax.stem(*D2, **LINE), "line+marker"),
+    "errorbar": (lambda ax: ax.errorbar(*D2, yerr=1, **LINE), "bar+marker"),
+    "bar": (lambda ax: ax.bar(*D2, **LINE), "patch"),
+    "barh": (lambda ax: ax.barh(*D2, **LINE), "patch"),
+    "hist": (lambda ax: ax.hist([1, 2, 2], **LINE), "patch"),
+    "hist step": (lambda ax: ax.hist([1, 2, 2], histtype="step", **LINE), "line"),
+    "fill_between": (lambda ax: ax.fill_between(*D2, **PATCH), "patch"),
+    "fill_betweenx": (lambda ax: ax.fill_betweenx(*D2, **PATCH), "patch"),
+    "boxplot": (lambda ax: ax.boxplot([[1, 2, 3]], **LINE), "patch"),
+    "violinplot": (lambda ax: ax.violinplot([[1, 2, 3]], **LINE), "patch"),
+    "contour": (lambda ax: ax.contour(GRID, colors="r", label="k"), "line"),
+    "quiver": (lambda ax: ax.quiver([0], [0], [1], [1], **LINE), "line"),
+    "streamplot": (lambda ax: ax.streamplot([0, 1], [0, 1], GRID, GRID, **LINE), "line"),
+    "hlines": (lambda ax: ax.hlines([1], 0, 1, **LINE), "line"),
+    "vlines": (lambda ax: ax.vlines([1], 0, 1, **LINE), "line"),
+    "eventplot": (lambda ax: ax.eventplot([1, 2], colors=RED, label="k"), "line"),
+    "axhline": (lambda ax: ax.axhline(1, **LINE), "line"),
+    "axvline": (lambda ax: ax.axvline(1, **LINE), "line"),
+    "axhspan": (lambda ax: ax.axhspan(0, 1, **PATCH), "patch"),
+    "axvspan": (lambda ax: ax.axvspan(0, 1, **PATCH), "patch"),
+    "axline": (lambda ax: ax.axline((0, 0), slope=1, **LINE), "line"),
+    "polygon": (lambda ax: ax.polygon([(0, 0), (1, 0), (0, 1)], facecolor=RED, label="k"), "patch"),
+    "rectangle": (lambda ax: ax.rectangle((0, 0), 1, 1, facecolor=RED, label="k"), "patch"),
+    "ellipse": (lambda ax: ax.ellipse((0, 0), 1, 1, facecolor=RED, label="k"), "patch"),
+    "circle": (lambda ax: ax.circle((0, 0), 1, facecolor=RED, label="k"), "patch"),
+    "arrow": (lambda ax: ax.arrow(0, 0, 1, 1, **LINE), "line"),
+}
+NO_LABEL = "stackplot pie imshow pcolormesh contourf hist2d hexbin scalebar bracket text annotate"
+
+
+def test_every_mark_is_covered():
+    """A new plotting method has to say here how it appears in a legend."""
+    settings = "set axis legend twinx twiny inset_axes"
+    marks = {n for n in vars(pp.Axes) if not n.startswith("_") and not n.startswith("get_")}
+    marks = {n for n in marks if callable(getattr(pp.Axes, n))}
+    assert marks == {*KEYS, *NO_LABEL.split(), *settings.split()} & marks
+    assert {k.split()[0] for k in KEYS} <= marks
+
+
+@pytest.mark.parametrize("name", KEYS)
+def test_the_legend_key_looks_like_its_mark(name):
+    draw, kind = KEYS[name]
+    fig, ax = pp.subplots()
+    ax.set(xlim=(90, 91), ylim=(90, 91))  # keep the mark itself out of sight
+    draw(ax)
+    ax.legend("upper left")
+    key = [s for s in key_shapes(fig) if RED in (s.fill, s.stroke)]
+    wide = [s for s in key if s.stroke == RED and s.bounds[2] - s.bounds[0] > 15]
+    tall = [s for s in key if s.stroke == RED and s.bounds[3] - s.bounds[1] > 5]
+    markers = [s for s in key if s.kind == "marker"]
+    patches = [s for s in key if s.kind == "path" and (s.fill or len(s.points) > 2)]
+    assert (bool(wide), bool(markers), bool(patches), bool(tall)) == {
+        "line": (True, False, False, False),
+        "line+marker": (True, True, False, False),
+        "marker": (False, True, False, False),
+        "bar+marker": (False, True, False, True),
+        "patch": (bool(wide), False, True, bool(tall)),
+    }[kind]
+    if name == "line":
+        assert wide[0].width == 2 and wide[0].dash
+    if markers and wide:
+        left, _, right, _ = wide[0].bounds
+        assert markers[0].points[0][0] == pytest.approx((left + right) / 2, abs=0.05)
+
+
+def test_stacks_and_pies_label_each_part():
+    fig, (ax, bx) = pp.subplots(1, 2)
+    colors = ["r", (0, 0, 255), (0, 128, 0)]
+    ax.stackplot([0, 1], [1, 2], [2, 1], [1, 1], labels=["a", "b", "c"], colors=colors)
+    bx.pie([1, 2, 1], labels=["d", "e", "f"], colors=colors)
+    ax.legend("upper left")
+    bx.legend("upper left")
+    fig.to_bytes("svg")
+    seen = {}
+    for s, (x, y) in texts(fig):
+        beside = [q for q in shapes(fig) if q.fill and x - 26 < q.bounds[0] < q.bounds[2] < x]
+        beside = [q for q in beside if q.bounds[1] < y - 2 < q.bounds[3] and not q.clipped]
+        if beside and s in "abcdef":
+            seen[s] = beside[-1].fill[:3]
+    assert seen == dict(zip("abcdef", [(255, 0, 0), (0, 0, 255), (0, 128, 0)] * 2, strict=True))
+
+
+# -- layout -------------------------------------------------------------------------------------
+
+
+def legend_box(fig, ax):
+    """``(left, top, right, bottom)`` of the legend's frame."""
+    edge = ax.theme.legend_edgecolor
+    return next(s.bounds for s in shapes(fig) if s.stroke == edge and s.fill and not s.clipped)
+
+
+@pytest.mark.parametrize("loc", LOCATIONS[1:])
+def test_the_legend_goes_where_it_is_told(loc):
+    fig, ax = pp.subplots()
+    ax.line([0, 1], [0, 1], label="a")
+    ax.legend(loc)
+    left, top, right, bottom = legend_box(fig, ax)
+    fl, ft, fr, fb = frame(ax)
+    x = "left" if "left" in loc else "right" if "right" in loc else "center"
+    y = "upper" if "upper" in loc else "lower" if "lower" in loc else "center"
+    assert {"left": left - fl, "right": fr - right, "center": 6}[x] == pytest.approx(6, abs=0.05)
+    assert {"upper": top - ft, "lower": fb - bottom, "center": 6}[y] == pytest.approx(6, abs=0.05)
+    if x == "center":
+        assert left + right == pytest.approx(fl + fr, abs=0.05)
+    if y == "center":
+        assert top + bottom == pytest.approx(ft + fb, abs=0.05)
+
+
+def test_entries_run_down_the_columns_in_order():
+    def box(**options):
+        fig, ax = pp.subplots(figsize=(400, 300))
+        for name in "abcde":
+            ax.line([0, 1], [0, 1], label=name)
+        ax.legend("upper left", **options)
+        at = {s: p for s, p in texts(fig) if s in "abcde"}
+        left, top, right, bottom = legend_box(fig, ax)
+        assert all(left < x < right and top < y < bottom for x, y in at.values())
+        return at, (right - left, bottom - top), fig, ax
+
+    one, (w1, h1), *_ = box()
+    assert sorted(one, key=lambda s: one[s][1]) == list("abcde")
+    two, (w2, h2), *_ = box(ncols=2)
+    assert w2 > w1 and h2 < h1
+    assert [two[s][0] for s in "ab"] == [two["c"][0]] * 2 and two["d"][0] == two["e"][0]
+    assert two["d"][0] > two["a"][0] and two["d"][1] == two["a"][1]
+    _, (_, h3), fig, _ = box(title="Title")
+    assert h3 > h1 and "Title" in dict(texts(fig))
+    assert box(fontsize=14)[1][1] > h1
+    fig, ax = pp.subplots()
+    ax.line([0, 1], [0, 1], label="a")
+    ax.legend(frameon=False)
+    with pytest.raises(StopIteration):
+        legend_box(fig, ax)
+
+
+@pytest.mark.parametrize(
+    "draw",
+    [
+        lambda ax: ax.line([0, 1, 2, 3], [0, 0.1, 0.2, 3], color=RED),
+        lambda ax: ax.bar([0, 1, 2, 3], [4, 3, 1, 1], color=RED),
+        lambda ax: ax.hist([1] * 9 + [2] * 5 + [3, 4], 4, color=RED),
+        lambda ax: ax.fill_between([0, 1, 2, 3], [3, 3, 0.5, 0.2], color=RED, alpha=1),
+        lambda ax: ax.scatter([0, 0.1, 3, 2.9], [0, 3, 0, 0.1], color=RED),
+        lambda ax: ax.polygon([(0, 0), (3, 0), (0, 3)], facecolor=RED),
+        pytest.param(
+            lambda ax: (ax.vlines([2.7], -9, 9, color=RED), ax.set(xlim=(0, 3), ylim=(0, 3))),
+            marks=known("VIS-10"),
+            id="line crossing",
+        ),
+        pytest.param(
+            lambda ax: ax.boxplot([[0, 1, 2], [0, 1, 2], [0, 5, 9]], color=RED, widths=0.9),
+            marks=known("VIS-10"),
+            id="boxplot",
+        ),
+    ],
+)
+def test_best_leaves_the_data_uncovered(draw):
+    fig, ax = pp.subplots()
+    draw(ax)
+    ax._artists[0].label = "a label"
+    ax.legend()
+    left, top, right, bottom = legend_box(fig, ax)
+    _, _, bare = decode_png(fig.to_bytes("png", dpi=72))
+    ax._legend = None
+    _, _, rows = decode_png(fig.to_bytes("png", dpi=72))
+    covered = [
+        (x, y)
+        for y in range(round(top), round(bottom))
+        for x in range(round(left), round(right))
+        if pixel(rows, x, y)[1] < 100
+    ]
+    assert not covered and rows != bare
+
+
+def test_a_figure_legend_collects_every_axes_once():
+    fig = pp.figure(nrows=1, ncols=3, figsize=(600, 200))
+    a, b, c = fig.add_axes(0, 0), fig.add_axes(0, 1, projection="polar"), fig.add_axes(0, 2)
+    a.line([0, 1], [0, 1], label="both")
+    a.twinx().line([0, 1], [0, 1], label="twin")
+    b.line([0, 1], [0, 1], label="polar")
+    c.line([0, 1], [0, 1], label="both")
+    fig.legend()
+    names = [s for s, _ in texts(fig)]
+    assert [names.count(n) for n in ("both", "twin", "polar")] == [1, 1, 1]
+    x = dict(texts(fig))["both"][0]
+    assert x > frame(c)[2]
+
+
+# -- colorbars -----------------------------------------------------------------------------------
+
+
+def strip(fig):
+    """The colorbar's ``(bounds, rows)``: the only image outside the plot."""
+    (s,) = [s for s in shapes(fig) if s.kind == "image" and not s.clipped]
+    _, _, rows = decode_png(s.png)
+    return s.bounds, rows
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+@pytest.mark.parametrize("norm", ["linear", "log", pp.norms.TwoSlopeNorm(3), "boundary"])
+def test_colorbar_labels_stand_beside_their_colors(norm, orientation):
+    edges = [1, 2, 5, 10]
+    given = pp.norms.BoundaryNorm(edges) if norm == "boundary" else norm
+    fig, ax = pp.subplots()
+    im = ax.imshow([[1.0, 2.0], [5.0, 10.0]], norm=None if norm == "linear" else given)
+    fig.colorbar(im, orientation=orientation, ticks=[1, 2, 5, 10], format="v{x:g}")
+    (left, top, right, bottom), rows = strip(fig)
+    assert left > frame(ax)[2] if orientation == "vertical" else top > frame(ax)[3]
+    measure = fig._render().measure
+    size = ax.theme.tick_label_size
+    drawn = [(float(s[1:]), p) for s, p in texts(fig) if s.startswith("v")]
+    assert [v for v, _ in drawn] == [1, 2, 5, 10]
+    for v, (x, y) in drawn:
+        e = measure(f"v{v:g}", size)
+        if orientation == "vertical":
+            f = (bottom - (y - (e.ascent - e.depth) / 2)) / (bottom - top)
+        else:
+            f = (x + e.width / 2 - left) / (right - left)
+        want = edges.index(v) / 3 if norm == "boundary" else im.norm(v)
+        assert f == pytest.approx(want, abs=0.01), v
+        if norm == "boundary":
+            continue
+        i = min(int(f * 256), 255)
+        px = pixel(rows, 0, 255 - i) if orientation == "vertical" else pixel(rows, i, 0)
+        assert px == pytest.approx(im.cmap(im.norm(v)), abs=4), v
+
+
+def test_colorbar_options():
+    def bounds(**options):
+        fig, ax = pp.subplots()
+        im = ax.imshow(GRID)
+        fig.colorbar(im, **options)
+        return strip(fig)[0], texts(fig), frame(ax)
+
+    (_, top, _, bottom), _, (_, ft, _, fb) = bounds()
+    assert (top, bottom) == pytest.approx((ft, fb), abs=0.01)
+    (_, t2, _, b2), _, _ = bounds(shrink=0.5)
+    assert b2 - t2 == pytest.approx((bottom - top) / 2, abs=0.01)
+    assert t2 + b2 == pytest.approx(top + bottom, abs=0.01)
+    assert "units" in dict(bounds(label="units")[1])
+    fig, ax = pp.subplots()
+    with pytest.raises(ValueError, match="orientation"):
+        fig.colorbar(ax.imshow(GRID), orientation="sideways")
+    other, _ = pp.subplots()
+    with pytest.raises(ValueError, match="does not belong"):
+        other.colorbar(ax.imshow(GRID))
+
+
+@pytest.mark.parametrize(
+    "draw",
+    [
+        lambda ax: ax.scatter([0, 1], [0, 1], c=[0, 1]),
+        lambda ax: ax.line([0, 1], [0, 1], c=[0, 1]),
+        lambda ax: ax.imshow(GRID),
+        lambda ax: ax.pcolormesh([0, 1, 5], [0, 1, 2], GRID),
+        lambda ax: ax.contour(GRID, cmap="viridis"),
+        lambda ax: ax.contourf(GRID),
+        lambda ax: ax.hist2d([0, 1], [0, 1], bins=2),
+        lambda ax: ax.hexbin([0, 1, 1], [0, 1, 1], gridsize=3),
+    ],
+    ids=["scatter", "line", "imshow", "mesh", "contour", "contourf", "hist2d", "hexbin"],
+)
+def test_every_colormapped_mark_takes_a_colorbar(draw):
+    fig, ax = pp.subplots()
+    fig.colorbar(draw(ax), label="value")
+    assert strip(fig) and "value" in dict(texts(fig))
