@@ -5,3 +5,4 @@ pub mod pdf;
 pub(crate) mod png;
 pub mod raster;
 pub mod svg;
+mod webfont;

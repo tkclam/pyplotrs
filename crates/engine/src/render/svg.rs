@@ -1,6 +1,8 @@
-//! Renders a scene to SVG. Text is real `<text>` with the fonts embedded as
-//! base64 `@font-face` rules; groups become `<g>` and images embedded PNGs.
+//! Renders a scene to SVG. Text is real `<text>`, its fonts embedded as base64
+//! `@font-face` rules cut down to the characters drawn (see `webfont`); groups
+//! become `<g>` and images embedded PNGs.
 
+use super::webfont::{PlacedChar, WebFonts, placed_chars};
 use crate::resample;
 use crate::scene::{
     Color, FillRule, Group, ImageNode, MarkerNode, Node, PathNode, Scene, TextNode,
@@ -78,36 +80,48 @@ fn rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-/// Names assigned to each unique embedded font, keyed by buffer identity.
-type FontTable = Vec<(*const Vec<u8>, String)>;
-
-fn collect_fonts(nodes: &[Node], table: &mut FontTable, css: &mut String) {
+/// Give every character drawn in `nodes` a face that draws it as shaped.
+fn collect_fonts(nodes: &[Node], fonts: &mut WebFonts) {
     for node in nodes {
         match node {
             Node::Text(text) => {
                 for run in &text.runs {
-                    let key = run.font.key();
-                    if !table.iter().any(|(k, _)| *k == key) {
-                        let name = format!("PyplotrsFont{}", table.len());
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&*run.font.data);
-                        writeln!(
-                            css,
-                            "@font-face{{font-family:'{name}';src:url(data:font/ttf;base64,{b64}) format('truetype');}}"
-                        )
-                        .unwrap();
-                        table.push((key, name));
+                    for c in placed_chars(run) {
+                        fonts.face(&run.font, c.ch, c.glyph);
                     }
                 }
             }
-            Node::Group(g) => collect_fonts(&g.children, table, css),
+            Node::Group(g) => collect_fonts(&g.children, fonts),
             Node::Path(_) | Node::Image(_) | Node::Markers(_) => {}
         }
     }
 }
 
+/// The `@font-face` rules for `fonts`, and the family name of each. Names come
+/// from the file's bytes, so figures inlined in one page never swap fonts.
+fn font_css(fonts: &WebFonts) -> (String, Vec<String>) {
+    let mut css = String::new();
+    let names = fonts.pack().map(|file| {
+        let hash = (file.iter()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)
+        });
+        let name = format!("Pyplotrs-{hash:016x}");
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&file);
+        writeln!(
+            css,
+            "@font-face{{font-family:'{name}';src:url(data:font/woff;base64,{b64}) format('woff');}}"
+        )
+        .unwrap();
+        name
+    });
+    let names = names.collect();
+    (css, names)
+}
+
 /// SVG serialization state for one document.
-struct SvgWriter<'a> {
-    fonts: &'a FontTable,
+struct SvgWriter {
+    fonts: WebFonts,
+    font_names: Vec<String>,
     body: String,
     /// Extra `<defs>` content (clip-path and marker definitions) emitted as we
     /// recurse.
@@ -123,15 +137,7 @@ struct SvgWriter<'a> {
     transform: Affine,
 }
 
-impl SvgWriter<'_> {
-    fn family_for(&self, key: *const Vec<u8>) -> &str {
-        self.fonts
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, n)| n.as_str())
-            .unwrap_or("sans-serif")
-    }
-
+impl SvgWriter {
     fn render_path(&mut self, p: &PathNode) {
         let d = path_data(&p.geometry);
         let fill = match p.fill {
@@ -175,42 +181,47 @@ impl SvgWriter<'_> {
         writeln!(self.body, "/>").unwrap();
     }
 
-    /// One `<text>` per run with an `x` per glyph, so glyphs sit where the shaper
-    /// put them even if a viewer substitutes the font. `xml:space="preserve"`
-    /// keeps repeated spaces.
+    /// One `<text>` per run with an `x` per character, so characters sit where
+    /// the shaper put them even if a viewer substitutes the font.
+    /// `xml:space="preserve"` keeps repeated spaces.
     fn render_text(&mut self, t: &TextNode) {
         for run in &t.runs {
-            if run.glyphs.is_empty() {
+            let chars: Vec<(PlacedChar, usize)> = (placed_chars(run).into_iter())
+                .map(|c| (c, self.fonts.face(&run.font, c.ch, c.glyph)))
+                .collect();
+            let Some(&(first, face)) = chars.first() else {
                 continue;
-            }
-            let family = self.family_for(run.font.key()).to_string();
-            // One coordinate per *character* of `source_text`, which is what
-            // SVG indexes by. Glyphs and characters correspond one-to-one for
-            // the text this renders; where a cluster covers several
-            // characters, the extra ones inherit the last position emitted,
-            // which is also what a renderer does with a short list.
+            };
+            // A single `y` holds for the whole line.
+            let level = chars.iter().all(|(c, _)| c.y == first.y);
             let mut xs = String::new();
             let mut ys = String::new();
-            for (i, g) in run.glyphs.iter().enumerate() {
-                if i > 0 {
-                    xs.push(' ');
-                    ys.push(' ');
+            for (i, (c, _)) in chars.iter().enumerate() {
+                let sep = if i > 0 { " " } else { "" };
+                write!(xs, "{sep}{:.3}", t.origin.x + c.x as f64).unwrap();
+                if i == 0 || !level {
+                    write!(ys, "{sep}{:.3}", t.origin.y + c.y as f64).unwrap();
                 }
-                write!(xs, "{:.3}", t.origin.x + g.x as f64).unwrap();
-                write!(ys, "{:.3}", t.origin.y + g.y as f64).unwrap();
             }
-            writeln!(
+            write!(
                 self.body,
-                r#"<text x="{}" y="{}" font-family="'{}', sans-serif" font-size="{}" fill="{}"{} xml:space="preserve">{}</text>"#,
-                xs,
-                ys,
-                family,
+                r#"<text x="{xs}" y="{ys}" font-family="'{}', sans-serif" font-size="{}" fill="{}"{} xml:space="preserve">"#,
+                self.font_names[face],
                 run.size,
                 color_hex(t.color),
                 opacity_attr(t.color.a),
-                escape_xml(&run.source_text)
             )
             .unwrap();
+            for part in chars.chunk_by(|a, b| a.1 == b.1) {
+                let text = escape_xml(&part.iter().map(|(c, _)| c.ch).collect::<String>());
+                if part[0].1 == face {
+                    self.body.push_str(&text);
+                } else {
+                    let name = &self.font_names[part[0].1];
+                    write!(self.body, r#"<tspan font-family="'{name}'">{text}</tspan>"#).unwrap();
+                }
+            }
+            self.body.push_str("</text>\n");
         }
     }
 
@@ -385,19 +396,19 @@ fn opacity_attr_named(name: &str, a: u8) -> String {
     }
 }
 
-/// Render `scene` to a complete SVG document string.
 /// Render `scene` to an SVG document, embedding images at `ppi` pixels per
 /// inch (see [`resample::VECTOR_IMAGE_PPI`] for the default).
 pub fn render_svg_at(scene: &Scene, ppi: f64) -> String {
     let w = scene.size.width;
     let h = scene.size.height;
 
-    let mut fonts: FontTable = Vec::new();
-    let mut font_face_css = String::new();
-    collect_fonts(&scene.nodes, &mut fonts, &mut font_face_css);
+    let mut fonts = WebFonts::default();
+    collect_fonts(&scene.nodes, &mut fonts);
+    let (font_face_css, font_names) = font_css(&fonts);
 
     let mut writer = SvgWriter {
-        fonts: &fonts,
+        fonts,
+        font_names,
         body: String::new(),
         defs: String::new(),
         clip_counter: 0,
