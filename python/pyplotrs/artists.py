@@ -166,7 +166,7 @@ class Line(Artist, Mappable):
                 view.tf,
                 stroke=self.color,
                 width=self.linewidth,
-                dash=dash(self.linestyle),
+                dash=dash(self.linestyle, self.linewidth),
                 cap="round",
                 join="round",
                 simplify=0.1 if self.simplify else None,
@@ -192,7 +192,7 @@ class Line(Artist, Mappable):
                 view.tf,
                 norm=code,
                 width=self.linewidth,
-                dash=dash(self.linestyle),
+                dash=dash(self.linestyle, self.linewidth),
                 simplify=0.1 if self.simplify else None,
             )
         if self.marker:
@@ -285,7 +285,7 @@ class Segments(Artist):
             view.tf,
             color=self.color,
             width=self.linewidth,
-            dash=dash(self.linestyle),
+            dash=dash(self.linestyle, self.linewidth),
         )
 
     def legend_key(self) -> Key:
@@ -450,7 +450,7 @@ class Polygons(Artist):
                     close=True,
                     stroke=self.edgecolor,
                     width=self.linewidth,
-                    dash=dash(self.linestyle),
+                    dash=dash(self.linestyle, self.linewidth),
                 )
                 start += n
         if self.hatch:
@@ -679,7 +679,7 @@ class ErrorBars(Artist):
                 tf,
                 stroke=self.color,
                 width=self.linewidth,
-                dash=dash(self.linestyle),
+                dash=dash(self.linestyle, self.linewidth),
                 cap="round",
                 join="round",
             )
@@ -870,7 +870,9 @@ class RefLine(Artist):
         else:
             y = view.tf.y(self.value)
             pts = ([view.fx(self.lo)], [y], [view.fx(self.hi)], [y])
-        canvas.segments(*pts, color=self.color, width=self.linewidth, dash=dash(self.linestyle))
+        canvas.segments(
+            *pts, color=self.color, width=self.linewidth, dash=dash(self.linestyle, self.linewidth)
+        )
 
     def legend_key(self) -> Key:
         return Key("line", self.color, self.linewidth, self.linestyle)
@@ -927,7 +929,7 @@ class AxLine(Artist):
             [ay + k * dy],
             color=self.color,
             width=self.linewidth,
-            dash=dash(self.linestyle),
+            dash=dash(self.linestyle, self.linewidth),
         )
 
     def legend_key(self) -> Key:

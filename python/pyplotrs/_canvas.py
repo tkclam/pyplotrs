@@ -38,20 +38,24 @@ DASHES: dict[str, list[float] | None] = {
 NO_LINE = ("none", "None", "", " ")
 
 
-def dash(linestyle: str) -> list[float] | None:
-    """The dash pattern for a line style name."""
+def dash(linestyle: str, width: float) -> list[float] | None:
+    """The dash pattern for a line style name, for a line ``width`` points wide."""
     try:
-        return DASHES[linestyle]
+        pattern = DASHES[linestyle]
     except KeyError:
         names = ", ".join(repr(k) for k in DASHES)
         raise ValueError(
             f"unknown linestyle {linestyle!r}; expected one of {names} or 'none'"
         ) from None
+    # The patterns suit lines up to 1.2 pt, the default. For wider ones they
+    # grow with the width, or the round caps would fill the gaps.
+    k = max(1.0, width / 1.2)
+    return pattern and [k * v for v in pattern]
 
 
 def check_linestyle(linestyle: str) -> str:
     if linestyle not in NO_LINE:
-        dash(linestyle)
+        dash(linestyle, 1.0)
     return linestyle
 
 

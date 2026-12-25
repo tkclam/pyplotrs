@@ -155,7 +155,7 @@ class _Batcher:
         elif kind == "seg":
             color, width, ls = style
             x0, y0, x1, y1 = (list(col) for col in zip(*buf, strict=True))
-            c.segments(x0, y0, x1, y1, color=color, width=width, dash=dash(ls), cap="round")
+            c.segments(x0, y0, x1, y1, color=color, width=width, dash=dash(ls, width), cap="round")
         else:
             marker, size, fill, edge = style
             c.markers(
@@ -720,7 +720,7 @@ class Axes3D(AxesBase):
                             "pts": row,
                             "color": list(m.color),
                             "linewidth": m.linewidth,
-                            "dash": dash(m.linestyle),
+                            "dash": dash(m.linestyle, m.linewidth),
                         }
                     )
             elif m.kind == "surface":
@@ -758,7 +758,9 @@ class Axes3D(AxesBase):
                         "label": str(lbl),
                         "color": list(k.color),
                         "marker": k.marker,
-                        "dash": dash(k.linestyle) if k.linestyle not in ("none",) else None,
+                        "dash": dash(k.linestyle, k.linewidth)
+                        if k.linestyle not in ("none",)
+                        else None,
                     }
                     for lbl, k in items
                 ],
