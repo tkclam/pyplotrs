@@ -1,5 +1,6 @@
 """Colors, colormaps, norms, text and fonts."""
 
+import itertools
 import re
 import warnings
 
@@ -169,3 +170,18 @@ def test_3d_panes_are_close_to_the_page(theme):
     page = fig.theme.background
     panes = [s.fill for s in shapes(fig) if s.fill and s.fill[3]]
     assert panes and all(abs(a - b) < 20 for p in panes for a, b in zip(p[:3], page, strict=False))
+
+
+def luminance(c):
+    linear = [
+        v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in (x / 255 for x in c)
+    ]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def test_palettes_are_visible_and_distinct():
+    contrast = [1.05 / (luminance(c[:3]) + 0.05) for c in pp.themes.default.palette]
+    assert min(contrast[:-1]) > 2 > contrast[-1]  # only yellow, the last, is faint on white
+    # Lightness (CIE L*) of the grays: clearly apart, and none too light to see.
+    grays = sorted(116 * luminance(c[:3]) ** (1 / 3) - 16 for c in pp.themes.grayscale.palette)
+    assert min(b - a for a, b in itertools.pairwise(grays)) > 15 and grays[-1] < 70

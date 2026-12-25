@@ -25,34 +25,35 @@ from .colors import RGBA, ColorLike, to_rgba
 __all__ = ["Theme", "dark", "default", "get_theme", "grayscale", "set_theme"]
 
 # Okabe & Ito (2008): distinguishable under the common color-vision deficiencies.
+# Yellow comes last: a yellow line is faint on white, and any darker yellow is
+# harder to tell from the orange with those deficiencies.
 _OKABE_ITO: tuple[RGBA, ...] = (
     (0, 0, 0, 255),
     (230, 159, 0, 255),
     (86, 180, 233, 255),
     (0, 158, 115, 255),
-    (240, 228, 66, 255),
     (0, 114, 178, 255),
     (213, 94, 0, 255),
     (204, 121, 167, 255),
+    (240, 228, 66, 255),
 )
 
 # The same hues re-aimed at a dark page: black becomes off-white and the blue
 # is lifted to keep 4.5:1 contrast.
 _OKABE_ITO_DARK: tuple[RGBA, ...] = (
     (235, 235, 235, 255),
-    *_OKABE_ITO[1:5],
+    *_OKABE_ITO[1:4],
     (33, 130, 195, 255),
-    *_OKABE_ITO[6:],
+    *_OKABE_ITO[5:],
 )
 
-# Ordered by bisection, so any prefix is as spread out as possible.
+# Ordered by bisection, so any prefix is as spread out as possible. More than
+# four grays cannot be told apart in print.
 _GRAYS: tuple[RGBA, ...] = (
     (0, 0, 0, 255),
     (120, 120, 120, 255),
     (60, 60, 60, 255),
     (165, 165, 165, 255),
-    (30, 30, 30, 255),
-    (95, 95, 95, 255),
 )
 
 Weight = Literal["normal", "bold"]
