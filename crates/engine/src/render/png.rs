@@ -10,8 +10,6 @@
 use crate::parallel;
 use flate2::{Compress, Compression, FlushCompress, Status};
 
-/// Bytes per pixel for the RGBA8 images this module writes.
-const BPP: usize = 4;
 /// zlib compression level. Matches what the `png` crate's default does, so
 /// output size stays comparable; the speed comes from parallelism, not from
 /// compressing less hard.
@@ -26,31 +24,38 @@ const DEFLATE_CHUNK: usize = 256 * 1024;
 const FILTER_ROWS: usize = 16;
 const FILTER_GRAIN: usize = 128 * 1024;
 
-/// Encode straight (non-premultiplied) RGBA8 `rgba` as a PNG.
+/// Encode straight (non-premultiplied) RGBA8 `rgba` as a PNG, without the alpha
+/// channel if every pixel is opaque.
 ///
-/// `ppu` is the physical resolution in pixels per metre, written as a `pHYs`
+/// `ppu` is the physical resolution in pixels per meter, written as a `pHYs`
 /// chunk so consumers such as LaTeX's `\includegraphics` place the image at its
 /// intended physical size.
-pub fn encode_rgba8(rgba: &[u8], width: u32, height: u32, ppu: u32) -> Result<Vec<u8>, String> {
-    let stride = row_stride(width)?;
-    check_frame_len(rgba.len(), stride, width, height, None)?;
-
-    let zlib = frame_zlib(rgba, stride, height as usize);
+pub fn encode_rgba8(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    ppu: Option<u32>,
+) -> Result<Vec<u8>, String> {
+    let opaque = (rgba.chunks(4096))
+        .all(|part| part.iter().skip(3).step_by(4).fold(255, |all, a| all & a) == 255);
+    let zlib = compress(rgba, width, height, opaque)?;
 
     let mut out = Vec::with_capacity(zlib.len() + 128);
     out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    write_ihdr(&mut out, width, height);
-    write_phys(&mut out, ppu);
+    write_ihdr(&mut out, width, height, opaque);
+    if let Some(ppu) = ppu {
+        write_phys(&mut out, ppu);
+    }
     write_chunk(&mut out, b"IDAT", &zlib);
     write_chunk(&mut out, b"IEND", &[]);
     Ok(out)
 }
 
-/// Encode equally sized straight-RGBA frames as an animated PNG: each frame is
-/// shown `delay_num / delay_den` seconds; `num_plays = 0` loops forever. Every
-/// frame is a full-canvas keyframe.
+/// An animated PNG of opaque frames, each `width x height` pixels put through
+/// [`compress`] and shown `delay_num / delay_den` seconds; `num_plays = 0` loops
+/// forever. Every frame is a full-canvas keyframe.
 pub fn encode_apng(
-    frames: &[&[u8]],
+    streams: &[Vec<u8>],
     width: u32,
     height: u32,
     ppu: u32,
@@ -58,32 +63,19 @@ pub fn encode_apng(
     delay_den: u16,
     num_plays: u32,
 ) -> Result<Vec<u8>, String> {
-    if frames.is_empty() {
+    if streams.is_empty() {
         return Err("animation needs at least one frame".to_string());
     }
-    let stride = row_stride(width)?;
-    for (i, frame) in frames.iter().enumerate() {
-        check_frame_len(frame.len(), stride, width, height, Some(i))?;
-    }
-
-    // Frames are independent.
-    let streams = parallel::map(
-        frames.iter(),
-        frames.len(),
-        || (),
-        |(), f| frame_zlib(f, stride, height as usize),
-    );
-
     let total: usize = streams.iter().map(Vec::len).sum();
-    let mut out = Vec::with_capacity(total + 64 * frames.len() + 128);
+    let mut out = Vec::with_capacity(total + 64 * streams.len() + 128);
     out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    write_ihdr(&mut out, width, height);
+    write_ihdr(&mut out, width, height, true);
     write_phys(&mut out, ppu);
 
     // `acTL` has to precede the first `IDAT`, which is what marks the file as
     // animated rather than a still with trailing junk.
     let mut actl = Vec::with_capacity(8);
-    actl.extend_from_slice(&(frames.len() as u32).to_be_bytes());
+    actl.extend_from_slice(&(streams.len() as u32).to_be_bytes());
     actl.extend_from_slice(&num_plays.to_be_bytes());
     write_chunk(&mut out, b"acTL", &actl);
 
@@ -108,46 +100,34 @@ pub fn encode_apng(
     Ok(out)
 }
 
-/// Bytes per unfiltered scanline, or an error if the row alone overflows.
-fn row_stride(width: u32) -> Result<usize, String> {
-    (width as usize)
-        .checked_mul(BPP)
-        .ok_or_else(|| format!("image row of {width} px overflows"))
-}
-
-/// Reject a pixel buffer that is not exactly `width x height` RGBA8. `frame`
-/// names which frame it was, when there is more than one.
-fn check_frame_len(
-    len: usize,
-    stride: usize,
-    width: u32,
-    height: u32,
-    frame: Option<usize>,
-) -> Result<(), String> {
-    let expected = stride * height as usize;
-    if len == expected {
-        return Ok(());
+/// Filter and deflate one frame's straight RGBA8 pixels into the zlib stream an
+/// `IDAT` or `fdAT` carries, leaving out the alpha channel if they are `opaque`.
+pub fn compress(rgba: &[u8], width: u32, height: u32, opaque: bool) -> Result<Vec<u8>, String> {
+    let (len, pixels) = (rgba.len(), width as usize * height as usize);
+    if pixels == 0 || len != pixels * 4 {
+        return Err(format!(
+            "pixel buffer is {len} bytes, expected {} for {width} x {height}",
+            pixels * 4
+        ));
     }
-    let what = match frame {
-        Some(i) => format!("frame {i}"),
-        None => "pixel buffer".to_string(),
+    let filtered = if opaque {
+        let mut rgb = vec![0; pixels * 3];
+        for (to, from) in rgb.chunks_exact_mut(3).zip(rgba.chunks_exact(4)) {
+            to.copy_from_slice(&from[..3]);
+        }
+        filter_scanlines::<3>(&rgb, width as usize)
+    } else {
+        filter_scanlines::<4>(rgba, width as usize)
     };
-    Err(format!(
-        "{what} is {len} bytes, expected {expected} for {width} x {height}"
-    ))
+    Ok(deflate_parallel(&filtered))
 }
 
-/// Filter and deflate one frame's pixels into the zlib stream an `IDAT` or
-/// `fdAT` carries.
-fn frame_zlib(rgba: &[u8], stride: usize, height: usize) -> Vec<u8> {
-    deflate_parallel(&filter_scanlines(rgba, stride, height))
-}
-
-fn write_ihdr(out: &mut Vec<u8>, width: u32, height: u32) {
+fn write_ihdr(out: &mut Vec<u8>, width: u32, height: u32, opaque: bool) {
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit, RGBA, deflate, adaptive filtering, no interlace
+    let color = if opaque { 2 } else { 6 };
+    ihdr.extend_from_slice(&[8, color, 0, 0, 0]); // 8-bit, deflate, adaptive filtering, no interlace
     write_chunk(out, b"IHDR", &ihdr);
 }
 
@@ -155,7 +135,7 @@ fn write_phys(out: &mut Vec<u8>, ppu: u32) {
     let mut phys = Vec::with_capacity(9);
     phys.extend_from_slice(&ppu.to_be_bytes());
     phys.extend_from_slice(&ppu.to_be_bytes());
-    phys.push(1); // unit: metre
+    phys.push(1); // unit: meter
     write_chunk(out, b"pHYs", &phys);
 }
 
@@ -203,7 +183,7 @@ pub fn add_text(png: &mut Vec<u8>, entries: &[(&str, &str)]) {
     png.splice(after_header..after_header, chunks);
 }
 
-/// The five PNG filter types, in the order the format numbers them.
+/// The PNG filter types, in the order the format numbers them.
 #[derive(Clone, Copy)]
 enum Filter {
     None = 0,
@@ -222,12 +202,17 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     if pa <= pb.min(pc) { a } else { bc }
 }
 
-/// Apply one filter to `row` (with `prev` the unfiltered row above, or zeros for
-/// the first row), writing `row.len()` bytes into `out`.
-fn apply_filter(f: Filter, row: &[u8], prev: &[u8], out: &mut [u8]) {
+/// Apply one filter to `row`, of `BPP` bytes a pixel (with `prev` the unfiltered
+/// row above, or zeros for the first row), writing `row.len()` bytes into `out`.
+fn apply_filter<const BPP: usize>(f: Filter, row: &[u8], prev: &[u8], out: &mut [u8]) {
     // `predict(left, up, upper left)`; what lies before the row counts as 0.
     #[inline(always)]
-    fn run(row: &[u8], prev: &[u8], out: &mut [u8], predict: impl Fn(u8, u8, u8) -> u8) {
+    fn run<const BPP: usize>(
+        row: &[u8],
+        prev: &[u8],
+        out: &mut [u8],
+        predict: impl Fn(u8, u8, u8) -> u8,
+    ) {
         let (first, rest) = out.split_at_mut(BPP);
         for ((o, &v), &up) in first.iter_mut().zip(row).zip(prev) {
             *o = v.wrapping_sub(predict(0, up, 0));
@@ -239,67 +224,109 @@ fn apply_filter(f: Filter, row: &[u8], prev: &[u8], out: &mut [u8]) {
     }
     match f {
         Filter::None => out.copy_from_slice(row),
-        Filter::Sub => run(row, prev, out, |left, _, _| left),
-        Filter::Up => run(row, prev, out, |_, up, _| up),
-        Filter::Average => run(row, prev, out, |left, up, _| {
+        Filter::Sub => run::<BPP>(row, prev, out, |left, _, _| left),
+        Filter::Up => run::<BPP>(row, prev, out, |_, up, _| up),
+        Filter::Average => run::<BPP>(row, prev, out, |left, up, _| {
             ((u16::from(left) + u16::from(up)) / 2) as u8
         }),
-        Filter::Paeth => run(row, prev, out, paeth),
+        Filter::Paeth => run::<BPP>(row, prev, out, paeth),
     }
 }
 
 /// The usual minimum-sum-of-absolute-differences heuristic: the filter whose
 /// output has the smallest total magnitude (reading bytes as signed) is the one
 /// most likely to deflate well.
-fn filter_cost(buf: &[u8]) -> u64 {
+fn magnitude(buf: &[u8]) -> u64 {
     buf.iter()
         .map(|&b| u64::from(b.cast_signed().unsigned_abs()))
         .sum()
 }
 
-/// Filter every scanline into the `1 + stride`-byte-per-row layout PNG expects.
-/// Rows only read `rgba`, never each other's output, so they run in parallel.
-fn filter_scanlines(rgba: &[u8], stride: usize, height: usize) -> Vec<u8> {
-    let mut filtered = vec![0u8; height * (stride + 1)];
+/// How often a pixel differs from the one before it, counted in bytes.
+fn changes<const BPP: usize>(buf: &[u8]) -> u64 {
+    buf.iter()
+        .zip(&buf[BPP..])
+        .map(|(a, b)| u64::from(a != b))
+        .sum()
+}
+
+/// The colors met in one row, each in the slot its hash gives it. A slot holds
+/// the number of the row too, so that none has to be cleared.
+struct Colors(Vec<u64>);
+
+impl Colors {
+    fn new() -> Self {
+        Self(vec![0; 4096])
+    }
+
+    /// Whether at most half of the pixels in row `y` are the first of their color.
+    fn are_few<const BPP: usize>(&mut self, row: &[u8], y: usize) -> bool {
+        let mut fresh = 0;
+        for pixel in row.chunks_exact(BPP) {
+            let color = pixel.iter().fold(0, |all, &v| all << 8 | u32::from(v));
+            let slot = &mut self.0[(color.wrapping_mul(0x9E37_79B1) >> 20) as usize];
+            let entry = (y as u64 + 1) << 32 | u64::from(color);
+            fresh += usize::from(*slot != entry);
+            *slot = entry;
+        }
+        fresh * BPP * 2 <= row.len()
+    }
+}
+
+/// Filter every scanline into the layout PNG expects, one byte and the row.
+/// Rows only read `pixels`, never each other's output, so they run in parallel.
+///
+/// Most rows of a plot, those of a noisy heatmap included, take their pixels from
+/// a few colors. The compressor finds those again if they are left alone, and a
+/// filter would only hide them. The rows of a photo are what filters are made for.
+fn filter_scanlines<const BPP: usize>(pixels: &[u8], width: usize) -> Vec<u8> {
+    let stride = width * BPP;
+    let mut filtered = vec![0u8; pixels.len() / stride * (stride + 1)];
     let zeros = vec![0u8; stride];
-    let threads = parallel::threads_for(rgba.len(), FILTER_GRAIN);
+    let threads = parallel::threads_for(pixels.len(), FILTER_GRAIN);
     parallel::map(
         filtered.chunks_mut((stride + 1) * FILTER_ROWS).enumerate(),
         threads,
-        || vec![0u8; stride],
-        |scratch, (block, rows)| {
-            for (y, out) in rows.chunks_exact_mut(stride + 1).enumerate() {
-                let start = (block * FILTER_ROWS + y) * stride;
-                let row = &rgba[start..start + stride];
-                let prev = if start == 0 {
-                    &zeros[..]
-                } else {
-                    &rgba[start - stride..start]
+        || (vec![0u8; stride], Colors::new()),
+        |(scratch, colors), (block, rows)| {
+            for (i, out) in rows.chunks_exact_mut(stride + 1).enumerate() {
+                let y = block * FILTER_ROWS + i;
+                let row = &pixels[y * stride..][..stride];
+                let prev = match y {
+                    0 => &zeros[..],
+                    _ => &pixels[(y - 1) * stride..][..stride],
                 };
                 let (kind, body) = out.split_at_mut(1);
                 if row == prev {
-                    // Most rows of a plot repeat the one above. Filtered, that is
-                    // all zeros, as `body` already is.
+                    // Many rows repeat the one above. Filtered, that is all zeros,
+                    // as `body` already is.
                     let blank = row.iter().all(|&b| b == 0);
                     kind[0] = if blank { Filter::None } else { Filter::Up } as u8;
                     continue;
                 }
-                let mut best = (Filter::None, u64::MAX);
-                for f in [
-                    Filter::None,
-                    Filter::Sub,
-                    Filter::Up,
-                    Filter::Average,
-                    Filter::Paeth,
-                ] {
-                    apply_filter(f, row, prev, scratch);
-                    let cost = filter_cost(scratch);
-                    if cost < best.1 {
-                        best = (f, cost);
-                    }
-                }
-                kind[0] = best.0 as u8;
-                apply_filter(best.0, row, prev, body);
+                let mut cost = |f, measure: fn(&[u8]) -> u64| {
+                    apply_filter::<BPP>(f, row, prev, scratch);
+                    measure(scratch)
+                };
+                let best = if colors.are_few::<BPP>(row, y) {
+                    // Going back and forth between the two costs too.
+                    let up = cost(Filter::Up, changes::<BPP>);
+                    let clear = up * 5 < changes::<BPP>(row) * 4;
+                    if clear { Filter::Up } else { Filter::None }
+                } else {
+                    let all = [
+                        Filter::None,
+                        Filter::Sub,
+                        Filter::Up,
+                        Filter::Average,
+                        Filter::Paeth,
+                    ];
+                    all.into_iter()
+                        .min_by_key(|&f| cost(f, magnitude))
+                        .unwrap_or(Filter::None)
+                };
+                kind[0] = best as u8;
+                apply_filter::<BPP>(best, row, prev, body);
             }
         },
     );
@@ -424,23 +451,62 @@ mod tests {
         v
     }
 
-    /// The bytes we write must decode, through an independent implementation,
-    /// back to exactly the pixels we put in - at every size that exercises a
-    /// different number of deflate chunks.
+    /// The bytes of an opaque image without its alpha channel.
+    fn rgb(rgba: &[u8]) -> Vec<u8> {
+        rgba.chunks_exact(4).flat_map(|p| p[..3].to_vec()).collect()
+    }
+
+    /// The color type and pixels another implementation reads from `png`.
+    fn decode(png: &[u8]) -> (png::ColorType, Vec<u8>) {
+        let decoder = png::Decoder::new(std::io::Cursor::new(png));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        buf.truncate(info.buffer_size());
+        (info.color_type, buf)
+    }
+
+    /// Every pixel comes back, with alpha where one of them needs it, and at every
+    /// size that takes a different number of deflate chunks.
     #[test]
     fn round_trips_through_a_decoder() {
         for (w, h) in [(1u32, 1u32), (7, 3), (64, 64), (600, 400)] {
-            let src = image(w, h);
-            let png = encode_rgba8(&src, w, h, 3780).unwrap();
-
-            let decoder = png::Decoder::new(std::io::Cursor::new(&png));
-            let mut reader = decoder.read_info().unwrap();
-            let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-            let info = reader.next_frame(&mut buf).unwrap();
-            assert_eq!((info.width, info.height), (w, h));
-            assert_eq!(info.color_type, png::ColorType::Rgba);
-            assert_eq!(&buf[..info.buffer_size()], &src[..], "{w}x{h} round trip");
+            let mut src = image(w, h);
+            let png = encode_rgba8(&src, w, h, Some(3780)).unwrap();
+            assert_eq!(decode(&png), (png::ColorType::Rgb, rgb(&src)), "{w}x{h}");
+            let last = src.len() - 1;
+            src[last] = 100;
+            let png = encode_rgba8(&src, w, h, None).unwrap();
+            assert_eq!(decode(&png), (png::ColorType::Rgba, src), "{w}x{h}");
         }
+        assert!(encode_rgba8(&image(8, 7), 8, 8, None).is_err());
+    }
+
+    /// Noise in a few colors is stored as it is, noise in many colors filtered.
+    #[test]
+    fn rows_of_few_colors_are_not_filtered() {
+        let mut state = 1u32;
+        let mut noise = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state >> 24
+        };
+        let (w, h) = (900usize, 40usize);
+        let few: Vec<u8> = (0..w * h)
+            .flat_map(|_| {
+                let v = noise() as u8;
+                [v, v.wrapping_mul(7), v.wrapping_mul(31)]
+            })
+            .collect();
+        let many: Vec<u8> = (0..w * h)
+            .flat_map(|i| [0, 1, 2].map(|c| (i % w / 5 + noise() as usize % 24 + c * 20) as u8))
+            .collect();
+        let kinds = |pixels: &[u8]| {
+            let rows = filter_scanlines::<3>(pixels, w);
+            let plain = rows.chunks(w * 3 + 1).filter(|r| r[0] == 0).count();
+            plain as f64 / h as f64
+        };
+        assert_eq!(kinds(&few), 1.0);
+        assert_eq!(kinds(&many), 0.0);
     }
 
     /// Forces several deflate chunks (and so several sync-flush joins) and
@@ -455,12 +521,8 @@ mod tests {
             src.len() > 4 * DEFLATE_CHUNK,
             "test image must span several deflate chunks"
         );
-        let png = encode_rgba8(&src, w, h, 3780).unwrap();
-        let decoder = png::Decoder::new(std::io::Cursor::new(&png));
-        let mut reader = decoder.read_info().unwrap();
-        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut buf).unwrap();
-        assert_eq!(&buf[..info.buffer_size()], &src[..]);
+        let png = encode_rgba8(&src, w, h, Some(3780)).unwrap();
+        assert_eq!(decode(&png).1, rgb(&src));
     }
 
     /// `adler_combine` must agree with checksumming the concatenation directly.
@@ -481,14 +543,14 @@ mod tests {
     #[test]
     fn text_is_kept_beside_the_pixels() {
         let rgba = image(8, 5);
-        let mut png = encode_rgba8(&rgba, 8, 5, 1000).unwrap();
+        let mut png = encode_rgba8(&rgba, 8, 5, Some(1000)).unwrap();
         add_text(&mut png, &[("Title", "Größe"), ("Description", "a rise")]);
         let mut reader = png::Decoder::new(std::io::Cursor::new(png))
             .read_info()
             .unwrap();
         let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut pixels).unwrap();
-        assert_eq!(pixels, rgba);
+        assert_eq!(pixels, rgb(&rgba));
         let text: Vec<_> = (reader.info().utf8_text.iter())
             .map(|t| (t.keyword.clone(), t.get_text().unwrap()))
             .collect();
@@ -498,7 +560,7 @@ mod tests {
 
     #[test]
     fn writes_phys_density() {
-        let png = encode_rgba8(&image(8, 8), 8, 8, 11811).unwrap();
+        let png = encode_rgba8(&image(8, 8), 8, 8, Some(11811)).unwrap();
         let decoder = png::Decoder::new(std::io::Cursor::new(&png));
         let reader = decoder.read_info().unwrap();
         let phys = reader.info().pixel_dims.unwrap();
@@ -511,8 +573,8 @@ mod tests {
     fn encoding_is_deterministic() {
         let src = image(300, 200);
         assert_eq!(
-            encode_rgba8(&src, 300, 200, 3780).unwrap(),
-            encode_rgba8(&src, 300, 200, 3780).unwrap()
+            encode_rgba8(&src, 300, 200, Some(3780)).unwrap(),
+            encode_rgba8(&src, 300, 200, Some(3780)).unwrap()
         );
     }
 
@@ -530,14 +592,22 @@ mod tests {
             .collect()
     }
 
+    /// `src` as an animated PNG at 20 frames a second.
+    fn animate(src: &[Vec<u8>], w: u32, h: u32, plays: u32) -> Vec<u8> {
+        let streams: Vec<_> = src
+            .iter()
+            .map(|f| compress(f, w, h, true).unwrap())
+            .collect();
+        encode_apng(&streams, w, h, 3780, 1, 20, plays).unwrap()
+    }
+
     /// Every frame must come back out, in order and pixel-exact, through a
     /// decoder that is not ours - the whole point of hand-rolling the container.
     #[test]
     fn apng_round_trips_through_a_decoder() {
         for (w, h, n) in [(1u32, 1u32, 1usize), (7, 3, 2), (64, 48, 5), (300, 200, 3)] {
             let src = frames(w, h, n);
-            let refs: Vec<&[u8]> = src.iter().map(Vec::as_slice).collect();
-            let apng = encode_apng(&refs, w, h, 3780, 1, 20, 0).unwrap();
+            let apng = animate(&src, w, h, 0);
 
             let decoder = png::Decoder::new(std::io::Cursor::new(&apng));
             let mut reader = decoder.read_info().unwrap();
@@ -552,7 +622,7 @@ mod tests {
                 let frame = reader.next_frame(&mut buf).unwrap();
                 assert_eq!(
                     &buf[..frame.buffer_size()],
-                    &want[..],
+                    &rgb(want)[..],
                     "{w}x{h}x{n} frame {i}"
                 );
             }
@@ -564,29 +634,12 @@ mod tests {
     #[test]
     fn apng_records_the_play_count() {
         let src = frames(8, 8, 2);
-        let refs: Vec<&[u8]> = src.iter().map(Vec::as_slice).collect();
         for plays in [0u32, 1, 7] {
-            let apng = encode_apng(&refs, 8, 8, 3780, 1, 20, plays).unwrap();
+            let apng = animate(&src, 8, 8, plays);
             let decoder = png::Decoder::new(std::io::Cursor::new(&apng));
             let reader = decoder.read_info().unwrap();
             assert_eq!(reader.info().animation_control.unwrap().num_plays, plays);
         }
-    }
-
-    /// A frame of the wrong size is named rather than silently truncated - the
-    /// asymmetry `render_gif` was hardened against and this path used not to
-    /// have at all.
-    #[test]
-    fn apng_rejects_a_mismatched_frame() {
-        let good = image(8, 8);
-        let short = image(8, 7);
-        let refs: Vec<&[u8]> = vec![&good, &short];
-        let err = encode_apng(&refs, 8, 8, 3780, 1, 20, 0).unwrap_err();
-        assert!(
-            err.contains("frame 1"),
-            "error should name the frame: {err}"
-        );
-        assert!(encode_apng(&[], 8, 8, 3780, 1, 20, 0).is_err());
     }
 
     /// The animated container carries the same determinism guarantee as the
@@ -595,28 +648,16 @@ mod tests {
     #[test]
     fn apng_encoding_does_not_depend_on_core_count() {
         let src = frames(200, 150, 4);
-        let refs: Vec<&[u8]> = src.iter().map(Vec::as_slice).collect();
-        let expected = encode_apng(&refs, 200, 150, 3780, 1, 20, 0).unwrap();
+        let expected = animate(&src, 200, 150, 0);
         for threads in [1usize, 2, 7, 24] {
-            let got = parallel::with_threads(threads, || {
-                encode_apng(&refs, 200, 150, 3780, 1, 20, 0).unwrap()
-            });
+            let got = parallel::with_threads(threads, || animate(&src, 200, 150, 0));
             assert_eq!(got, expected, "output changed with {threads} threads");
         }
     }
 
-    /// A one-frame APNG's pixels must equal what the still encoder writes: both
-    /// go through `frame_zlib`, and this is what pins that they keep doing so.
     #[test]
-    fn a_single_frame_apng_carries_the_still_encoders_pixels() {
-        let src = image(120, 90);
-        let apng = encode_apng(&[&src], 120, 90, 3780, 1, 20, 0).unwrap();
-        let mut reader = png::Decoder::new(std::io::Cursor::new(&apng))
-            .read_info()
-            .unwrap();
-        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-        let frame = reader.next_frame(&mut buf).unwrap();
-        assert_eq!(&buf[..frame.buffer_size()], &src[..]);
+    fn an_animation_needs_a_frame() {
+        assert!(encode_apng(&[], 8, 8, 3780, 1, 20, 0).is_err());
     }
 
     /// ...and the same bytes on any machine. Where the deflate chunks are cut
@@ -630,9 +671,10 @@ mod tests {
             src.len() > 4 * DEFLATE_CHUNK,
             "test image must span several deflate chunks"
         );
-        let expected = encode_rgba8(&src, w, h, 3780).unwrap();
+        let expected = encode_rgba8(&src, w, h, Some(3780)).unwrap();
         for threads in [1usize, 2, 7, 24] {
-            let got = parallel::with_threads(threads, || encode_rgba8(&src, w, h, 3780).unwrap());
+            let got =
+                parallel::with_threads(threads, || encode_rgba8(&src, w, h, Some(3780)).unwrap());
             assert_eq!(got, expected, "output changed with {threads} threads");
         }
     }

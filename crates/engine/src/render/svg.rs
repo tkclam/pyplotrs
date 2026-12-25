@@ -2,6 +2,7 @@
 //! `@font-face` rules cut down to the characters drawn (see `webfont`); groups
 //! become `<g>` and images embedded PNGs.
 
+use super::png;
 use super::webfont::{PlacedChar, WebFonts, placed_chars};
 use crate::resample;
 use crate::scene::{
@@ -70,19 +71,6 @@ fn escape_xml(s: &str) -> String {
             }
             _ => out.push(c),
         }
-    }
-    out
-}
-
-/// Encode raw RGBA8 pixels as a PNG byte stream (for `<image>` embedding).
-fn rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let mut out = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut out, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().expect("png header");
-        writer.write_image_data(rgba).expect("png data");
     }
     out
 }
@@ -369,7 +357,9 @@ impl SvgWriter {
         let (ex, ey) = resample::device_extent(rect, self.transform);
         let grid = im.data.vector_grid(ex, ey, self.ppi);
         let (rgba, w, h) = im.data.pixels(grid);
-        let png = rgba_to_png(&rgba, w, h);
+        let Ok(png) = png::encode_rgba8(&rgba, w, h, None) else {
+            return; // no pixels
+        };
         let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
         writeln!(
             self.body,

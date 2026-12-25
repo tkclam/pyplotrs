@@ -915,19 +915,33 @@ fn encode_png_with_dpi(pixmap: Pixmap, dpi: f64, transparent: bool) -> Result<Ve
     } else {
         pixmap.take()
     };
-    png_encode::encode_rgba8(&data, width, height, ppu)
+    png_encode::encode_rgba8(&data, width, height, Some(ppu))
 }
 
-/// Every frame of an animation, rendered in parallel.
-fn render_frames(scenes: &[&Scene], scale: f64) -> Result<Vec<Pixmap>, String> {
-    parallel::map(
-        scenes.iter(),
-        scenes.len(),
-        || (),
-        |(), s| render_pixmap(s, scale, false),
-    )
-    .into_iter()
-    .collect()
+/// Render every frame of an animation and `encode` it right away, in parallel, as
+/// the pixels of all of them would take gigabytes. Returns the size they share.
+fn render_frames<T: Send>(
+    scenes: &[&Scene],
+    scale: f64,
+    encode: impl Fn(Pixmap) -> Result<T, String> + Sync,
+) -> Result<(u32, u32, Vec<T>), String> {
+    let frame = |s: &&Scene| {
+        let pixmap = render_pixmap(s, scale, false)?;
+        Ok(((pixmap.width(), pixmap.height()), encode(pixmap)?))
+    };
+    let frames = parallel::map(scenes.iter(), scenes.len(), || (), |(), s| frame(s))
+        .into_iter()
+        .collect::<Result<Vec<_>, String>>()?;
+    let Some(&((w, h), _)) = frames.first() else {
+        return Err("animation needs at least one frame".to_string());
+    };
+    if let Some(i) = frames.iter().position(|f| f.0 != (w, h)) {
+        let (other_w, other_h) = frames[i].0;
+        return Err(format!(
+            "every animation frame must be {w} x {h} px, got {other_w} x {other_h} at frame {i}"
+        ));
+    }
+    Ok((w, h, frames.into_iter().map(|f| f.1).collect()))
 }
 
 /// Render equally sized scenes to an animated GIF. `scale` is pixels per point,
@@ -939,47 +953,29 @@ pub fn render_gif(
     delay_cs: u16,
     infinite: bool,
 ) -> Result<Vec<u8>, String> {
-    if scenes.is_empty() {
-        return Err("animation needs at least one frame".to_string());
-    }
-    // Frames are independent all the way through quantization - which is the
-    // expensive half - so render and quantize them in parallel and keep only
-    // the write ordered.
-    let pixmaps = render_frames(scenes, scale)?;
-    // GIF dimensions are u16; check before truncating.
-    let (full_w, full_h) = (pixmaps[0].width(), pixmaps[0].height());
-    if full_w > u16::MAX as u32 || full_h > u16::MAX as u32 {
-        return Err(format!(
-            "a GIF frame can be at most {max} x {max} px; this animation is \
-             {full_w} x {full_h}. Reduce the figure size or the dpi, or save \
-             an APNG (`.png`), which has no such limit.",
-            max = u16::MAX
-        ));
-    }
-    let (w, h) = (full_w as u16, full_h as u16);
-    let frames = parallel::map(
-        pixmaps.iter(),
-        pixmaps.len(),
-        || (),
-        |(), pm| {
-            // `from_rgba_speed` asserts on a size mismatch; report it instead.
-            if (pm.width(), pm.height()) != (full_w, full_h) {
-                return Err(format!(
-                    "every animation frame must be {full_w} x {full_h} px, got {} x {}",
-                    pm.width(),
-                    pm.height()
-                ));
-            }
-            let mut rgba = pm.data().to_vec();
-            // speed 10: a balance between NeuQuant quality (1) and speed (30) —
-            // plots have few distinct colors so quantization is near-lossless.
-            let mut frame = gif::Frame::from_rgba_speed(w, h, &mut rgba, 10);
-            frame.delay = delay_cs;
-            Ok(frame)
-        },
-    )
-    .into_iter()
-    .collect::<Result<Vec<gif::Frame<'static>>, String>>()?;
+    let (w, h, frames) = render_frames(scenes, scale, |pixmap| {
+        let size = (
+            u16::try_from(pixmap.width()),
+            u16::try_from(pixmap.height()),
+        );
+        let (Ok(w), Ok(h)) = size else {
+            return Err(format!(
+                "a GIF frame can be at most {max} x {max} px; this animation is \
+                 {} x {}. Reduce the figure size or the dpi, or save \
+                 an APNG (`.png`), which has no such limit.",
+                pixmap.width(),
+                pixmap.height(),
+                max = u16::MAX
+            ));
+        };
+        // speed 10: a balance between NeuQuant quality (1) and speed (30) -
+        // plots have few distinct colors so quantization is near-lossless.
+        let mut frame = gif::Frame::from_rgba_speed(w, h, &mut pixmap.take(), 10);
+        frame.delay = delay_cs;
+        frame.make_lzw_pre_encoded();
+        Ok(frame)
+    })?;
+    let (w, h) = (w as u16, h as u16);
 
     let mut out = Vec::new();
     {
@@ -994,7 +990,7 @@ pub fn render_gif(
             .map_err(|e| format!("GIF repeat write failed: {e}"))?;
         for frame in &frames {
             encoder
-                .write_frame(frame)
+                .write_lzw_pre_encoded_frame(frame)
                 .map_err(|e| format!("GIF frame write failed: {e}"))?;
         }
     }
@@ -1011,30 +1007,15 @@ pub fn render_apng(
     delay_den: u16,
     infinite: bool,
 ) -> Result<Vec<u8>, String> {
-    if scenes.is_empty() {
-        return Err("animation needs at least one frame".to_string());
-    }
     let dpi = if dpi.is_finite() && dpi > 0.0 {
         dpi
     } else {
         72.0
     };
-    let pixmaps = render_frames(scenes, dpi / 72.0)?;
-    let (w, h) = (pixmaps[0].width(), pixmaps[0].height());
-    // Every frame must have the same pixel size.
-    if let Some((i, pm)) = pixmaps
-        .iter()
-        .enumerate()
-        .find(|(_, pm)| (pm.width(), pm.height()) != (w, h))
-    {
-        return Err(format!(
-            "every animation frame must be {w} x {h} px, got {} x {} at frame {i}",
-            pm.width(),
-            pm.height()
-        ));
-    }
+    let (w, h, frames) = render_frames(scenes, dpi / 72.0, |pixmap| {
+        png_encode::compress(pixmap.data(), pixmap.width(), pixmap.height(), true)
+    })?;
     let ppu = (dpi / 0.0254).round() as u32;
-    let frames: Vec<&[u8]> = pixmaps.iter().map(|pm| pm.data()).collect();
     png_encode::encode_apng(
         &frames,
         w,
