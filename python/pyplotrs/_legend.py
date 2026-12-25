@@ -23,7 +23,8 @@ LOCATIONS = (
     "center",
 )
 
-_KEY_W, _KEY_GAP, _COL_GAP, _PAD, _INSET = 22.0, 5.0, 12.0, 6.0, 6.0
+# In units of the font size, so that a legend scales as a whole.
+_KEY_W, _KEY_GAP, _COL_GAP, _PAD, _INSET = 2.75, 0.625, 1.5, 0.75, 0.75
 _CLEAR = 1.5  # kept free around a legend placed by "best"
 
 
@@ -75,15 +76,16 @@ def measure(canvas: Canvas, items: list[Entry], spec: LegendSpec) -> Box:
     size = spec.fontsize or canvas.theme.legend_size
     ascent, descent = canvas.line_height(size)
     line = ascent + descent
+    key_w, key_gap, col_gap, pad = (n * size for n in (_KEY_W, _KEY_GAP, _COL_GAP, _PAD))
     ncols = min(spec.ncols, max(len(items), 1))
     nrows = math.ceil(len(items) / ncols)
     cols = [items[c * nrows : (c + 1) * nrows] for c in range(ncols)]
     widths = [
-        _KEY_W + _KEY_GAP + max((canvas.measure(lbl, size).width for lbl, _ in col), default=0.0)
+        key_w + key_gap + max((canvas.measure(lbl, size).width for lbl, _ in col), default=0.0)
         for col in cols
     ]
     gap = line * 0.55
-    width = 2 * _PAD + sum(widths) + _COL_GAP * (ncols - 1)
+    width = 2 * pad + sum(widths) + col_gap * (ncols - 1)
     row_h = [
         max(line, *(canvas.measure(lbl, size).height for lbl, _ in items[r::nrows]))
         for r in range(nrows)
@@ -91,8 +93,8 @@ def measure(canvas: Canvas, items: list[Entry], spec: LegendSpec) -> Box:
     if spec.title:
         e = canvas.measure(spec.title, size, "bold")
         row_h.insert(0, max(line, e.height))
-        width = max(width, 2 * _PAD + e.width)
-    height = 2 * _PAD + sum(row_h) + (len(row_h) - 1) * gap
+        width = max(width, 2 * pad + e.width)
+    height = 2 * pad + sum(row_h) + (len(row_h) - 1) * gap
     return Box(items, spec, size, row_h, gap, widths, nrows, width, height)
 
 
@@ -101,9 +103,9 @@ def draw_key(canvas: Canvas, key: Key, x0: float, x1: float, cy: float, size: fl
     if key.kind == "patch":
         h = size * 0.85
         canvas.rects(
-            [x0 + 2],
+            [x0 + size / 4],
             [cy - h / 2],
-            [x1 - 2],
+            [x1 - size / 4],
             [cy + h / 2],
             fill=key.color,
             stroke=key.edgecolor,
@@ -122,7 +124,7 @@ def draw_key(canvas: Canvas, key: Key, x0: float, x1: float, cy: float, size: fl
         return
     if key.linestyle not in NO_LINE:
         canvas.path(
-            [x0 + 1, x1 - 1],
+            [x0 + size / 8, x1 - size / 8],
             [cy, cy],
             stroke=key.color,
             width=key.linewidth,
@@ -130,7 +132,8 @@ def draw_key(canvas: Canvas, key: Key, x0: float, x1: float, cy: float, size: fl
             cap="round",
         )
     if key.kind == "errorbar":
-        canvas.segments([cx], [cy - 3.5], [cx], [cy + 3.5], color=key.color, width=key.linewidth)
+        bar = 0.44 * size
+        canvas.segments([cx], [cy - bar], [cx], [cy + bar], color=key.color, width=key.linewidth)
     if key.marker:
         canvas.markers([cx], [cy], marker=key.marker, size=key.markersize, fill=key.color)
 
@@ -146,25 +149,26 @@ def draw(canvas: Canvas, box: Box, x: float, y: float) -> None:
             [y + box.height],
             fill=theme.legend_facecolor,
             stroke=theme.legend_edgecolor,
-            width=0.8,
+            width=box.size / 10,
         )
-    top, rows = y + _PAD, box.row_h
+    key_w, key_gap, col_gap, pad = (n * box.size for n in (_KEY_W, _KEY_GAP, _COL_GAP, _PAD))
+    top, rows = y + pad, box.row_h
     ascent, descent = canvas.line_height(box.size)
     if box.spec.title:
-        canvas.text(x + _PAD, top + ascent, box.spec.title, box.size, weight="bold")
+        canvas.text(x + pad, top + ascent, box.spec.title, box.size, weight="bold")
         top += rows[0] + box.gap
         rows = rows[1:]
-    left = x + _PAD
+    left = x + pad
     for c, col_w in enumerate(box.col_widths):
         row_y = top
         column = box.entries[c * box.nrows : (c + 1) * box.nrows]
         for (label, key), row_h in zip(column, rows, strict=False):
             # The key sits beside the first line of its label.
             mid = row_y + (ascent + descent) / 2
-            draw_key(canvas, key, left, left + _KEY_W, mid, box.size)
-            canvas.text(left + _KEY_W + _KEY_GAP, row_y + ascent, label, box.size)
+            draw_key(canvas, key, left, left + key_w, mid, box.size)
+            canvas.text(left + key_w + key_gap, row_y + ascent, label, box.size)
             row_y += row_h + box.gap
-        left += col_w + _COL_GAP
+        left += col_w + col_gap
 
 
 def place(
@@ -174,8 +178,9 @@ def place(
     is where it hides the least of what was drawn after the first ``since``
     nodes of the scene."""
     x, y, w, h = plot
-    left, right = x + _INSET, x + w - _INSET - box.width
-    top, bottom = y + _INSET, y + h - _INSET - box.height
+    inset = _INSET * box.size
+    left, right = x + inset, x + w - inset - box.width
+    top, bottom = y + inset, y + h - inset - box.height
     hmid, vmid = x + (w - box.width) / 2, y + (h - box.height) / 2
     if right < left:
         left = right = hmid

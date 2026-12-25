@@ -172,3 +172,32 @@ def test_rounding_does_not_count_as_cover(spot):
     ax.set(xlim=(0, 1), ylim=(0, 1))
     ax.legend()
     assert holds(ax, spot(fig), *CORNER["upper right"])
+
+
+def test_a_legend_scales_with_its_font(spot):
+    def size(points):
+        fig, ax = unit_axes()
+        ax.line([0, 0.01], [0, 0.01], label="alpha")
+        ax.line([0, 0.01], [0, 0.01], label="beta")
+        ax.legend(ncols=2, title="g", fontsize=points)
+        x0, y0, x1, y1 = spot(fig)
+        return x1 - x0, y1 - y0
+
+    assert size(5) == pytest.approx([n * 5 / 8 for n in size(8)], rel=0.01)
+
+
+def test_small_type_leaves_the_middle_of_the_plot_free(spot):
+    theme = pp.themes.default.replace(
+        tick_label_size=5, axis_label_size=6, title_size=7, legend_size=5, line_width=0.75
+    )
+    fig, axs = pp.subplots(2, 3, figsize=(120, 70), units="mm", theme=theme)
+    x = np.linspace(0, 10, 200)
+    for ax in axs[0] + axs[1]:
+        ax.line(x, np.sin(x), label="alpha")
+        ax.line(x, np.cos(x), label="beta")
+        ax.set(xlabel="time (s)", ylabel="v (mV)")
+        ax.legend()
+    x0, y0, x1, y1 = spot(fig)
+    v = axs[1][2]._last_view
+    assert (x1 - x0) * (y1 - y0) < 0.17 * v.w * v.h
+    assert not x0 < v.x + v.w / 2 < x1 or not y0 < v.y + v.h / 2 < y1
