@@ -1,11 +1,11 @@
-//! Data-to-device transforms, polyline simplification and marker shapes.
+//! Data-to-device transforms, clipping, polyline simplification and marker shapes.
 
-use kurbo::{BezPath, Circle, Point, Shape};
+use kurbo::{BezPath, Circle, Point, Rect, Shape, Vec2};
 
 const LN10: f64 = std::f64::consts::LN_10;
 
 /// An axis scale's forward transform. Values outside its domain (`x <= 0` on a
-/// log axis) map to NaN, which every drawing routine treats as a gap.
+/// log axis) map to NaN: a gap in a line. Extended shapes use [`Scale::extend`].
 ///
 /// Must stay numerically identical to `Scale.transform` in `scales.py`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,22 +19,24 @@ pub enum Scale {
 
 impl Scale {
     /// Parse a scale code: `linear`, `log`, `logit`, `symlog` or
-    /// `symlog:<threshold>`. Unknown codes are linear.
-    pub fn parse(code: &str) -> Scale {
-        match code {
-            "log" => Scale::Log,
-            "logit" => Scale::Logit,
-            "symlog" => Scale::Symlog(1.0),
-            _ => match code.split_once(':') {
-                Some(("symlog", t)) => Scale::Symlog(
-                    t.parse()
-                        .ok()
-                        .filter(|v: &f64| v.is_finite() && *v > 0.0)
-                        .unwrap_or(1.0),
-                ),
-                _ => Scale::Linear,
-            },
-        }
+    /// `symlog:<threshold>`.
+    pub fn parse(code: &str) -> Result<Scale, String> {
+        let threshold = match code {
+            "linear" => return Ok(Scale::Linear),
+            "log" => return Ok(Scale::Log),
+            "logit" => return Ok(Scale::Logit),
+            "symlog" => Some(1.0),
+            _ => code
+                .strip_prefix("symlog:")
+                .and_then(|t| t.parse().ok())
+                .filter(|t: &f64| t.is_finite() && *t > 0.0),
+        };
+        threshold.map(Scale::Symlog).ok_or_else(|| {
+            format!(
+                "unknown scale code {code:?}; expected 'linear', 'log', 'logit', 'symlog' or \
+                 'symlog:<positive threshold>'"
+            )
+        })
     }
 
     #[inline]
@@ -67,6 +69,38 @@ impl Scale {
             }
         }
     }
+    /// [`apply`](Scale::apply) for the end of a bar, band or segment: a value
+    /// past an end of the domain lies infinitely far that way, not nowhere.
+    #[inline]
+    pub fn extend(self, v: f64) -> f64 {
+        match self {
+            Scale::Log | Scale::Logit if v <= 0.0 => f64::NEG_INFINITY,
+            Scale::Logit if v >= 1.0 => f64::INFINITY,
+            _ => self.apply(v),
+        }
+    }
+}
+
+/// Everything drawn lies within this many points of the origin, unless a
+/// transform sets tighter bounds: far beyond any page, and still safe for the
+/// renderers' 32-bit arithmetic.
+pub const FAR: f64 = 1e6;
+const EVERYWHERE: Rect = Rect::new(-FAR, -FAR, FAR, FAR);
+
+/// Finite data keep a finite position, with room to subtract two of them.
+const HUGE: f64 = 1e300;
+
+/// How far past its bounds geometry is kept, on top of its stroke's reach.
+pub const MARGIN: f64 = 10.0;
+
+#[inline]
+fn place(k: f64, t: f64, c: f64) -> f64 {
+    let d = k * t + c;
+    if t.is_finite() {
+        d.clamp(-HUGE, HUGE)
+    } else {
+        d
+    }
 }
 
 /// Maps data coordinates to device points: each axis is scaled, then mapped
@@ -79,6 +113,11 @@ pub struct Transform {
     pub by: f64,
     pub xscale: Scale,
     pub yscale: Scale,
+    /// The plot rectangle: where a shape reaching out of a scale's domain ends.
+    pub view: Rect,
+    /// Where the mark can be seen: `view` for one clipped to the plot, the
+    /// page for one that is not. Geometry well outside is cut off.
+    pub bounds: Rect,
 }
 
 impl Transform {
@@ -89,16 +128,18 @@ impl Transform {
         by: 0.0,
         xscale: Scale::Linear,
         yscale: Scale::Linear,
+        view: EVERYWHERE,
+        bounds: EVERYWHERE,
     };
 
     #[inline]
     pub fn x(&self, x: f64) -> f64 {
-        self.ax * self.xscale.apply(x) + self.bx
+        place(self.ax, self.xscale.apply(x), self.bx)
     }
 
     #[inline]
     pub fn y(&self, y: f64) -> f64 {
-        self.ay * self.yscale.apply(y) + self.by
+        place(self.ay, self.yscale.apply(y), self.by)
     }
 
     /// The device point for `(x, y)`, or `None` if it falls outside a scale's
@@ -108,6 +149,196 @@ impl Transform {
         let p = Point::new(self.x(x), self.y(y));
         (p.x.is_finite() && p.y.is_finite()).then_some(p)
     }
+
+    /// Like [`point`](Transform::point) for a vertex of an extended shape: a
+    /// coordinate out of its scale's domain, or infinite, comes out infinite.
+    /// `None` if either value is missing (NaN).
+    #[inline]
+    pub fn corner(&self, x: f64, y: f64) -> Option<Point> {
+        let p = Point::new(
+            place(self.ax, self.xscale.extend(x), self.bx),
+            place(self.ay, self.yscale.extend(y), self.by),
+        );
+        (!p.x.is_nan() && !p.y.is_nan()).then_some(p)
+    }
+
+    /// The region geometry is cut to; `margin` is how far its stroke reaches.
+    pub fn cut(&self, margin: f64) -> Rect {
+        self.bounds.inflate(margin, margin)
+    }
+
+    /// Where infinite coordinates end: just out of sight for a mark clipped to
+    /// the plot, else on the plot's edge.
+    pub fn edge(&self, margin: f64) -> Rect {
+        if self.bounds == self.view {
+            self.cut(margin)
+        } else {
+            self.view
+        }
+    }
+}
+
+/// `p` with infinite coordinates brought to the edge of `r`.
+#[inline]
+pub fn settle(p: Point, r: Rect) -> Point {
+    let fit = |v: f64, lo: f64, hi: f64| if v.is_infinite() { v.clamp(lo, hi) } else { v };
+    Point::new(fit(p.x, r.x0, r.x1), fit(p.y, r.y0, r.y1))
+}
+
+/// One side of a rectangle: the half-plane where `sign * (coordinate - at)` is
+/// at least zero.
+#[derive(Clone, Copy)]
+struct Side {
+    vertical: bool,
+    at: f64,
+    sign: f64,
+}
+
+impl Side {
+    fn of(r: Rect) -> [Side; 4] {
+        [
+            (true, r.x0, 1.0),
+            (true, r.x1, -1.0),
+            (false, r.y0, 1.0),
+            (false, r.y1, -1.0),
+        ]
+        .map(|(vertical, at, sign)| Side { vertical, at, sign })
+    }
+
+    /// How far `p` is inside (negative: outside).
+    fn depth(self, p: Point) -> f64 {
+        self.sign * (if self.vertical { p.x } else { p.y } - self.at)
+    }
+
+    /// Where the segment `a`-`b`, with an end on either side, crosses.
+    /// Measured from the nearer end, so a distant one costs no precision.
+    fn cross(self, a: Point, b: Point) -> Point {
+        let (da, db) = (self.depth(a), self.depth(b));
+        let (p, q, t) = if da.abs() <= db.abs() {
+            (a, b, da / (da - db))
+        } else {
+            (b, a, db / (db - da))
+        };
+        if self.vertical {
+            Point::new(self.at, p.y + (q.y - p.y) * t)
+        } else {
+            Point::new(p.x + (q.x - p.x) * t, self.at)
+        }
+    }
+}
+
+fn holds(r: Rect, p: Point) -> bool {
+    p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1
+}
+
+/// The part of the segment `a`-`b` inside `r`.
+pub fn clip_segment(mut a: Point, mut b: Point, r: Rect) -> Option<(Point, Point)> {
+    for side in Side::of(r) {
+        match (side.depth(a) >= 0.0, side.depth(b) >= 0.0) {
+            (true, true) => {}
+            (true, false) => b = side.cross(a, b),
+            (false, true) => a = side.cross(a, b),
+            (false, false) => return None,
+        }
+    }
+    Some((a, b))
+}
+
+/// The pieces of a polyline inside `r`. For a dashed line give the length of
+/// its dash pattern: each piece then starts early enough (still outside `r`)
+/// for its dashes to fall where the whole line's would.
+pub fn clip_polyline(pts: Vec<Point>, r: Rect, period: Option<f64>) -> Vec<Vec<Point>> {
+    if pts.iter().all(|&p| holds(r, p)) {
+        return vec![pts];
+    }
+    let mut pieces: Vec<Vec<Point>> = Vec::new();
+    let mut open = false; // the last piece reaches the current vertex
+    let mut along = 0.0; // distance from the start of the line
+    for ab in pts.windows(2) {
+        let (a, b) = (ab[0], ab[1]);
+        let part = clip_segment(a, b, r);
+        if let Some((p, q)) = part {
+            if !open {
+                let lead = match period {
+                    Some(len) if p != a => (along + (p - a).hypot()) % len,
+                    _ => 0.0,
+                };
+                let back = if lead > 0.0 {
+                    (b - a).normalize() * lead
+                } else {
+                    Vec2::ZERO
+                };
+                pieces.push(vec![p - back]);
+            }
+            pieces.last_mut().unwrap().push(q);
+        }
+        open = part.is_some_and(|(_, q)| q == b);
+        along += (b - a).hypot();
+    }
+    pieces
+}
+
+/// The part of a filled polygon inside `r` (Sutherland-Hodgman). Edges it gains
+/// run along the border of `r`.
+pub fn clip_polygon(mut pts: Vec<Point>, r: Rect) -> Vec<Point> {
+    for side in Side::of(r) {
+        if pts.iter().all(|&p| side.depth(p) >= 0.0) {
+            continue;
+        }
+        let mut out = Vec::with_capacity(pts.len() + 2);
+        for (i, &b) in pts.iter().enumerate() {
+            let a = pts[(i + pts.len() - 1) % pts.len()];
+            let inside = side.depth(b) >= 0.0;
+            if inside != (side.depth(a) >= 0.0) {
+                out.push(side.cross(a, b));
+            }
+            if inside {
+                out.push(b);
+            }
+        }
+        pts = out;
+    }
+    pts
+}
+
+/// The dashes of a polyline that starts `phase` into `pattern` (on and off
+/// lengths, in points), for a line drawn in pieces that share one pattern.
+pub fn dashes(pts: &[Point], pattern: &[f32], phase: f64) -> Vec<Vec<Point>> {
+    let period: f64 = pattern.iter().map(|&d| f64::from(d)).sum();
+    let mut left = phase % period; // what remains of the current entry
+    let mut k = 0;
+    while left >= f64::from(pattern[k]) {
+        left -= f64::from(pattern[k]);
+        k = (k + 1) % pattern.len();
+    }
+    left = f64::from(pattern[k]) - left;
+    let on = |k: usize| k.is_multiple_of(2);
+    let mut out: Vec<Vec<Point>> = Vec::new();
+    if on(k) {
+        out.push(vec![pts[0]]);
+    }
+    for ab in pts.windows(2) {
+        let (a, step) = (ab[0], ab[1] - ab[0]);
+        let length = step.hypot();
+        let mut done = 0.0;
+        while length - done > left {
+            done += left;
+            let p = a + step * (done / length);
+            if on(k) {
+                out.last_mut().unwrap().push(p);
+            }
+            k = (k + 1) % pattern.len();
+            left = f64::from(pattern[k]);
+            if on(k) {
+                out.push(vec![p]);
+            }
+        }
+        left -= length - done;
+        if on(k) {
+            out.last_mut().unwrap().push(ab[1]);
+        }
+    }
+    out
 }
 
 /// Drop vertices the drawing does not need: every one of them stays within
@@ -253,7 +484,6 @@ pub fn polyline(pts: impl IntoIterator<Item = Point>, close: bool) -> BezPath {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kurbo::Vec2;
 
     #[test]
     fn collinear_points_collapse_to_endpoints() {
@@ -396,6 +626,119 @@ mod tests {
         assert_eq!(simplify_polyline(&up_and_back, 0.1), up_and_back);
     }
 
+    const BOX: Rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+
+    #[test]
+    fn clipping_a_line_keeps_what_is_inside() {
+        let line = [
+            (-20.0, 10.0),
+            (20.0, 10.0),
+            (20.0, 90.0),
+            (60.0, 90.0),
+            (60.0, 20.0),
+        ];
+        let pieces = clip_polyline(line.map(Point::from).to_vec(), BOX, None);
+        let want = [
+            vec![(0.0, 10.0), (20.0, 10.0), (20.0, 50.0)],
+            vec![(60.0, 50.0), (60.0, 20.0)],
+        ];
+        assert_eq!(
+            pieces,
+            want.map(|p| p.into_iter().map(Point::from).collect::<Vec<_>>())
+        );
+        // Through a corner region but never inside.
+        let past = [(-10.0, 40.0), (10.0, 70.0)].map(Point::from).to_vec();
+        assert!(clip_polyline(past, BOX, None).is_empty());
+    }
+
+    /// A fill value of 1e36, or an end near the limit of f64, must not disturb
+    /// the visible end of its segment.
+    #[test]
+    fn distant_ends_cost_no_precision() {
+        for far in [1e9, 1e36, HUGE] {
+            for (a, b) in [
+                ((30.0, 20.0), (30.0, far)),
+                ((-1.0, 10.0), (far, 10.0 + far)),
+            ] {
+                let (a, b) = (Point::from(a), Point::from(b));
+                let (p, q) = clip_segment(a, b, BOX).unwrap();
+                let (q2, p2) = clip_segment(b, a, BOX).unwrap();
+                assert!((p - p2).hypot() < 1e-9 && (q - q2).hypot() < 1e-9);
+                let want = if a.x == b.x {
+                    ((30.0, 20.0), (30.0, 50.0))
+                } else {
+                    ((0.0, 11.0), (39.0, 50.0))
+                };
+                assert!((p - Point::from(want.0)).hypot() < 1e-6, "{far}: {p:?}");
+                assert!((q - Point::from(want.1)).hypot() < 1e-6, "{far}: {q:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn clipping_a_polygon_keeps_its_area_inside() {
+        let area = |p: &[Point]| polyline(p.iter().copied(), true).area().abs();
+        // A concave shape poking out of three sides.
+        let shape = [
+            (-50.0, 10.0),
+            (150.0, 10.0),
+            (150.0, 20.0),
+            (50.0, 20.0),
+            (50.0, 80.0),
+            (40.0, 80.0),
+            (40.0, 20.0),
+            (-50.0, 20.0),
+        ];
+        let out = clip_polygon(shape.map(Point::from).to_vec(), BOX);
+        assert!(out.iter().all(|&p| holds(BOX, p)));
+        assert!((area(&out) - (100.0 * 10.0 + 10.0 * 30.0)).abs() < 1e-9);
+        let away = [(200.0, 0.0), (300.0, 0.0), (300.0, 9.0)].map(Point::from);
+        assert!(clip_polygon(away.to_vec(), BOX).len() < 3);
+    }
+
+    /// The dashes of `pts` that reach into `r`, as distances along the x axis.
+    fn on(pieces: &[Vec<Point>], pattern: &[f32], r: Rect) -> Vec<(f64, f64)> {
+        pieces
+            .iter()
+            .flat_map(|p| dashes(p, pattern, 0.0))
+            .filter_map(|d| clip_segment(d[0], d[d.len() - 1], r))
+            .map(|(a, b)| (a.x, b.x))
+            .collect()
+    }
+
+    #[test]
+    fn dashes_do_not_move_when_a_line_is_cut() {
+        let (pattern, y) = ([4.0, 3.0, 1.0, 3.0], 10.0);
+        let line = vec![Point::new(-1e5 - 0.3, y), Point::new(1e5, y)];
+        let whole = on(std::slice::from_ref(&line), &pattern, BOX);
+        let cut = on(&clip_polyline(line, BOX, Some(11.0)), &pattern, BOX);
+        assert_eq!(whole.len(), cut.len());
+        for (a, b) in whole.iter().zip(&cut) {
+            assert!(
+                (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+                "{a:?} {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashes_continue_from_piece_to_piece() {
+        let line: Vec<Point> = (0..=10)
+            .map(|i| Point::new(f64::from(i) * 2.5, 0.0))
+            .collect();
+        let whole = dashes(&line, &[4.0, 3.0], 0.0);
+        assert_eq!(whole.len(), 4); // on at 0-4, 7-11, 14-18, 21-25
+        assert_eq!(whole[1].first(), Some(&Point::new(7.0, 0.0)));
+        assert_eq!(whole[1].last(), Some(&Point::new(11.0, 0.0)));
+        let length =
+            |ds: &[Vec<Point>]| -> f64 { ds.iter().map(|d| (d[d.len() - 1] - d[0]).hypot()).sum() };
+        let pieces: f64 = line
+            .windows(2)
+            .map(|ab| length(&dashes(ab, &[4.0, 3.0], ab[0].x)))
+            .sum();
+        assert!((pieces - length(&whole)).abs() < 1e-9);
+    }
+
     #[test]
     fn corners_survive_simplification() {
         let pts = [
@@ -411,7 +754,17 @@ mod tests {
         assert!(Scale::Log.apply(0.0).is_nan());
         assert!(Scale::Logit.apply(1.0).is_nan());
         assert_eq!(Scale::Log.apply(100.0), 2.0);
-        assert_eq!(Scale::parse("symlog:0.5"), Scale::Symlog(0.5));
+        assert_eq!(Scale::Log.extend(-1.0), f64::NEG_INFINITY);
+        assert_eq!(Scale::Logit.extend(1.0), f64::INFINITY);
+        assert!(Scale::Log.extend(f64::NAN).is_nan());
+    }
+
+    #[test]
+    fn unknown_scale_codes_are_errors() {
+        assert_eq!(Scale::parse("symlog:0.5"), Ok(Scale::Symlog(0.5)));
+        for code in ["sqrt", "", "symlog:", "symlog:0", "symlog:nan", "Log"] {
+            assert!(Scale::parse(code).is_err(), "{code:?} was accepted");
+        }
     }
 
     #[test]

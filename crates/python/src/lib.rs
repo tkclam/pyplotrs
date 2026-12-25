@@ -20,8 +20,9 @@ use scene::Scene;
 /// for `"log"`), or `None` if there are none.
 #[pyfunction]
 #[pyo3(signature = (values, scale="linear"))]
-fn finite_range(values: F64s, scale: &str) -> Option<(f64, f64)> {
-    kernels::scaled_range(&values, Scale::parse(scale))
+fn finite_range(values: F64s, scale: &str) -> PyResult<Option<(f64, f64)>> {
+    let scale = Scale::parse(scale).map_err(value_err)?;
+    Ok(kernels::scaled_range(&values, scale))
 }
 
 /// `(min, max)` of `values + offsets` (and `values - offsets` if `two_sided`).
@@ -138,7 +139,7 @@ fn map_colors<'py>(
             "lut must be 256 RGBA entries (1024 bytes)",
         ));
     }
-    let norm = Scale::parse(norm);
+    let norm = Scale::parse(norm).map_err(value_err)?;
     let out = py.detach(|| kernels::map_colors(&values, &lut.0, norm, vmin, vmax));
     Ok(PyBytes::new(py, &out))
 }

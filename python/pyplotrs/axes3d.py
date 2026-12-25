@@ -149,13 +149,15 @@ class _Batcher:
             xs = [v for item in buf for v in item[0]]
             ys = [v for item in buf for v in item[1]]
             fills = b"".join(bytes(item[2]) for item in buf)
-            c.polygons(
-                xs, ys, [len(item[0]) for item in buf], fills=fills, stroke=edge, width=width
-            )
+            counts = [len(item[0]) for item in buf]
+            c.polygons(xs, ys, counts, fills=fills, stroke=edge, width=width, sealed=edge is None)
         elif kind == "seg":
             color, width, ls = style
-            x0, y0, x1, y1 = (list(col) for col in zip(*buf, strict=True))
-            c.segments(x0, y0, x1, y1, color=color, width=width, dash=dash(ls, width), cap="round")
+            x0, y0, x1, y1, along = (list(col) for col in zip(*buf, strict=True))
+            pattern = dash(ls, width)
+            c.segments(
+                x0, y0, x1, y1, color=color, width=width, dash=pattern, phase=along, cap="round"
+            )
         else:
             marker, size, fill, edge = style
             c.markers(
@@ -532,11 +534,11 @@ class Axes3D(AxesBase):
             elif m.kind == "line":
                 key = ("seg", m.color, m.linewidth, m.linestyle)
                 pts = project(m.xs, m.ys, m.zs)
-                prims += [
-                    ((a[2] + b[2]) / 2, key, (a[0], a[1], b[0], b[1]))
-                    for a, b in itertools.pairwise(pts)
-                    if all(math.isfinite(v) for v in (*a, *b))
-                ]
+                along = 0.0  # the segments are drawn out of order, so each knows its place
+                for a, b in itertools.pairwise(pts):
+                    if all(math.isfinite(v) for v in (*a, *b)):
+                        prims.append(((a[2] + b[2]) / 2, key, (*a[:2], *b[:2], along)))
+                        along += math.dist(a[:2], b[:2])
             elif m.kind in ("surface", "wireframe"):
                 nr, nc = m.shape
                 pts = project(m.xs, m.ys, m.zs)
@@ -548,7 +550,7 @@ class Axes3D(AxesBase):
                             for b in ([pts[r * nc + c + 1]] if c + 1 < nc else []) + (
                                 [pts[(r + 1) * nc + c]] if r + 1 < nr else []
                             ):
-                                prims.append(((a[2] + b[2]) / 2, key, (a[0], a[1], b[0], b[1])))
+                                prims.append(((a[2] + b[2]) / 2, key, (*a[:2], *b[:2], 0.0)))
                     continue
                 zs = m.zs
                 zlo, zhi = _core.finite_range(zs) or (0.0, 1.0)
@@ -610,7 +612,7 @@ class Axes3D(AxesBase):
                 )
                 seg, pt = ("seg", m.color, m.linewidth, "solid"), ("pt", "o", 3.0, m.color, None)
                 for a, b in zip(base, tips, strict=True):
-                    prims.append(((a[2] + b[2]) / 2, seg, (a[0], a[1], b[0], b[1])))
+                    prims.append(((a[2] + b[2]) / 2, seg, (*a[:2], *b[:2], 0.0)))
                     prims.append((b[2], pt, b))
         prims.sort(key=lambda p: p[0])
         batch = _Batcher(canvas)

@@ -317,6 +317,8 @@ class Rects(Artist):
     hatch: str | None = None
     #: Per-rectangle RGBA bytes, overriding `color`.
     fills: bytes | None = field(default=None, repr=False)
+    #: Close the seams between rectangles that share edges (a mesh).
+    sealed: bool = False
     sticky_x: list[float] = field(default_factory=list, repr=False)
     sticky_y: list[float] = field(default_factory=list, repr=False)
 
@@ -337,20 +339,15 @@ class Rects(Artist):
             fills=self.fills,
             stroke=self.edgecolor,
             width=self.linewidth,
+            sealed=self.sealed,
         )
         if self.hatch:
-            tf = view.tf
             ink = self.edgecolor or canvas.theme.text_color
             for i in range(len(self.x0)):
-                canvas.hatch(
-                    tf.x(self.x0[i]),
-                    tf.y(self.y0[i]),
-                    tf.x(self.x1[i]),
-                    tf.y(self.y1[i]),
-                    self.hatch,
-                    ink,
-                    max(self.linewidth * 0.5, 0.5),
-                )
+                a = view.tf.corner(self.x0[i], self.y0[i])
+                b = view.tf.corner(self.x1[i], self.y1[i])
+                if a and b:
+                    canvas.hatch(*a, *b, self.hatch, ink, max(self.linewidth * 0.5, 0.5))
 
     def legend_key(self) -> Key:
         return Key("patch", self.color, edgecolor=self.edgecolor)
@@ -424,42 +421,35 @@ class Polygons(Artist):
     linestyle: str = "solid"
     hatch: str | None = None
     fills: bytes | None = field(default=None, repr=False)
+    #: Close the seams between polygons that share edges.
+    sealed: bool = False
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         return _range(self.xs, xscale), _range(self.ys, yscale)
 
     def draw(self, canvas: Canvas, view: View) -> None:
-        if self.linestyle in ("solid", "-") or self.edgecolor is None:
-            canvas.polygons(
-                self.xs,
-                self.ys,
-                self.counts,
-                view.tf,
-                fill=self.color,
-                fills=self.fills,
-                stroke=self.edgecolor,
-                width=self.linewidth,
-            )
-        else:  # dashed outlines: one path per polygon
+        edge = None if self.linestyle in NO_LINE else self.edgecolor
+        canvas.polygons(
+            self.xs,
+            self.ys,
+            self.counts,
+            view.tf,
+            fill=self.color,
+            fills=self.fills,
+            stroke=edge,
+            width=self.linewidth,
+            dash=dash(self.linestyle, self.linewidth) if edge else None,
+            sealed=self.sealed,
+        )
+        if self.hatch:
             start = 0
             for n in self.counts:
                 xs, ys = self.xs[start : start + n], self.ys[start : start + n]
-                canvas.path(
-                    xs,
-                    ys,
-                    view.tf,
-                    fill=self.color,
-                    close=True,
-                    stroke=self.edgecolor,
-                    width=self.linewidth,
-                    dash=dash(self.linestyle, self.linewidth),
-                )
                 start += n
-        if self.hatch:
-            tf, start = view.tf, 0
-            for n in self.counts:
-                dx = [tf.x(v) for v in self.xs[start : start + n]]
-                dy = [tf.y(v) for v in self.ys[start : start + n]]
+                pts = [p for x, y in zip(xs, ys, strict=True) if (p := view.tf.corner(x, y))]
+                if not n or len(pts) < n:  # a missing vertex: no polygon
+                    continue
+                dx, dy = [p[0] for p in pts], [p[1] for p in pts]
                 canvas.hatch(
                     min(dx),
                     min(dy),
@@ -469,7 +459,6 @@ class Polygons(Artist):
                     self.edgecolor or canvas.theme.text_color,
                     outline=(dx, dy),
                 )
-                start += n
 
     def legend_key(self) -> Key:
         return Key("patch", self.color or (0, 0, 0, 0), edgecolor=self.edgecolor)
@@ -686,34 +675,24 @@ class ErrorBars(Artist):
                 join="round",
             )
         caps: tuple[list[float], ...] = ([], [], [], [])
-        for err, vertical in ((self.yerr, True), (self.xerr, False)):
+        c = self.capsize
+        for err, vals, vertical in ((self.yerr, self.ys, True), (self.xerr, self.xs, False)):
             if err is None:
                 continue
-            if vertical:
-                lo = f64([v - e for v, e in zip(self.ys, err[0], strict=True)])
-                hi = f64([v + e for v, e in zip(self.ys, err[1], strict=True)])
-                canvas.segments(
-                    self.xs, lo, self.xs, hi, tf, color=self.color, width=self.linewidth
-                )
-            else:
-                lo = f64([v - e for v, e in zip(self.xs, err[0], strict=True)])
-                hi = f64([v + e for v, e in zip(self.xs, err[1], strict=True)])
-                canvas.segments(
-                    lo, self.ys, hi, self.ys, tf, color=self.color, width=self.linewidth
-                )
-            if self.capsize > 0:
-                c = self.capsize
-                for i in range(len(self.xs)):
-                    for end in (lo[i], hi[i]):
-                        if vertical:
-                            px, py = tf.x(self.xs[i]), tf.y(end)
-                            seg = (px - c, py, px + c, py)
-                        else:
-                            px, py = tf.x(end), tf.y(self.ys[i])
-                            seg = (px, py - c, px, py + c)
-                        if all(math.isfinite(v) for v in seg):
-                            for col, v in zip(caps, seg, strict=True):
-                                col.append(v)
+            lo = f64([v - e for v, e in zip(vals, err[0], strict=True)])
+            hi = f64([v + e for v, e in zip(vals, err[1], strict=True)])
+            bars = (self.xs, lo, self.xs, hi) if vertical else (lo, self.ys, hi, self.ys)
+            canvas.segments(*bars, tf, color=self.color, width=self.linewidth)
+            if c <= 0:
+                continue
+            for x0, y0, x1, y1 in zip(*bars, strict=True):
+                if any(math.isnan(v) for v in (x0, y0, x1, y1)):
+                    continue  # no bar, so no caps
+                # An end outside a log axis is NaN here: that bar runs off the plot.
+                for x, y in ((tf.x(x0), tf.y(y0)), (tf.x(x1), tf.y(y1))):
+                    cap = (x - c, y, x + c, y) if vertical else (x, y - c, x, y + c)
+                    for col, v in zip(caps, cap, strict=True):
+                        col.append(v)
         if caps[0]:
             canvas.segments(*caps, color=self.color, width=self.linewidth)
         if self.marker:
@@ -896,12 +875,9 @@ class SpanBand(Artist):
         return (r, None) if self.vertical else (None, r)
 
     def draw(self, canvas: Canvas, view: View) -> None:
-        if self.vertical:
-            a, b = view.tf.x(self.lo), view.tf.x(self.hi)
-            canvas.rects([a], [view.y], [b], [view.y + view.h], fill=self.color)
-        else:
-            a, b = view.tf.y(self.lo), view.tf.y(self.hi)
-            canvas.rects([view.x], [a], [view.x + view.w], [b], fill=self.color)
+        x0, x1 = (self.lo, self.hi) if self.vertical else view.xlim
+        y0, y1 = view.ylim if self.vertical else (self.lo, self.hi)
+        canvas.rects([x0], [y0], [x1], [y1], view.tf, fill=self.color)
 
     def legend_key(self) -> Key:
         return Key("patch", self.color)

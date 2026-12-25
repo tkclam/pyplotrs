@@ -9,7 +9,7 @@ needs around the plot area (the figure uses this to place every axes), and
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -487,7 +487,8 @@ def transform(
     ty0, ty1 = scale_y.transform(yr[0]), scale_y.transform(yr[1])
     ax_ = w / ((tx1 - tx0) or 1.0)
     ay_ = -h / ((ty1 - ty0) or 1.0)
-    return _core.Transform(ax_, x - tx0 * ax_, ay_, y + h - ty0 * ay_, scale_x.code, scale_y.code)
+    bx, by = x - tx0 * ax_, y + h - ty0 * ay_
+    return _core.Transform(ax_, bx, ay_, by, scale_x.code, scale_y.code, rect)
 
 
 def _equal_aspect(
@@ -642,6 +643,7 @@ def draw_artists(
             for a in clipped:
                 a.draw(canvas, view)
     free = [a for a in ordered if not a.clip]
+    view = replace(view, tf=view.tf.within(0.0, 0.0, canvas.width, canvas.height))
     if free and region is not None:
         with canvas.group(clip=region):
             for a in free:

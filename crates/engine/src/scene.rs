@@ -77,6 +77,12 @@ impl Stroke {
             ..Default::default()
         }
     }
+
+    /// The length after which the dash pattern repeats, if there is one.
+    pub fn dash_length(&self) -> Option<f64> {
+        let pattern = self.dash.as_ref()?;
+        Some(pattern.iter().map(|&d| f64::from(d)).sum())
+    }
 }
 
 /// The winding rule used to fill a path.

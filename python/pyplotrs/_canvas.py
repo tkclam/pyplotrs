@@ -37,6 +37,9 @@ DASHES: dict[str, list[float] | None] = {
 }
 NO_LINE = ("none", "None", "", " ")
 
+#: Text anchored further than this from the page, in points, is not drawn.
+FAR = 1e6
+
 
 def dash(linestyle: str, width: float) -> list[float] | None:
     """The dash pattern for a line style name, for a line ``width`` points wide."""
@@ -228,6 +231,8 @@ class Canvas:
         counter-clockwise about the anchor. Returns its extent."""
         color = self.theme.text_color if color is None else color
         ext = self.measure(s, size, weight, style)
+        if not (abs(x) <= FAR and abs(y) <= FAR):
+            return ext
         dx = {"left": 0.0, "center": -ext.width / 2, "right": -ext.width}[ha]
         dy = {
             "baseline": 0.0,
@@ -347,8 +352,9 @@ class Canvas:
     ) -> None:
         """Fill a device rectangle (or the polygon ``outline`` inside it) with
         hatch lines: any of ``/ \\ | - + x``."""
-        x0, x1 = sorted((x0, x1))
-        y0, y1 = sorted((y0, y1))
+        # A shape can reach far off the page; hatch no more than what shows.
+        x0, x1 = (min(max(v, -spacing), self.width + spacing) for v in sorted((x0, x1)))
+        y0, y1 = (min(max(v, -spacing), self.height + spacing) for v in sorted((y0, y1)))
         a, b, c, d = [], [], [], []
 
         def seg(p: float, q: float, r: float, s: float) -> None:

@@ -892,6 +892,7 @@ class Axes(AxesBase):
             None if edgecolor is None else self.theme.color(edgecolor),
             0.5,
             fills=fills,
+            sealed=True,
             sticky_x=[xe[0], xe[-1]],
             sticky_y=[ye[0], ye[-1]],
         )
@@ -1032,7 +1033,7 @@ class Axes(AxesBase):
         for cx, cy, _ in cells:
             hx.extend(cx + ox for ox, _ in offsets)
             hy.extend(cy + oy for _, oy in offsets)
-        poly = Polygons(hx, hy, [6] * len(cells), None, fills=fills)
+        poly = Polygons(hx, hy, [6] * len(cells), None, fills=fills, sealed=True)
         _as_mappable(poly, cm, nrm, 1.0)
         return self._add(poly, None, zorder)
 
