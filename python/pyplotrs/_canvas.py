@@ -11,7 +11,6 @@ import re
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
 from . import _core
@@ -88,20 +87,18 @@ class Extent(NamedTuple):
         return self.ascent + self.depth
 
 
-@dataclass(frozen=True, slots=True)
-class _Run:
+class _Run(NamedTuple):
     text: str
     size: float
     bold: bool
     italic: bool
-    color: RGBA | None
-    bgcolor: RGBA | None
-    underline: bool
-    strike: bool
+    color: RGBA | None = None
+    bgcolor: RGBA | None = None
+    underline: bool = False
+    strike: bool = False
 
 
-@dataclass(frozen=True, slots=True)
-class _Line:
+class _Line(NamedTuple):
     runs: list[_Run]
     widths: list[float]
     extent: Extent
@@ -110,6 +107,8 @@ class _Line:
 def _stack(lines: list[_Line]) -> Extent:
     """The extent of lines set below each other: each starts where the one
     above it ends."""
+    if len(lines) == 1:
+        return lines[0].extent
     first, *rest = (line.extent for line in lines)
     return Extent(
         max(line.extent.width for line in lines),
@@ -133,6 +132,7 @@ class Canvas:
         self.width, self.height, self.theme = width, height, theme
         self.scene = _core.Scene(width, height, list(theme.font_family), theme.math_fontset)
         self._extents: dict[tuple, Extent] = {}
+        self._typeset_plain: dict[tuple, tuple[list[_Line], Extent]] = {}
         self._metrics: dict[tuple, tuple[float, ...]] = {}
         s = self.scene
         self.path, self.segments, self.rects = s.path, s.segments, s.rects
@@ -191,8 +191,26 @@ class Canvas:
         self._extents[key] = ext
         return ext
 
+    def _typeset(
+        self, s: Label, size: float, bold: bool, italic: bool
+    ) -> tuple[list[_Line], Extent]:
+        """A label's lines and its extent, remembered for plain text."""
+        if isinstance(s, Span):
+            lines = self._lines(s, size, bold, italic)
+            return lines, _stack(lines)
+        key = (s, size, bold, italic)
+        hit = self._typeset_plain.get(key)
+        if hit is None:
+            lines = self._lines(s, size, bold, italic)
+            hit = self._typeset_plain[key] = lines, _stack(lines)
+        return hit
+
     def _lines(self, s: Label, size: float, bold: bool, italic: bool) -> list[_Line]:
         """The lines of a label, each split into runs of one style."""
+        if isinstance(s, str) and not _BREAK.search(s):
+            run = _Run(self._prepare(s), size, bold, italic)
+            e = self._measure_plain(run.text, size, bold, italic)
+            return [_Line([run], [e.width], e)]
         lines: list[list[_Run]] = [[]]
         for text, st in flatten(s) if isinstance(s, Span) else [(str(s), {})]:
             run_size = float(st["size"]) if "size" in st else size * float(st.get("scale", 1.0))
@@ -230,10 +248,7 @@ class Canvas:
     ) -> Extent:
         """``(width, ascent, depth)`` of a label in points. The ascent is that
         of the first line; the lines after it count as depth."""
-        bold, italic = weight == "bold", style == "italic"
-        if isinstance(s, str) and not _BREAK.search(s):
-            return self._measure_plain(self._prepare(s), size, bold, italic)
-        return _stack(self._lines(s, size, bold, italic))
+        return self._typeset(s, size, weight == "bold", style == "italic")[1]
 
     def wrap(self, s: Label, width: float, size: float, weight: str = "normal") -> Label:
         """``s`` with line breaks added between words, so that no line is
@@ -286,8 +301,7 @@ class Canvas:
         """Draw a label anchored at ``(x, y)``; ``rotation`` is degrees
         counter-clockwise about the anchor. Returns its extent."""
         color = self.theme.text_color if color is None else color
-        lines = self._lines(s, size, weight == "bold", style == "italic")
-        ext = _stack(lines)
+        lines, ext = self._typeset(s, size, weight == "bold", style == "italic")
         dy = {
             "baseline": 0.0,
             "top": ext.ascent,
