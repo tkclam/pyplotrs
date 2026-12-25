@@ -15,10 +15,14 @@ term.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
+from unicodedata import bidirectional
+
+from . import _core
 
 __all__ = ["Span", "bold", "italic", "mark", "plain", "rich", "strike", "underline"]
 
@@ -26,6 +30,7 @@ _STYLE_KEYS = frozenset(
     {"weight", "style", "color", "bgcolor", "underline", "strike", "size", "scale"}
 )
 _HIGHLIGHT = "#ffe89a"
+_FORMULA = re.compile(r"(?<!\\)\$.*?(?<!\\)\$")
 
 
 @dataclass(frozen=True)
@@ -124,3 +129,27 @@ def flatten(obj: Any, base: Mapping[str, Any] | None = None) -> list[tuple[str, 
 
     walk(obj, dict(base or {}))
     return leaves
+
+
+def visual_order(leaves: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """The leaves of a label in the order they are drawn, left to right, cut
+    where right-to-left text begins and ends."""
+    text = "".join(t for t, _ in leaves)
+    # U+FFFC stands for a formula, which counts as one left-to-right letter.
+    whole = _FORMULA.sub(lambda m: "\ufffc" * len(m[0]), text)
+    runs = [] if text.isascii() else _core.visual_runs(whole)
+    if not any(rtl for *_, rtl in runs):
+        return leaves
+    out: list[tuple[str, dict]] = []
+    for start, end, rtl in runs:
+        pieces, pos = [], 0
+        for t, style in leaves:
+            a, b = max(start, pos), min(end, pos + len(t))
+            if a < b:
+                piece = text[a:b]
+                if rtl and not any(bidirectional(c) in ("R", "AL") for c in piece):
+                    piece = "\u200f" + piece  # an invisible letter, to turn it around
+                pieces.append((piece, style))
+            pos += len(t)
+        out += reversed(pieces) if rtl else pieces
+    return out

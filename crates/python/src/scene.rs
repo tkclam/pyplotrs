@@ -13,7 +13,7 @@ use pyplotrs_engine::fonts::Fonts;
 use pyplotrs_engine::kurbo::{Affine, Rect};
 use pyplotrs_engine::math::{self, FaceStyle, FontSet};
 use pyplotrs_engine::occupancy;
-use pyplotrs_engine::render::{pdf, raster, svg};
+use pyplotrs_engine::render::{self, pdf, raster, svg};
 use pyplotrs_engine::resample::VECTOR_IMAGE_PPI;
 use pyplotrs_engine::scene::{self as ir, PathNode};
 use pyplotrs_engine::text;
@@ -537,6 +537,7 @@ impl Scene {
         let body = &self.fonts.face(FaceStyle::default()).data;
         text::missing_glyphs(body, s)
             .into_iter()
+            .filter(|c| !text::makes_script(body, *c))
             .filter(|c| {
                 let one = c.to_string();
                 self.fonts
@@ -546,6 +547,13 @@ impl Scene {
             })
             .map(String::from)
             .collect()
+    }
+
+    /// Whether any family of `font_family` exists here; if not, text is drawn in
+    /// the bundled Liberation Sans.
+    #[getter]
+    fn font_found(&self) -> bool {
+        self.fonts.found
     }
 
     /// `[(family, postscript name), ...]` for regular, italic, bold and bold
@@ -591,9 +599,10 @@ impl Scene {
 
     /// Open a group with an affine `(a, b, c, d, e, f)` transform, an optional
     /// clip (`clip=(x, y, w, h)`, `clip_circle=(cx, cy, r)` or a polygon
-    /// `clip_path=(xs, ys)`) and opacity.
+    /// `clip_path=(xs, ys)`) and opacity. `name` says what it holds.
     #[pyo3(signature = (transform=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0), *, clip=None, clip_circle=None,
-                        clip_path=None, opacity=1.0))]
+                        clip_path=None, opacity=1.0, name=None))]
+    #[allow(clippy::too_many_arguments)]
     fn begin_group(
         &mut self,
         transform: (f64, f64, f64, f64, f64, f64),
@@ -601,6 +610,7 @@ impl Scene {
         clip_circle: Option<(f64, f64, f64)>,
         clip_path: Option<(F64s, F64s)>,
         opacity: f32,
+        name: Option<String>,
     ) -> PyResult<()> {
         let (a, b, c, d, e, f) = transform;
         let transform = Affine::new([a, b, c, d, e, f]);
@@ -618,7 +628,7 @@ impl Scene {
             (None, None, Some(r)) => Some(ir::ClipPath::rect(rect("clip", r)?)),
             (None, None, None) => None,
         };
-        self.builder.begin_group(transform, clip, opacity);
+        self.builder.begin_group(name, transform, clip, opacity);
         Ok(())
     }
 
@@ -628,48 +638,49 @@ impl Scene {
 
     // -- export ------------------------------------------------------------
 
-    /// PDF bytes. `dpi` sets the resolution of embedded images. `tagged`
-    /// writes an accessible PDF with `title` and `alt` text.
-    #[pyo3(signature = (*, dpi=VECTOR_IMAGE_PPI, tagged=false, title=None, alt=None))]
+    /// PDF bytes. `dpi` sets the resolution of embedded images; `alt` makes it
+    /// an accessible, tagged PDF with that text for the figure.
+    #[pyo3(signature = (*, dpi=VECTOR_IMAGE_PPI, title=None, alt=None))]
     fn to_pdf<'py>(
         &self,
         py: Python<'py>,
         dpi: f64,
-        tagged: bool,
         title: Option<&str>,
         alt: Option<&str>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = py
-            .detach(|| {
-                self.with_scene(|s| {
-                    if tagged {
-                        pdf::render_pdf_tagged_at(s, title, alt.unwrap_or("figure"), dpi)
-                    } else {
-                        pdf::render_pdf_at(s, dpi)
-                    }
-                })
-            })
+            .detach(|| self.with_scene(|s| pdf::render_pdf(s, title, alt, dpi)))
             .map_err(value_err)?;
         Ok(PyBytes::new(py, &bytes))
     }
 
-    /// SVG document text. `dpi` sets the resolution of embedded images.
-    #[pyo3(signature = (*, dpi=VECTOR_IMAGE_PPI))]
-    fn to_svg(&self, py: Python<'_>, dpi: f64) -> String {
-        py.detach(|| self.with_scene(|s| svg::render_svg_at(s, dpi)))
+    /// SVG document text. `dpi` sets the resolution of embedded images; `title`
+    /// and `alt` become the document's title and description.
+    #[pyo3(signature = (*, dpi=VECTOR_IMAGE_PPI, title=None, alt=None))]
+    fn to_svg(&self, py: Python<'_>, dpi: f64, title: Option<&str>, alt: Option<&str>) -> String {
+        py.detach(|| self.with_scene(|s| svg::render_svg(s, title, alt, dpi)))
     }
 
-    /// PNG bytes at `dpi`; white background unless `transparent`.
-    #[pyo3(signature = (*, dpi=200.0, transparent=false))]
+    /// PNG bytes at `dpi`; white background unless `transparent`. `title` and
+    /// `alt` are stored as text beside the pixels.
+    #[pyo3(signature = (*, dpi=200.0, transparent=false, title=None, alt=None))]
     fn to_png<'py>(
         &self,
         py: Python<'py>,
         dpi: f64,
         transparent: bool,
+        title: Option<&str>,
+        alt: Option<&str>,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let bytes = py
+        let mut bytes = py
             .detach(|| self.with_scene(|s| raster::render_png(s, dpi, transparent)))
             .map_err(value_err)?;
+        let labels = [("Title", title), ("Description", alt)];
+        let text: Vec<_> = labels
+            .iter()
+            .filter_map(|(k, v)| Some((*k, (*v)?)))
+            .collect();
+        render::add_text(&mut bytes, &text);
         Ok(PyBytes::new(py, &bytes))
     }
 }

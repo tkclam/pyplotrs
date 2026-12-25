@@ -16,7 +16,7 @@ import dataclasses
 from dataclasses import dataclass
 from typing import Any, Literal, get_args, get_origin, get_type_hints
 
-from . import _check, _hints
+from . import _check, _core, _hints
 from ._data import figsize_points
 from .colormaps import Colormap
 from .colormaps import get as get_colormap
@@ -151,6 +151,12 @@ class Theme:
                 hint = f"did you mean {meant!r}?" if meant else f"it has {', '.join(known)}"
                 raise TypeError(f"a theme has no {name!r}; {hint}")
         return dataclasses.replace(self, **changes)
+
+    @property
+    def resolved_font(self) -> str:
+        """The family text is drawn in on this machine: the first of
+        ``font_family`` that is installed, or the bundled Liberation Sans."""
+        return _core.Scene(1.0, 1.0, list(self.font_family)).font_faces()[0][0]
 
     @property
     def background(self) -> RGBA:

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from . import _core, _legend
 from . import scales as _scales
 from ._axis import Axis, Range, Ticks
-from ._canvas import Canvas, Extent, HAlign, dash
+from ._canvas import Canvas, Extent, HAlign, dash, part
 from ._data import warn
 from ._legend import Rect
 from .artists import Artist, ContourSet, Line, Mappable, View, WedgeLabel
@@ -203,6 +203,7 @@ def title_bottom(ax: Any, plan: Layout, plot: Rect) -> float:
     return y - plan.above - TITLE_GAP
 
 
+@part("title")
 def draw_title(canvas: Canvas, ax: AxesBase, plan: Layout, place: Place, plot: Rect) -> None:
     """Draw the title above ``plot``, and the panel letter in the corner of
     the cell."""
@@ -309,6 +310,7 @@ def measure_band(
     return band
 
 
+@part(lambda canvas, band, *_, **__: f"{'x' if band.side in ('top', 'bottom') else 'y'} axis")
 def draw_band(
     canvas: Canvas,
     band: AxisBand,
@@ -495,6 +497,7 @@ def measure_colorbars(
     return above
 
 
+@part("colorbar")
 def draw_colorbar(
     canvas: Canvas, cb: ColorbarSpec, band: AxisBand, plot: Rect, outset: float, place: Place
 ) -> None:
@@ -630,10 +633,10 @@ def _fit_pieces(canvas: Canvas, axis: Axis, cuts: list[Cut], horizontal: bool) -
     parts = [_fit(canvas, axis, cut, horizontal) for cut in cuts]
     if len(parts) == 1:
         return parts[0]
-    for cut, part in zip(cuts, parts, strict=True):
-        if _clearance(canvas, axis, [cut], part, horizontal)[0] < 0.0:
-            i = min(range(len(part.values)), key=lambda i: abs(part.values[i]))
-            part.values, part.labels = [part.values[i]], [part.labels[i]]
+    for cut, own in zip(cuts, parts, strict=True):
+        if _clearance(canvas, axis, [cut], own, horizontal)[0] < 0.0:
+            i = min(range(len(own.values)), key=lambda i: abs(own.values[i]))
+            own.values, own.labels = [own.values[i]], [own.labels[i]]
     size = canvas.theme.tick_label_size
     for before, after in pairwise(parts):
         if not (before.values and after.values):
@@ -860,18 +863,16 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
         if th.axes_facecolor is not None:
             canvas.rects([cx], [cy], [cx + cw], [cy + ch], fill=th.axes_facecolor)
         if grid:
+            style: dict[str, Any] = {"color": th.grid_color, "width": th.grid_width}
             gx = [p for p in xs if cx - 0.01 <= p <= cx + cw + 0.01]
             gy = [p for p in ys if cy - 0.01 <= p <= cy + ch + 0.01]
-            if gx:
-                n = len(gx)
-                canvas.segments(
-                    gx, [cy] * n, gx, [cy + ch] * n, color=th.grid_color, width=th.grid_width
-                )
-            if gy:
-                n = len(gy)
-                canvas.segments(
-                    [cx] * n, gy, [cx + cw] * n, gy, color=th.grid_color, width=th.grid_width
-                )
+            with canvas.group(name="grid"):
+                if gx:
+                    n = len(gx)
+                    canvas.segments(gx, [cy] * n, gx, [cy + ch] * n, **style)
+                if gy:
+                    n = len(gy)
+                    canvas.segments([cx] * n, gy, [cx + cw] * n, gy, **style)
 
     since = canvas.scene.count()  # what the legend must keep clear of
     for _, cell_view, region in cells:
@@ -932,14 +933,15 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
             cx = within(cx + cw / 2, cw, (x + edge, x + w - edge)) - cw / 2
             cy = within(cy + ch / 2, ch, (y + edge, y + h - edge)) - ch / 2
         cell = (cx, cy, cw, ch)
-        canvas.rects(
-            [cx - INSET_PAD],
-            [cy - INSET_PAD],
-            [cx + cw + INSET_PAD],
-            [cy + ch + INSET_PAD],
-            fill=th.background,
-        )
-        draw(inset, canvas, iplan, Place((cx + im.left, cy + im.top, iw, ih), cell))
+        with canvas.group(name="inset"):
+            canvas.rects(
+                [cx - INSET_PAD],
+                [cy - INSET_PAD],
+                [cx + cw + INSET_PAD],
+                [cy + ch + INSET_PAD],
+                fill=th.background,
+            )
+            draw(inset, canvas, iplan, Place((cx + im.left, cy + im.top, iw, ih), cell))
     if ax._legend is not None:
         items = _legend.entries(ax._drawn())
         if items:
@@ -962,18 +964,32 @@ def draw_artists(
     if clipped:
         with canvas.group(clip=view.clip or (view.x, view.y, view.w, view.h)):
             for a in clipped:
-                a.draw(canvas, view)
+                _draw_artist(canvas, a, view)
     free = [a for a in ordered if not a.clip]
     view = replace(view, tf=view.tf.within(0.0, 0.0, canvas.width, canvas.height))
     if free and region is not None:
         with canvas.group(clip=region):
             for a in free:
-                a.draw(canvas, view)
+                _draw_artist(canvas, a, view)
     else:
         for a in free:
-            a.draw(canvas, view)
+            _draw_artist(canvas, a, view)
 
 
+def part_name(a: Artist) -> str:
+    """What the group of a mark is called: its kind and its label."""
+    name = type(a).__name__.lower()
+    return f"{name} {plain(a.label)}" if a.label else name
+
+
+def _draw_artist(canvas: Canvas, a: Artist, view: View) -> None:
+    # Not `Canvas.group`: there can be thousands of these.
+    canvas.scene.begin_group(name=part_name(a))
+    a.draw(canvas, view)
+    canvas.scene.end_group()
+
+
+@part("spines")
 def _draw_broken_spines(
     canvas: Canvas, spines: set[str], xcuts: list[Cut], ycuts: list[Cut]
 ) -> None:
@@ -1014,6 +1030,7 @@ def _draw_broken_spines(
         canvas.segments(*marks, color=th.spine_color, width=th.spine_width)
 
 
+@part("spines")
 def _draw_spines(canvas: Canvas, spines: set[str], rect: tuple[float, float, float, float]) -> None:
     th = canvas.theme
     x, y, w, h = rect

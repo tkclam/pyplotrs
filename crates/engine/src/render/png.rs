@@ -191,6 +191,18 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.sum().to_be_bytes());
 }
 
+/// Add text chunks, such as `("Title", "Growth")`, to a finished PNG.
+pub fn add_text(png: &mut Vec<u8>, entries: &[(&str, &str)]) {
+    let mut chunks = Vec::new();
+    for (keyword, text) in entries {
+        // No compression, no language, no translated keyword.
+        let data = [keyword.as_bytes(), &[0; 5], text.as_bytes()].concat();
+        write_chunk(&mut chunks, b"iTXt", &data);
+    }
+    let after_header = 8 + 25;
+    png.splice(after_header..after_header, chunks);
+}
+
 /// The five PNG filter types, in the order the format numbers them.
 #[derive(Clone, Copy)]
 enum Filter {
@@ -466,6 +478,24 @@ mod tests {
     }
 
     /// The pHYs chunk has to survive, since PDF/LaTeX placement depends on it.
+    #[test]
+    fn text_is_kept_beside_the_pixels() {
+        let rgba = image(8, 5);
+        let mut png = encode_rgba8(&rgba, 8, 5, 1000).unwrap();
+        add_text(&mut png, &[("Title", "Größe"), ("Description", "a rise")]);
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(pixels, rgba);
+        let text: Vec<_> = (reader.info().utf8_text.iter())
+            .map(|t| (t.keyword.clone(), t.get_text().unwrap()))
+            .collect();
+        assert_eq!(text[0], ("Title".into(), "Größe".into()));
+        assert_eq!(text[1], ("Description".into(), "a rise".into()));
+    }
+
     #[test]
     fn writes_phys_density() {
         let png = encode_rgba8(&image(8, 8), 8, 8, 11811).unwrap();

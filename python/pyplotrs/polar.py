@@ -28,6 +28,7 @@ from ._frame import (
     draw_artists,
     draw_title,
     measure_title,
+    part_name,
     thinned,
     touch,
 )
@@ -376,7 +377,8 @@ class PolarAxes(AxesBase):
             for m in sorted(self._marks, key=lambda m: m.artist.zorder):
                 xs, ys = self._unit(m, rmin)
                 if isinstance(m.artist, Band):  # filled as a closed polygon
-                    canvas.path(xs, ys, tf, fill=m.artist.color, close=True)
+                    with canvas.group(name=part_name(m.artist)):
+                        canvas.path(xs, ys, tf, fill=m.artist.color, close=True)
                 else:
                     art: Any = copy.copy(m.artist)  # the mark itself stays as it is
                     vars(art).update(xs=xs, ys=ys)

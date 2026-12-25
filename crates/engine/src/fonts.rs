@@ -99,10 +99,28 @@ fn database() -> &'static Database {
     })
 }
 
+/// Every font family on this machine and the bundled one, by its own name.
+pub fn families() -> impl Iterator<Item = &'static str> {
+    database()
+        .faces()
+        .filter_map(|f| Some(f.families.first()?.0.as_str()))
+}
+
 fn query(family: &str, face: FaceStyle) -> Option<ResolvedFace> {
     let db = database();
+    let name = match family.to_ascii_lowercase().as_str() {
+        "serif" => Family::Serif,
+        "sans-serif" => Family::SansSerif,
+        "monospace" => Family::Monospace,
+        // Fonts are looked up by their exact name; people type `arial`.
+        lower => Family::Name(
+            (db.faces().flat_map(|f| &f.families))
+                .map(|(name, _)| name.as_str())
+                .find(|name| name.eq_ignore_ascii_case(lower))?,
+        ),
+    };
     let id = db.query(&Query {
-        families: &[Family::Name(family)],
+        families: &[name],
         weight: if face.bold {
             Weight::BOLD
         } else {
@@ -172,6 +190,9 @@ pub struct ResolvedFace {
 #[derive(Debug)]
 pub struct Fonts {
     body: [ResolvedFace; 4],
+    /// Whether one of the requested families exists here; if not, `body` is the
+    /// bundled Liberation Sans.
+    pub found: bool,
     math_set: FontSet,
 }
 
@@ -198,7 +219,12 @@ impl Fonts {
                     }
                 })
         });
-        let fonts = Arc::new(Fonts { body, math_set });
+        let found = families.iter().any(|f| query(f, FACES[0]).is_some());
+        let fonts = Arc::new(Fonts {
+            body,
+            found,
+            math_set,
+        });
         cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())

@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import math
 import re
-import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Literal, NamedTuple
+from difflib import get_close_matches
+from functools import wraps
+from typing import Concatenate, Literal, NamedTuple, ParamSpec, TypeVar
+from unicodedata import category
 
-from . import _core
+from . import _core, _data
 from .colors import RGBA
-from .text import Label, Span, flatten, rich
-from .theme import Theme
+from .text import Label, Span, flatten, rich, visual_order
+from .theme import Theme, default
 
 HAlign = Literal["left", "center", "right"]
 VAlign = Literal["baseline", "top", "center", "bottom"]
@@ -77,13 +79,11 @@ class MathTextWarning(UserWarning):
     no available font can draw. The label still renders, but not as intended."""
 
 
-_warned: set[str] = set()
-
-
-def _warn_once(key: str, message: str) -> None:
-    if key not in _warned:
-        _warned.add(key)
-        warnings.warn(message, MathTextWarning, stacklevel=5)
+def _missing_font(families: tuple[str, ...]) -> str:
+    asked = " or ".join(repr(f) for f in families)
+    near = get_close_matches(families[0], _core.font_families(), n=1) if families else []
+    hint = f" Did you mean {near[0]!r}?" if near else ""
+    return f"no font named {asked} is installed; text is drawn in Liberation Sans.{hint}"
 
 
 class Extent(NamedTuple):
@@ -135,20 +135,31 @@ _PAD_X, _PAD_Y = 0.18, 0.10  # highlight panel padding, as a fraction of size
 
 
 class Canvas:
-    """A figure being drawn."""
+    """A figure being drawn. ``warned`` is what its figure has warned about."""
 
-    def __init__(self, width: float, height: float, theme: Theme) -> None:
+    def __init__(
+        self, width: float, height: float, theme: Theme, warned: set[str] | None = None
+    ) -> None:
         self.width, self.height, self.theme = width, height, theme
         self.scene = _core.Scene(width, height, list(theme.font_family), theme.math_fontset)
         self._extents: dict[tuple, Extent] = {}
         self._typeset_plain: dict[tuple, tuple[list[_Line], Extent]] = {}
         self._metrics: dict[tuple, tuple[float, ...]] = {}
+        self._warned = set() if warned is None else warned
+        if not self.scene.font_found and theme.font_family != default.font_family:
+            self._warn(_missing_font(theme.font_family), "font", UserWarning)
         s = self.scene
         self.path, self.segments, self.rects = s.path, s.segments, s.rects
         self.colored_line = s.colored_line
         self.polygons, self.band, self.markers = s.polygons, s.band, s.markers
         self.image, self.colormapped_image = s.image, s.colormapped_image
         self.bars, self.contour_bands = s.bars, s.contour_bands
+
+    def _warn(self, message: str, key: str, category: type[Warning] = MathTextWarning) -> None:
+        """Warn at the user's line, once per figure and ``key``."""
+        if key not in self._warned:
+            self._warned.add(key)
+            _data.warn(message, category)
 
     # -- text --------------------------------------------------------------
 
@@ -176,7 +187,8 @@ class Canvas:
         def sub(m: re.Match) -> str:
             try:
                 r, g, b, a = self.theme.color(m.group(2))
-            except (ValueError, TypeError):
+            except (ValueError, TypeError) as e:
+                self._warn(f"{e} (in {s!r}); the text keeps its color", m.group(0))
                 return m.group(0)
             return f"\\{m.group(1)}{{#{r:02x}{g:02x}{b:02x}{a:02x}}}"
 
@@ -189,13 +201,20 @@ class Canvas:
             return hit
         if "$" in s and "\\" in s:
             for name in self.scene.unknown_commands(s, size):
-                _warn_once(name, f"unknown TeX command \\{name} in {s!r} is drawn as plain letters")
+                self._warn(
+                    f"unknown TeX command \\{name} in {s!r} is drawn as plain letters", f"\\{name}"
+                )
         if not (s.isascii() and s.isprintable()):
-            for ch in self.scene.missing_glyphs(s):
-                _warn_once(
-                    f"glyph:{ch}",
-                    f"no font can draw {ch!r} (U+{ord(ch):04X}) in {s!r}; "
-                    "it is drawn as a box. Add a font that covers it to the theme's font_family.",
+            # Characters of category Cf, such as direction marks, are invisible.
+            missing = [c for c in self.scene.missing_glyphs(s) if category(c) != "Cf"]
+            new = [c for c in missing if c not in self._warned]
+            if new:
+                self._warned.update(new)
+                names = ", ".join(f"{c!r} (U+{ord(c):04X})" for c in new)
+                _data.warn(
+                    f"no font can draw {names} in {s!r}; boxes are drawn instead. Add a font "
+                    "that has them to the theme's font_family.",
+                    MathTextWarning,
                 )
         ext = Extent(*self.scene.measure(s, size, bold=bold, italic=italic))
         self._extents[key] = ext
@@ -218,14 +237,21 @@ class Canvas:
     def _lines(self, s: Label, size: float, bold: bool, italic: bool) -> list[_Line]:
         """The lines of a label, each split into runs of one style."""
         if isinstance(s, str) and not _BREAK.search(s):
-            run = _Run(self._prepare(s), size, bold, italic)
-            e = self._measure_plain(run.text, size, bold, italic)
-            return [_Line([run], [e.width], e)]
-        lines: list[list[_Run]] = [[]]
+            only = _Run(self._prepare(s), size, bold, italic)
+            e = self._measure_plain(only.text, size, bold, italic)
+            return [_Line([only], [e.width], e)]
+        leaves: list[list[tuple[str, dict]]] = [[]]
         for text, st in flatten(s) if isinstance(s, Span) else [(str(s), {})]:
-            run_size = float(st["size"]) if "size" in st else size * float(st.get("scale", 1.0))
-            style = (
-                run_size,
+            for i, piece in enumerate(_BREAK.split(text)):
+                if i:
+                    leaves.append([])
+                if piece or i:  # an empty piece still gives its line a height
+                    leaves[-1].append((piece, st))
+
+        def run(text: str, st: dict) -> _Run:
+            return _Run(
+                self._prepare(text),
+                float(st["size"]) if "size" in st else size * float(st.get("scale", 1.0)),
                 bold if "weight" not in st else st["weight"] == "bold",
                 italic if "style" not in st else st["style"] == "italic",
                 None if st.get("color") is None else self.theme.color(st["color"]),
@@ -233,13 +259,10 @@ class Canvas:
                 bool(st.get("underline")),
                 bool(st.get("strike")),
             )
-            for i, part in enumerate(_BREAK.split(text)):
-                if i:
-                    lines.append([])
-                if part or i:  # an empty part still gives its line a height
-                    lines[-1].append(_Run(self._prepare(part), *style))
+
         out = []
-        for runs in lines:
+        for line in leaves:
+            runs = [run(text, st) for text, st in (visual_order(line) if len(line) > 1 else line)]
             widths, ascent, depth, pad = [], 0.0, 0.0, 0.0
             for r in runs:
                 e = self._measure_plain(r.text, r.size, r.bold, r.italic)
@@ -247,7 +270,7 @@ class Canvas:
                 ascent, depth = max(ascent, e.ascent), max(depth, e.depth)
                 if r.bgcolor is not None:
                     pad = max(pad, r.size * _PAD_Y)
-            if len(lines) > 1:  # keep empty lines and lines of math apart from the next
+            if len(leaves) > 1:  # keep empty lines and lines of math apart from the next
                 a, d = self.line_height(max((r.size for r in runs), default=size))
                 ascent, depth = max(ascent, a), max(depth, d)
             out.append(_Line(runs, widths, Extent(sum(widths), ascent + pad, depth + pad)))
@@ -387,10 +410,17 @@ class Canvas:
         clip_circle: tuple[float, float, float] | None = None,
         clip_path: tuple[list[float], list[float]] | None = None,
         opacity: float = 1.0,
+        name: str | None = None,
     ) -> Iterator[None]:
-        """Draw inside a transformed, clipped and/or translucent group."""
+        """Draw inside a transformed, clipped and/or translucent group. A
+        ``name`` makes it easy to find in an editor: SVG uses it for the id."""
         self.scene.begin_group(
-            transform, clip=clip, clip_circle=clip_circle, clip_path=clip_path, opacity=opacity
+            transform,
+            clip=clip,
+            clip_circle=clip_circle,
+            clip_path=clip_path,
+            opacity=opacity,
+            name=name,
         )
         try:
             yield
@@ -465,3 +495,27 @@ class Canvas:
         if a:
             with self.group(clip=(x0, y0, x1 - x0, y1 - y0), clip_path=outline):
                 self.segments(a, b, c, d, color=color, width=width)
+
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def part(
+    name: str | Callable[..., str],
+) -> Callable[[Callable[Concatenate[Canvas, P], R]], Callable[Concatenate[Canvas, P], R]]:
+    """Decorate a drawing function so that what it draws is a group called
+    ``name``, which may be a function of the same arguments."""
+
+    def decorate(
+        draw: Callable[Concatenate[Canvas, P], R],
+    ) -> Callable[Concatenate[Canvas, P], R]:
+        @wraps(draw)
+        def grouped(canvas: Canvas, *args: P.args, **kwargs: P.kwargs) -> R:
+            called = name if isinstance(name, str) else name(canvas, *args, **kwargs)
+            with canvas.group(name=called):
+                return draw(canvas, *args, **kwargs)
+
+        return grouped
+
+    return decorate

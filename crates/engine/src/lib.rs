@@ -6,6 +6,7 @@
 
 pub use kurbo;
 
+pub mod bidi;
 pub mod color;
 pub mod contour;
 pub mod draw;

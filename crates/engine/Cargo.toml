@@ -17,6 +17,8 @@ krilla = "0.8"
 tiny-skia = "0.12"
 # Must match the skrifa krilla uses, so only one font stack is compiled in.
 skrifa = "0.42"
+# The subsetter krilla uses for PDF.
+subsetter = "0.2"
 gif = "0.14"
 flate2 = "1.0"
 base64 = "0.22"

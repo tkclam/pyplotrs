@@ -195,8 +195,9 @@ def test_two_svgs_can_share_a_page():
     for size, marker in (((200, 150), "o"), ((400, 300), "s")):
         fig, ax = pp.subplots(figsize=size)
         ax.scatter([0, 1], [0, 1], marker=marker)
-        ids.append(set(re.findall(r'\bid="([^"]+)"', fig.to_bytes("svg").decode())))
-    assert not ids[0] & ids[1]
+        svg = fig.to_bytes("svg").decode()
+        ids.append(set(re.findall(r'(?:url\(#|href="#)([^")]+)', svg)))
+    assert ids[0] and ids[1] and not ids[0] & ids[1]
 
 
 def test_html_is_one_self_contained_page():

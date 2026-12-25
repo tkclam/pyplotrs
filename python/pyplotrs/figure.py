@@ -103,6 +103,7 @@ class Figure(_hints.Strict):
         self._slots: list[tuple[Any, Span]] = []
         self._legend: _legend.LegendSpec | None = None
         self._legend_ncols: int | None = None
+        self._warned: set[str] = set()
 
     # -- building ------------------------------------------------------------------
 
@@ -490,7 +491,7 @@ class Figure(_hints.Strict):
     def _render(self, transparent: bool = False) -> Canvas:
         w, h = self.size
         th = self.theme
-        canvas = Canvas(w, h, th)
+        canvas = Canvas(w, h, th, self._warned)
         if th.figure_facecolor is not None and not transparent:
             canvas.rects([0.0], [0.0], [w], [h], fill=th.figure_facecolor)
         top, bottom, left, right = OUTER, h - OUTER, OUTER, w - OUTER
@@ -527,21 +528,16 @@ class Figure(_hints.Strict):
                 f"({math.ceil(w + more[0])}, {math.ceil(h + more[1])}) points"
             )
         for (ax, _), plan, place in zip(self._slots, plans, places, strict=True):
-            if isinstance(ax, Axes):
-                _frame.draw(ax, canvas, plan, place)
-            else:
-                ax._draw(canvas, plan, place)
+            with canvas.group(name="axes"):
+                if isinstance(ax, Axes):
+                    _frame.draw(ax, canvas, plan, place)
+                else:
+                    ax._draw(canvas, plan, place)
 
         if suptitle is not None:
-            canvas.text(
-                w / 2,
-                OUTER,
-                suptitle,
-                th.suptitle_size,
-                weight=th.suptitle_weight,
-                ha="center",
-                va="top",
-            )
+            size, weight = th.suptitle_size, th.suptitle_weight
+            with canvas.group(name="suptitle"):
+                canvas.text(w / 2, OUTER, suptitle, size, weight=weight, ha="center", va="top")
         if legend_box is not None:
             plots = [place.plot for place in places]
             grid_left, grid_right = min(x for x, *_ in plots), max(x + pw for x, _, pw, _ in plots)
@@ -562,8 +558,8 @@ class Figure(_hints.Strict):
 
     # -- output ----------------------------------------------------------------------
 
-    def _description(self) -> tuple[str, str]:
-        """``(title, alt text)`` for accessible output, from the figure's labels."""
+    def _description(self) -> tuple[str | None, str | None]:
+        """``(title, alt text)`` from the figure's labels, as far as it has any."""
         parts = [plain(self._suptitle)] if self._suptitle else []
         for ax in self.axes:
             if ax.title:
@@ -574,8 +570,7 @@ class Figure(_hints.Strict):
             )
             if xl and yl:
                 parts.append(f"{plain(yl)} versus {plain(xl)}")
-        title = plain(self._suptitle) if self._suptitle else (parts[0] if parts else "Figure")
-        return title, "; ".join(parts) or "Figure"
+        return parts[0] if parts else None, "; ".join(parts) or None
 
     def to_bytes(
         self,
@@ -596,13 +591,13 @@ class Figure(_hints.Strict):
             raise TypeError("unexpected axes type")
         scene = self._render(transparent).scene
         if format == "png":
-            return scene.to_png(dpi=dpi, transparent=transparent)
+            return scene.to_png(dpi=dpi, transparent=transparent, title=title, alt=alt)
         if format == "pdf":
             auto_title, auto_alt = self._description()
-            return scene.to_pdf(
-                dpi=dpi, tagged=tagged, title=title or auto_title, alt=alt or auto_alt
-            )
-        return scene.to_svg(dpi=dpi).encode()
+            if tagged or alt:  # accessible files need both
+                title, alt = title or auto_title or "Figure", alt or auto_alt or "Figure"
+            return scene.to_pdf(dpi=dpi, title=title or auto_title, alt=alt)
+        return scene.to_svg(dpi=dpi, title=title, alt=alt).encode()
 
     def save(
         self,
@@ -617,14 +612,17 @@ class Figure(_hints.Strict):
         """Save to ``path``; the extension picks the format.
 
         * ``.pdf``: vector, with real (selectable, editable) embedded text.
-          ``tagged=True`` writes an accessible PDF with ``title`` and ``alt``
-          text (derived from the figure's labels when not given).
         * ``.svg``: vector, with real text and embedded fonts.
         * ``.png``: raster at ``dpi``.
         * ``.html``: a self-contained page; interactive for 3D figures.
 
         ``dpi`` also sets the resolution of images embedded in vector output.
         ``transparent`` drops the page background.
+
+        ``title`` and ``alt``, a description for readers who cannot see the
+        figure, are stored in every format. In a PDF, ``alt`` or ``tagged=True``
+        makes the file accessible to screen readers; ``tagged=True`` alone
+        describes the figure by its labels.
         """
         ext = os.path.splitext(os.fspath(path))[1].lower().lstrip(".")
         fmt = {"htm": "html"}.get(ext, ext)
@@ -640,7 +638,7 @@ class Figure(_hints.Strict):
 
     def _html(self, title: str | None, alt: str | None, transparent: bool, dpi: float) -> str:
         auto_title, auto_alt = self._description()
-        title, alt = title or auto_title, alt or auto_alt
+        title, alt = title or auto_title or "Figure", alt or auto_alt or "Figure"
         if any(getattr(ax, "is_3d", False) for ax in self.axes):
             from ._html3d import interactive_html
 

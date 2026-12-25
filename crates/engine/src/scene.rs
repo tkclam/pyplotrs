@@ -316,6 +316,8 @@ impl ClipPath {
 /// as a single composited layer.
 #[derive(Debug, Clone)]
 pub struct Group {
+    /// What the group holds, such as "legend": the id of the part in SVG.
+    pub name: Option<String>,
     pub transform: Affine,
     pub clip: Option<ClipPath>,
     pub opacity: f32,
@@ -325,6 +327,7 @@ pub struct Group {
 impl Default for Group {
     fn default() -> Self {
         Self {
+            name: None,
             transform: Affine::IDENTITY,
             clip: None,
             opacity: 1.0,

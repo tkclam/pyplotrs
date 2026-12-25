@@ -491,6 +491,7 @@ dependencies = [
  "png",
  "rustybuzz",
  "skrifa",
+ "subsetter",
  "tiny-skia",
  "ttf-parser",
 ]

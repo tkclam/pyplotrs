@@ -297,8 +297,14 @@ def test_labels_in_data_units_are_not_clipped():
     ax.set(xlim=(0, 1), ylim=(0, 1))
     ax.text(0.99, 1.0, "past the edge", color=RED)
     svg = fig.to_bytes("svg").decode()
-    before = svg[: svg.index("past the edge")]
-    assert before.count("<g") == before.count("</g>")
+    # The groups around it: those that open before it and do not close again.
+    around: list[str] = []
+    for tag in re.findall(r"</?g\b[^>]*>", svg[: svg.index("past the edge")]):
+        if tag == "</g>":
+            around.pop()
+        else:
+            around.append(tag)
+    assert around and not any("clip-path" in tag for tag in around)
 
 
 def test_runs_are_drawn_at_their_own_size():

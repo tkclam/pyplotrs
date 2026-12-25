@@ -49,8 +49,16 @@ impl SceneBuilder {
 
     /// Open a group: children are transformed by `transform`, clipped to
     /// `clip` (in the group's own coordinates) and composited at `opacity`.
-    pub fn begin_group(&mut self, transform: Affine, clip: Option<ClipPath>, opacity: f32) {
+    /// `name` says what they are.
+    pub fn begin_group(
+        &mut self,
+        name: Option<String>,
+        transform: Affine,
+        clip: Option<ClipPath>,
+        opacity: f32,
+    ) {
         self.stack.push(Group {
+            name,
             transform,
             clip,
             opacity,
@@ -336,7 +344,7 @@ pub fn colored_line(
     let alpha = parts.iter().map(|(c, _)| c.a).max().unwrap_or(0);
     let grouped = parts.len() > 1 && (1..255).contains(&alpha);
     if grouped {
-        out.begin_group(Affine::IDENTITY, None, f32::from(alpha) / 255.0);
+        out.begin_group(None, Affine::IDENTITY, None, f32::from(alpha) / 255.0);
     }
     for (mut color, geometry) in parts {
         if grouped {

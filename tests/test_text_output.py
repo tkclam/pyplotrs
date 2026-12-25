@@ -54,9 +54,11 @@ def test_text_names_the_real_font():
         (" plain", "400", "normal"),
     ):
         at = _texts(svg)[text].attrib
-        assert at["font-family"].startswith("'Liberation Sans', ")
+        # The embedded font first, then the one it was made from.
+        embedded, real = at["font-family"].split(", ")[:2]
+        assert real == "'Liberation Sans'"
         assert (at["font-weight"], at["font-style"]) == (weight, style)
-        face = f"@font-face{{font-family:'Liberation Sans';font-weight:{weight};font-style:{style};"
+        face = f"@font-face{{font-family:{embedded};font-weight:{weight};font-style:{style};"
         assert svg.count(face) == 1
 
 
@@ -67,10 +69,11 @@ def test_every_character_has_its_own_position(text):
     assert xs == sorted(xs)
 
 
-def test_two_figures_share_no_ids():
-    ids = [set(re.findall(r' id="([^"]+)"', _svg(xlim=(0, hi)))) for hi in (1, 2, 1)]
-    assert ids[0] and not ids[0] & ids[1]
-    assert ids[0] == ids[2]  # the same figure gives the same file
-    svg = _svg(xlim=(0, 1))
-    used = set(re.findall(r'(?:url\(#|href="#)([^")]+)', svg))
-    assert used == ids[0]
+def test_two_figures_refer_to_different_ids():
+    """Ids are global in a web page. Those of the parts are names to read."""
+    figures = [_svg(xlim=(0, hi)) for hi in (1, 2, 1)]
+    used = [set(re.findall(r'(?:url\(#|href="#)([^")]+)', svg)) for svg in figures]
+    assert used[0] and not used[0] & used[1]
+    assert figures[0] == figures[2]  # the same figure gives the same file
+    given = set(re.findall(r' id="([^"]+)"', figures[0]))
+    assert used[0] == {i for i in given if not i.startswith("axes")}

@@ -11,9 +11,9 @@ use std::cell::{Cell, RefCell};
 use crate::scene::{Color, FontData, GlyphRun, PositionedGlyph};
 use kurbo::{BezPath, PathEl, Point};
 
-use crate::math::MathFonts;
 use crate::math::font::MathFont;
 use crate::math::tables::{self, Class, Style};
+use crate::math::{FaceStyle, MathFonts};
 
 const MIN_SIZE: f32 = 4.0;
 
@@ -324,6 +324,15 @@ struct Item {
     limits: Option<bool>,
 }
 
+fn item(class: Class, layout: Layout) -> Option<Item> {
+    Some(Item {
+        class,
+        layout,
+        space: false,
+        limits: None,
+    })
+}
+
 /// One body face, wrapped the same way the math font is so that an atom routed
 /// to it is measured from its own outlines. It carries no MATH table, which
 /// costs nothing: the only values read through it are the glyph id, advance and
@@ -396,11 +405,6 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The ambient body face — what upright atoms and `\text` runs are set in.
-    fn ambient(&self) -> &BodyFace<'a> {
-        &self.body[self.fonts.ambient().index()]
-    }
-
     /// Lay out the whole (math) source at `size`. Fails if it nests too deeply.
     pub fn layout(&self, size: f32) -> Result<Layout, String> {
         let items = self.parse_items(0, self.chars.len(), size, Style::Default, 0, false);
@@ -427,11 +431,14 @@ impl<'a> Engine<'a> {
                     size,
                 )
                 .or_else(|| self.symbol_glyph_box(body_ch, size))
-                .unwrap_or_else(|| self.math_glyph_box(tables::styled_char(ch, style), size)),
+                .unwrap_or_else(|| {
+                    // Copied text reads the same whichever face drew it.
+                    self.math_glyph_box(tables::styled_char(ch, style), body_ch, size)
+                }),
             tables::Placement::Math { ch, symbol } => symbol
                 .then(|| self.symbol_glyph_box(ch, size))
                 .flatten()
-                .unwrap_or_else(|| self.math_glyph_box(ch, size)),
+                .unwrap_or_else(|| self.math_glyph_box(ch, ch, size)),
         }
     }
 
@@ -440,8 +447,9 @@ impl<'a> Engine<'a> {
         self.plain_glyph_box(self.symbols.as_ref()?, ch, false, size)
     }
 
-    /// A glyph drawn from the math font, with its MATH-table metrics.
-    fn math_glyph_box(&self, ch: char, size: f32) -> Layout {
+    /// A glyph drawn from the math font, with its MATH-table metrics; it stands
+    /// for `text`.
+    fn math_glyph_box(&self, ch: char, text: char, size: f32) -> Layout {
         let (face, data) = self.math_face(ch);
         let primary = std::ptr::eq(data, self.fonts.math_font());
         let gid = face.glyph(ch).unwrap_or(0);
@@ -460,7 +468,7 @@ impl<'a> Engine<'a> {
             draws: vec![Draw::text(
                 0.0,
                 0.0,
-                single_glyph_run(data, gid, adv, size, ch),
+                single_glyph_run(data, gid, adv, size, text),
             )],
         }
     }
@@ -512,19 +520,58 @@ impl<'a> Engine<'a> {
         hb.finish()
     }
 
-    /// `\text{...}`: shaped body-font run, upright, kerned.
-    fn text_run(&self, s: &str, size: f32) -> Layout {
-        let font = self.ambient().data;
-        let run = crate::text::shape_text(font, s, size);
-        let w = crate::text::run_width(&run);
-        let vm = crate::text::font_vmetrics(font, size);
-        Layout {
-            width: w,
-            ascent: vm.ascent,
-            depth: vm.descent,
-            draws: vec![Draw::text(0.0, 0.0, run)],
-            ..Default::default()
+    /// `\text{...}`: a kerned run in a body face, like the text outside math.
+    fn text_run(&self, s: &str, face: FaceStyle, size: f32) -> Layout {
+        let font = self.body[face.index()].data;
+        let rtl = crate::bidi::starts_rtl(s);
+        shaped_text_layout(font, self.fonts.text_fallbacks, s, size, rtl)
+    }
+
+    /// `n` primes as a superscript. Fonts draw the character small and raised
+    /// already, so it keeps the full size and only its height is set here.
+    fn primes(&self, n: usize, size: f32) -> Layout {
+        let top = 0.32 * size;
+        let mut hb = Hbuild::new();
+        for _ in 0..n {
+            let prime = self.styled_glyph_box('′', Style::Rm, size);
+            let drop = prime.ascent - top;
+            hb.add(prime, drop);
         }
+        hb.depth = 0.0;
+        hb.finish()
+    }
+
+    /// The number of primes when `[lo, hi)` holds nothing else.
+    fn count_primes(&self, lo: usize, hi: usize) -> Option<usize> {
+        let (mut n, mut i) = (0, lo);
+        while i < hi {
+            let (name, next) = match self.chars[i] {
+                '\\' => self.read_command(i),
+                c => (c.to_string(), i + 1),
+            };
+            match name.as_str() {
+                "prime" | "'" | "′" => n += 1,
+                " " => {}
+                _ => return None,
+            }
+            i = next;
+        }
+        (n > 0).then_some(n)
+    }
+
+    /// The next argument, laid out, and where it ends.
+    fn argument(
+        &self,
+        i: usize,
+        hi: usize,
+        size: f32,
+        style: Style,
+        level: usize,
+        disp: bool,
+    ) -> (Layout, usize) {
+        let (lo, end, next) = self.read_arg(i, hi);
+        let items = self.parse_items(lo, end, size, style, level, disp);
+        (self.assemble(items, size, level), next)
     }
 
     // ---- parsing -------------------------------------------------------
@@ -560,7 +607,7 @@ impl<'a> Engine<'a> {
         disp: bool,
     ) -> Vec<Item> {
         let mut items: Vec<Item> = Vec::new();
-        let mut disp = disp;
+        let (mut disp, mut style) = (disp, style);
         let mut i = lo;
         while i < hi {
             let c = self.chars[i];
@@ -596,51 +643,53 @@ impl<'a> Engine<'a> {
                         i = nj;
                         continue;
                     }
-                    _ => {}
+                    _ => {
+                        if let Some(s) = tables::style_switch(&name) {
+                            style = s;
+                            i = nj;
+                            continue;
+                        }
+                    }
                 }
             }
-            if c == '^' || c == '_' {
+            if matches!(c, '^' | '_' | '\'' | '′') {
                 let (nucleus, ncls, nlim) = match items.pop() {
                     Some(it) => (it.layout, it.class, it.limits),
                     None => (Layout::empty(), Class::Ord, None),
                 };
-                let (mut sup, mut sub) = (None, None);
                 let (csize, clevel) = self.script_child(size, level);
-                let (arg_lo, arg_hi, ni) = self.read_arg(i + 1, hi);
-                let l = self.assemble(
-                    self.parse_items(arg_lo, arg_hi, csize, style, clevel, false),
-                    csize,
-                    clevel,
-                );
-                if c == '^' {
-                    sup = Some(l)
-                } else {
-                    sub = Some(l)
-                }
-                i = ni;
-                // optional second script of the other kind
-                let mut j = i;
-                while j < hi && self.chars[j] == ' ' {
-                    j += 1;
-                }
-                if j < hi && (self.chars[j] == '^' || self.chars[j] == '_') {
-                    let other = self.chars[j];
-                    let want_other =
-                        (other == '^' && sup.is_none()) || (other == '_' && sub.is_none());
-                    if want_other {
-                        let (a_lo, a_hi, nj) = self.read_arg(j + 1, hi);
-                        let l2 = self.assemble(
-                            self.parse_items(a_lo, a_hi, csize, style, clevel, false),
-                            csize,
-                            clevel,
-                        );
-                        if other == '^' {
-                            sup = Some(l2)
-                        } else {
-                            sub = Some(l2)
+                let (mut primes, mut sup, mut sub) = (0, None, None);
+                while i < hi {
+                    match self.chars[i] {
+                        ' ' => i += 1,
+                        '\'' | '′' if sup.is_none() => {
+                            primes += 1;
+                            i += 1;
                         }
-                        i = nj;
+                        '^' if sup.is_none() => {
+                            let (lo, end, next) = self.read_arg(i + 1, hi);
+                            if let Some(n) = self.count_primes(lo, end) {
+                                primes += n;
+                                i = next;
+                            } else {
+                                let (l, next) =
+                                    self.argument(i + 1, hi, csize, style, clevel, false);
+                                sup = Some(l);
+                                i = next;
+                            }
+                        }
+                        '_' if sub.is_none() => {
+                            let (l, next) = self.argument(i + 1, hi, csize, style, clevel, false);
+                            sub = Some(l);
+                            i = next;
+                        }
+                        _ => break,
                     }
+                }
+                if primes > 0 {
+                    let mut parts = vec![self.primes(primes, size)];
+                    parts.extend(sup);
+                    sup = Some(hcat(parts));
                 }
                 let use_lim = nlim.unwrap_or(ncls == Class::Op && disp);
                 let scripted = if use_lim {
@@ -648,12 +697,7 @@ impl<'a> Engine<'a> {
                 } else {
                     self.attach_scripts(nucleus, sup, sub, size)
                 };
-                items.push(Item {
-                    class: ncls,
-                    layout: scripted,
-                    space: false,
-                    limits: None,
-                });
+                items.extend(item(ncls, scripted));
                 continue;
             }
             let (item, ni) = self.parse_atom(i, hi, size, style, level, disp);
@@ -695,17 +739,39 @@ impl<'a> Engine<'a> {
         if c == '\\' {
             return self.parse_command(i, hi, size, style, level, disp);
         }
-        // literal character
-        let class = tables::char_class(c);
-        (
-            Some(Item {
-                class,
-                layout: self.styled_glyph_box(tables::literal_char(c), style, size),
-                space: false,
-                limits: None,
-            }),
-            i + 1,
-        )
+        if c == '~' {
+            let space = kern_layout(tables::space_em(" ").unwrap_or(0.0) * size);
+            return (item(Class::Ord, space), i + 1);
+        }
+        let (ch, class) = (tables::literal_char(c), tables::char_class(c));
+        (self.symbol_item(ch, class, style, size, disp), i + 1)
+    }
+
+    /// One character as an atom of `class`. Big operators (∑ ∫ ∏ …) are centered
+    /// on the math axis, enlarged in display style, and always drawn from the
+    /// math font — a text face has no variant chain to grow them with.
+    fn symbol_item(
+        &self,
+        ch: char,
+        class: Class,
+        style: Style,
+        size: f32,
+        disp: bool,
+    ) -> Option<Item> {
+        let layout = if class == Class::Op {
+            self.op_glyph(ch, size, disp)
+        } else {
+            self.styled_glyph_box(ch, style, size)
+        };
+        // Integrals default to side limits (\nolimits) even in display
+        // style, per LaTeX convention; \limits can still override.
+        let side = matches!(ch, '∫' | '∮' | '∬' | '∭' | '∯' | '∰');
+        Some(Item {
+            class,
+            layout,
+            space: false,
+            limits: side.then_some(false),
+        })
     }
 
     fn parse_command(
@@ -721,10 +787,20 @@ impl<'a> Engine<'a> {
         // structural commands
         match name.as_str() {
             "begin" => return self.parse_environment(j, hi, size, style, level, disp),
-            "frac" | "binom" | "tfrac" | "dfrac" => {
+            "frac" | "binom" | "tfrac" | "tbinom" | "dfrac" | "dbinom" | "cfrac" => {
                 let (n_lo, n_hi, j1) = self.read_arg(j, hi);
                 let (d_lo, d_hi, j2) = self.read_arg(j1, hi);
-                let (csize, clevel) = self.script_child(size, level);
+                // In display style both halves keep the full size.
+                let full = match name.as_bytes()[0] {
+                    b'd' | b'c' => true,
+                    b't' => false,
+                    _ => disp,
+                };
+                let (csize, clevel) = if full {
+                    (size, level)
+                } else {
+                    self.script_child(size, level)
+                };
                 let num = self.assemble(
                     self.parse_items(n_lo, n_hi, csize, style, clevel, false),
                     csize,
@@ -735,9 +811,9 @@ impl<'a> Engine<'a> {
                     csize,
                     clevel,
                 );
-                let bar = name == "frac" || name == "tfrac" || name == "dfrac";
+                let bar = !name.ends_with("binom");
                 let frac = self.make_fraction(num, den, bar, size);
-                if name == "binom" {
+                if !bar {
                     let delim = self.make_delim(frac, '(', ')', size);
                     return (
                         Some(Item {
@@ -819,18 +895,103 @@ impl<'a> Engine<'a> {
                 let (_d, jn) = self.read_delim(j, hi);
                 return (None, jn);
             }
-            "text" => {
-                let (lo, ghi, jn) = self.read_arg(j, hi);
-                let s: String = self.chars[lo..ghi].iter().collect();
+            "not" => {
+                // Negate the relation that follows, or strike it through.
+                while j < hi && self.chars[j] == ' ' {
+                    j += 1;
+                }
+                let (lo, end, next) = self.read_arg(j, hi);
+                let known = match self.chars[lo..end] {
+                    [] => return (None, next),
+                    [c] => Some((c, tables::char_class(c))),
+                    ['\\', ..] => tables::symbol(&self.read_command(lo).0),
+                    _ => None,
+                };
+                if let Some(ch) = known.and_then(|(ch, _)| tables::negated(ch)) {
+                    return (
+                        item(Class::Rel, self.styled_glyph_box(ch, style, size)),
+                        next,
+                    );
+                }
+                let (mut l, next) = self.argument(j, hi, size, style, level, disp);
+                let (cx, axis) = (l.width / 2.0, self.mf.axis_height(size));
+                let (dx, dy) = (size * 0.16, size * 0.38);
+                let stroke = (size * 0.055).max(0.5);
+                l.draws.push(stroke_poly(
+                    &[(cx - dx, dy - axis), (cx + dx, -dy - axis)],
+                    stroke,
+                    false,
+                ));
+                l.ascent = l.ascent.max(axis + dy);
+                l.depth = l.depth.max(dy - axis);
+                return (item(known.map_or(Class::Rel, |k| k.1), l), next);
+            }
+            // `\overset{a}{=}` stacks a small label on a symbol.
+            "overset" | "underset" | "stackrel" => {
+                let (csize, clevel) = self.script_child(size, level);
+                let (label, j1) = self.argument(j, hi, csize, style, clevel, false);
+                let (lo, end, j2) = self.read_arg(j1, hi);
+                let base = self.parse_items(lo, end, size, style, level, disp);
+                let class = match base[..] {
+                    _ if name == "stackrel" => Class::Rel,
+                    [ref only] => only.class,
+                    _ => Class::Ord,
+                };
+                let base = self.assemble(base, size, level);
+                let (over, under) = match name.as_str() {
+                    "underset" => (None, Some(label)),
+                    _ => (Some(label), None),
+                };
+                return (item(class, self.attach_limits(base, over, under, size)), j2);
+            }
+            // `\xrightarrow[under]{over}`: an arrow as long as its labels.
+            "xrightarrow" | "xleftarrow" => {
+                let (csize, clevel) = self.script_child(size, level);
+                let mut under = None;
+                if j < hi
+                    && self.chars[j] == '['
+                    && let Some(close) = (j..hi).find(|&p| self.chars[p] == ']')
+                {
+                    let items = self.parse_items(j + 1, close, csize, style, clevel, false);
+                    under = Some(self.assemble(items, csize, clevel));
+                    j = close + 1;
+                }
+                let (over, jn) = self.argument(j, hi, csize, style, clevel, false);
+                let labels = over.width.max(under.as_ref().map_or(0.0, |l| l.width));
+                let arrow = self.long_arrow(labels + size * 0.7, name == "xleftarrow", size);
+                let over = (over.width > 0.0).then_some(over);
                 return (
-                    Some(Item {
-                        class: Class::Ord,
-                        layout: self.text_run(&s, size),
-                        space: false,
-                        limits: None,
+                    item(Class::Rel, self.attach_limits(arrow, over, under, size)),
+                    jn,
+                );
+            }
+            "overbrace" | "underbrace" => {
+                let (content, jn) = self.argument(j, hi, size, style, level, disp);
+                let it = item(
+                    Class::Op,
+                    self.make_brace(content, name == "overbrace", size),
+                );
+                // Its scripts are the label on the brace, whatever the style.
+                return (
+                    it.map(|it| Item {
+                        limits: Some(true),
+                        ..it
                     }),
                     jn,
                 );
+            }
+            "underline" => {
+                let (mut l, jn) = self.argument(j, hi, size, style, level, disp);
+                let t = self.mf.radical_rule_thickness(size);
+                let y = l.depth + size * 0.12;
+                l.draws.push(fill_rect(0.0, y, l.width, y + t));
+                l.depth = y + t;
+                return (item(Class::Ord, l), jn);
+            }
+            "phantom" => {
+                let (mut l, jn) = self.argument(j, hi, size, style, level, disp);
+                l.draws.clear();
+                return (item(Class::Ord, l), jn);
             }
             // `\textcolor{#rrggbb}{...}` colors a sub-expression and `\colorbox{...}{...}`
             // puts a color behind it. Only hex is accepted here; Python resolves palette
@@ -882,6 +1043,26 @@ impl<'a> Engine<'a> {
             }
             _ => {}
         }
+        if let Some(face) = tables::text_face(&name, self.fonts.ambient()) {
+            let (lo, end, jn) = self.read_arg(j, hi);
+            let text = self.unescaped(lo, end);
+            return (item(Class::Ord, self.text_run(&text, face, size)), jn);
+        }
+        if let Some((em, class)) = tables::big_delimiter(&name) {
+            let (ch, jn) = self.read_delim(j, hi);
+            let axis = self.mf.axis_height(size);
+            return (
+                item(class, self.stretchy_delim(ch, size, em * size, axis)),
+                jn,
+            );
+        }
+        if let Some((left, right)) = tables::fences(&name) {
+            let (content, jn) = self.argument(j, hi, size, style, level, disp);
+            return (
+                item(Class::Inner, self.make_delim(content, left, right, size)),
+                jn,
+            );
+        }
         // accents
         if let Some((kind, wide)) = tables::accent(&name) {
             let (a_lo, a_hi, jn) = self.read_arg(j, hi);
@@ -902,15 +1083,17 @@ impl<'a> Engine<'a> {
         }
         // math alphabets (\mathbf ...) and \operatorname
         if let Some(sub_style) = tables::alphabet_style(&name) {
-            let (a_lo, a_hi, jn) = self.read_arg(j, hi);
+            // `\operatorname*` takes limits, plain `\operatorname` never does.
+            let starred = name == "operatorname" && j < hi && self.chars[j] == '*';
+            let (a_lo, a_hi, jn) = self.read_arg(j + starred as usize, hi);
             if name == "operatorname" {
-                let s: String = self.chars[a_lo..a_hi].iter().collect();
+                let s = self.unescaped(a_lo, a_hi);
                 return (
                     Some(Item {
                         class: Class::Op,
                         layout: self.upright_run(&s, size),
                         space: false,
-                        limits: None,
+                        limits: (!starred).then_some(false),
                     }),
                     jn,
                 );
@@ -949,37 +1132,14 @@ impl<'a> Engine<'a> {
                     class: Class::Op,
                     layout: self.upright_run(&name, size),
                     space: false,
-                    limits: None,
+                    limits: (!tables::takes_limits(&name)).then_some(false),
                 }),
                 j,
             );
         }
         // named symbols
         if let Some((ch, class)) = tables::symbol(&name) {
-            // Big operators (∑ ∫ ∏ …) are centered on the math axis, enlarged in
-            // display style, and always drawn from the math font — a text face
-            // has no variant chain to grow them with.
-            let layout = if class == Class::Op {
-                self.op_glyph(ch, size, disp)
-            } else {
-                self.styled_glyph_box(ch, style, size)
-            };
-            // Integrals default to side limits (\nolimits) even in display
-            // style, per LaTeX convention; \limits can still override.
-            let limits = if matches!(ch, '∫' | '∮' | '∬' | '∭' | '∯' | '∰') {
-                Some(false)
-            } else {
-                None
-            };
-            return (
-                Some(Item {
-                    class,
-                    layout,
-                    space: false,
-                    limits,
-                }),
-                j,
-            );
+            return (self.symbol_item(ch, class, style, size, disp), j);
         }
         // Unknown command: render its name upright, and remember that we did.
         self.unknown.borrow_mut().push(name.clone());
@@ -1524,6 +1684,23 @@ impl<'a> Engine<'a> {
         let s = (vink.y0 + vink.y1) / 2.0 - axis;
         let ascent = (vink.y1 - s).max(0.0);
         let depth = (s - vink.y0).max(0.0);
+        // Fonts build tall bars from pieces, which for a bar are plain rules.
+        if matches!(ch, '|' | '‖') && ascent + depth < 0.9 * target {
+            let t = self.mf.fraction_rule_thickness(size);
+            let half = target / 2.0;
+            let xs: &[f32] = if ch == '|' { &[0.5] } else { &[0.3, 0.7] };
+            let rule = |x: &f32| {
+                let x0 = x * adv - t / 2.0;
+                fill_rect(x0, -axis - half, x0 + t, half - axis)
+            };
+            return Layout {
+                width: adv,
+                ascent: half + axis,
+                depth: half - axis,
+                draws: xs.iter().map(rule).collect(),
+                ..Default::default()
+            };
+        }
         let draws = if vgid != gid {
             vec![Draw::fill(face.outline(vgid, size, 0.0, s))]
         } else {
@@ -1546,6 +1723,58 @@ impl<'a> Engine<'a> {
             ascent,
             depth,
             italic: 0.0,
+            draws,
+            ..Default::default()
+        }
+    }
+
+    /// A horizontal arrow of the given length, centered on the math axis.
+    fn long_arrow(&self, width: f32, left: bool, size: f32) -> Layout {
+        let (y, th) = (-self.mf.axis_height(size), (size * 0.055).max(0.5));
+        let (hw, hh) = (size * 0.2, size * 0.16);
+        // The labels keep clear of the round caps and the head.
+        let (tail, tip) = if left { (width, 0.0) } else { (0.0, width) };
+        let back = if left { hw } else { width - hw };
+        Layout {
+            width,
+            ascent: hh - y,
+            depth: 0.0,
+            draws: vec![
+                stroke_poly(&[(tail, y), (tip, y)], th, false),
+                stroke_poly(&[(back, y - hh), (tip, y), (back, y + hh)], th, false),
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// `content` under (or over) a horizontal curly brace.
+    fn make_brace(&self, content: Layout, over: bool, size: f32) -> Layout {
+        let (gap, r) = (size * 0.1, size * 0.13);
+        let w = content.width.max(4.0 * r);
+        // From the content outward: the brace's feet, its bar and its tip.
+        let (edge, out) = if over {
+            (-content.ascent - gap, -1.0)
+        } else {
+            (content.depth + gap, 1.0)
+        };
+        let at = |x: f32, h: f32| ((x) as f64, (edge + out * h * r) as f64);
+        let mut p = BezPath::new();
+        p.move_to(at(0.0, 0.0));
+        p.quad_to(at(0.0, 1.0), at(r, 1.0));
+        p.line_to(at(w / 2.0 - r, 1.0));
+        p.quad_to(at(w / 2.0, 1.0), at(w / 2.0, 2.0));
+        p.quad_to(at(w / 2.0, 1.0), at(w / 2.0 + r, 1.0));
+        p.line_to(at(w - r, 1.0));
+        p.quad_to(at(w, 1.0), at(w, 0.0));
+        let extent = gap + 2.0 * r;
+        let mut draws = Vec::new();
+        let (ascent, depth) = (content.ascent, content.depth);
+        place(&mut draws, content.draws, (w - content.width) / 2.0, 0.0);
+        draws.push(Draw::stroke(p, (size * 0.055).max(0.5)));
+        Layout {
+            width: w,
+            ascent: ascent + if over { extent } else { 0.0 },
+            depth: depth + if over { 0.0 } else { extent },
             draws,
             ..Default::default()
         }
@@ -1624,12 +1853,17 @@ impl<'a> Engine<'a> {
                 th,
                 false,
             )),
-            "dot" | "ddot" => {
+            "ring" => {
+                let r = ah * 0.5;
+                let ring = kurbo::Circle::new((cx as f64, y_mid as f64), r as f64);
+                strokes.push(Draw::stroke(kurbo::Shape::to_path(&ring, 0.01), th * 0.8));
+            }
+            "dot" | "ddot" | "dddot" => {
                 let r = th * 1.1;
-                let centers: &[f32] = if kind == "dot" {
-                    &[0.0]
-                } else {
-                    &[-aw * 0.26, aw * 0.26]
+                let centers: &[f32] = match kind {
+                    "dot" => &[0.0],
+                    "ddot" => &[-aw * 0.26, aw * 0.26],
+                    _ => &[-aw * 0.42, 0.0, aw * 0.42],
                 };
                 for &off in centers {
                     let dcx = cx + off;
@@ -1666,6 +1900,24 @@ impl<'a> Engine<'a> {
             k += 1;
         }
         (self.chars[j..k].iter().collect(), k)
+    }
+
+    /// The characters `[lo, hi)` as plain text: `\%` is a percent sign and `~` a
+    /// space.
+    fn unescaped(&self, lo: usize, hi: usize) -> String {
+        let mut out = String::new();
+        let mut i = lo;
+        while i < hi {
+            let c = self.chars[i];
+            if c == '\\' && i + 1 < hi && !self.chars[i + 1].is_ascii_alphanumeric() {
+                i += 1;
+                out.push(self.chars[i]);
+            } else {
+                out.push(if c == '~' { '\u{A0}' } else { c });
+            }
+            i += 1;
+        }
+        out
     }
 
     /// chars[i] == '{'; returns (inner_lo, inner_hi, after_close).
@@ -1721,8 +1973,12 @@ impl<'a> Engine<'a> {
             let (name, j) = self.read_command(i);
             return (tables::delimiter(&name).unwrap_or('.'), j);
         }
-        let c = self.chars[i];
-        (tables::delimiter(&c.to_string()).unwrap_or(c), i + 1)
+        let c = match self.chars[i] {
+            '<' => '⟨',
+            '>' => '⟩',
+            c => c,
+        };
+        (c, i + 1)
     }
 
     /// From after `\left<delim>`, find the matching `\right`, returning
@@ -1831,14 +2087,16 @@ fn kern_layout(w: f32) -> Layout {
 }
 
 /// A plain (non-math) span shaped with `font` and, per character, `fallbacks`.
-/// One draw per run; the band is the deepest of the faces used.
+/// One draw per run; the band is the deepest of the faces used. `rtl` is the
+/// direction of the label the span is part of.
 pub(crate) fn shaped_text_layout(
     font: &FontData,
     fallbacks: &[FontData],
     s: &str,
     size: f32,
+    rtl: bool,
 ) -> Layout {
-    let runs = crate::text::shape_with_fallback(font, fallbacks, s, size);
+    let runs = crate::text::shape_with_fallback(font, fallbacks, s, size, rtl);
     let w = runs.iter().map(crate::text::run_width).sum::<f32>();
     let mut ascent = 0.0f32;
     let mut depth = 0.0f32;
