@@ -15,6 +15,7 @@ import math
 import os
 import textwrap
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from . import _data, _frame, _legend
@@ -87,6 +88,7 @@ class Figure:
         self.suptitle: Label | None = None
         self._slots: list[tuple[Any, Span]] = []
         self._legend: _legend.LegendSpec | None = None
+        self._legend_ncols: int | None = None
 
     # -- building ------------------------------------------------------------------
 
@@ -168,13 +170,13 @@ class Figure:
         fontsize: float | None = None,
     ) -> None:
         """One legend for the labeled marks of every axes, in its own space
-        beside (``"right"``) or below (``"bottom"``) the plots."""
+        beside (``"right"``) or below (``"bottom"``) the plots. Without
+        ``ncols`` it takes as many columns as it needs to fit the page."""
         if loc not in ("right", "bottom"):
             raise ValueError(f"figure legend loc must be 'right' or 'bottom', got {loc!r}")
-        self._legend = _legend.LegendSpec(
-            "best", ncols or (1 if loc == "right" else 4), title, frameon, fontsize
-        )
+        self._legend = _legend.LegendSpec("best", ncols or 1, title, frameon, fontsize)
         self._legend_loc = loc
+        self._legend_ncols = ncols
 
     def colorbar(
         self,
@@ -355,6 +357,37 @@ class Figure:
             places.append(Place((x0, y0, x1 - x0, y1 - y0), cell))
         return places, (more_w, more_h)
 
+    def _fit_legend(
+        self, canvas: Canvas, items: list[_legend.Entry], room: tuple[float, float]
+    ) -> _legend.Box:
+        """Measure the figure legend, choosing how many columns it has unless
+        that was given: below the plots the most that fit across the page (up to
+        4), beside them the fewest that fit down it."""
+        assert self._legend is not None
+        beside = self._legend_loc == "right"
+        if self._legend_ncols is not None:
+            counts = [self._legend_ncols]
+        elif beside:
+            counts = list(range(1, len(items) + 1))
+        else:
+            counts = list(range(min(4, len(items)), 0, -1))
+        box = None
+        for n in counts:
+            trial = _legend.measure(canvas, items, replace(self._legend, ncols=n))
+            if box is not None and beside and trial.width > room[0]:
+                break  # more columns only trade one edge of the page for another
+            box = trial
+            if box.width <= room[0] and box.height <= room[1]:
+                break
+        assert box is not None
+        if box.width > room[0] or box.height > room[1]:
+            _data.warn(
+                f"the figure legend ({box.width:.0f} x {box.height:.0f} pt) does not fit on this "
+                f"{self.size[0]:.0f} x {self.size[1]:.0f} pt page; shorten its labels, give it a "
+                "smaller fontsize= or make the figure larger"
+            )
+        return box
+
     def _render(self, transparent: bool = False) -> Canvas:
         w, h = self.size
         th = self.theme
@@ -384,7 +417,7 @@ class Figure:
                         seen.add(plain(label))
                         items.append((label, key))
             if items:
-                legend_box = _legend.measure(canvas, items, self._legend)
+                legend_box = self._fit_legend(canvas, items, (right - left, bottom - top))
                 if self._legend_loc == "right":
                     right -= legend_box.width + LEGEND_GAP
                 else:
@@ -424,7 +457,9 @@ class Figure:
                 lx = w - OUTER - legend_box.width
                 ly = (grid_top + grid_bottom - legend_box.height) / 2
             else:
-                lx = (grid_left + grid_right - legend_box.width) / 2
+                middle = (grid_left + grid_right) / 2  # of the plots, if there is room
+                lx = _frame.within(middle, legend_box.width, (OUTER, w - OUTER))
+                lx -= legend_box.width / 2
                 ly = h - OUTER - legend_box.height
             _legend.draw(canvas, legend_box, lx, ly)
         return canvas

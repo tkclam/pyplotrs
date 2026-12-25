@@ -88,3 +88,48 @@ def test_rich_titles_wrap_in_their_styles():
     ax.set(title=pp.rich("Effect of ", pp.bold("optogenetic silencing", color="C3"), TITLE[31:]))
     assert TITLE in text_of(fig)
     assert not off_page(fig)
+
+
+# -- figure legends -----------------------------------------------------------------
+
+
+def many(n, label):
+    fig, ax = pp.subplots()
+    for i in range(n):
+        ax.line([0, 1], [0, i], label=label.format(i))
+    return fig
+
+
+@pytest.mark.parametrize(
+    ("loc", "n", "label"),
+    [
+        ("bottom", 4, "a rather long condition label {}"),
+        ("bottom", 6, "condition {}"),
+        ("right", 20, "cond {}"),
+        ("right", 24, "c {}"),
+    ],
+)
+def test_figure_legends_choose_columns_that_fit(loc, n, label):
+    fig = many(n, label)
+    fig.legend(loc)
+    assert not off_page(fig) and not collisions(fig)
+    assert all(label.format(i) in text_of(fig) for i in range(n))
+
+
+def test_a_short_figure_legend_stays_in_one_row_or_column():
+    fig = many(3, "c{}")
+    fig.legend("bottom")
+    assert len({find(fig, f"c{i}").corners[3][1] for i in range(3)}) == 1
+    fig.legend("right")
+    assert len({find(fig, f"c{i}").corners[3][0] for i in range(3)}) == 1
+
+
+def test_a_figure_legend_that_cannot_fit_warns():
+    fig = many(4, "an awfully long label that says far too much for the page it is on {}")
+    fig.legend("bottom")
+    with pytest.warns(UserWarning, match="figure legend .* does not fit"):
+        fig._render()
+    fig = many(8, "condition {}")
+    fig.legend("bottom", ncols=8)  # asked for, so kept
+    with pytest.warns(UserWarning, match="figure legend .* does not fit"):
+        fig._render()
