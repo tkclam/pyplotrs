@@ -395,7 +395,18 @@ impl Scene {
     /// its baseline at `y`.
     #[pyo3(signature = (x, y, s, size, color, *, bold=false, italic=false))]
     #[allow(clippy::too_many_arguments)]
-    fn text(&mut self, x: f64, y: f64, s: &str, size: f64, color: Rgba, bold: bool, italic: bool) {
+    fn text(
+        &mut self,
+        x: f64,
+        y: f64,
+        s: &str,
+        size: f64,
+        color: Rgba,
+        bold: bool,
+        italic: bool,
+    ) -> PyResult<()> {
+        let size = crate::convert::size("font size", size)?;
+        rect("text position", (x, y, 0.0, 0.0))?;
         let fonts = self.fonts.math(face(bold, italic));
         let (nodes, _) = math::render(
             &fonts,
@@ -404,17 +415,21 @@ impl Scene {
             x as f32,
             y as f32,
             crate::convert::color(color),
-        );
+        )
+        .map_err(value_err)?;
         for node in nodes {
             self.builder.push(node);
         }
+        Ok(())
     }
 
     /// `(width, ascent, depth)` of `s` in points.
     #[pyo3(signature = (s, size, *, bold=false, italic=false))]
-    fn measure(&self, s: &str, size: f64, bold: bool, italic: bool) -> (f64, f64, f64) {
-        let (w, a, d) = math::measure(&self.fonts.math(face(bold, italic)), s, size as f32);
-        (w as f64, a as f64, d as f64)
+    fn measure(&self, s: &str, size: f64, bold: bool, italic: bool) -> PyResult<(f64, f64, f64)> {
+        let size = crate::convert::size("font size", size)?;
+        let (w, a, d) = math::measure(&self.fonts.math(face(bold, italic)), s, size as f32)
+            .map_err(value_err)?;
+        Ok((w as f64, a as f64, d as f64))
     }
 
     /// The body font's `(ascent, descent, underline_offset, underline_width,

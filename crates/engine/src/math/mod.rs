@@ -196,13 +196,18 @@ fn split_segments(s: &str) -> Vec<(bool, String)> {
     segs
 }
 
-fn build_layout(fonts: &MathFonts, s: &str, size: f32) -> Layout {
+fn build_layout(fonts: &MathFonts, s: &str, size: f32) -> Result<Layout, String> {
     let ambient = fonts.face(fonts.ambient);
     let mf = MathFont::new(&fonts.math.data[..], fonts.math.index);
     let segs = split_segments(s);
     // Fast path: no math at all -> one shaped body run (kept kerned/editable).
     if !s.contains('$') || mf.is_none() {
-        return layout::shaped_text_layout(ambient, fonts.text_fallbacks, s, size);
+        return Ok(layout::shaped_text_layout(
+            ambient,
+            fonts.text_fallbacks,
+            s,
+            size,
+        ));
     }
     let mf = mf.unwrap();
     let fallback = fonts
@@ -215,7 +220,7 @@ fn build_layout(fonts: &MathFonts, s: &str, size: f32) -> Layout {
         }
         if is_math {
             let engine = layout::Engine::new(&mf, fallback.as_ref(), fonts, &seg);
-            parts.push(engine.layout(size));
+            parts.push(engine.layout(size)?);
         } else {
             parts.push(layout::shaped_text_layout(
                 ambient,
@@ -225,11 +230,11 @@ fn build_layout(fonts: &MathFonts, s: &str, size: f32) -> Layout {
             ));
         }
     }
-    if parts.len() == 1 {
+    Ok(if parts.len() == 1 {
         parts.pop().unwrap()
     } else {
         layout::hcat(parts)
-    }
+    })
 }
 
 /// TeX command names in `s` that the engine does not implement.
@@ -259,10 +264,14 @@ pub fn unknown_commands(fonts: &MathFonts, s: &str, size: f32) -> Vec<String> {
     out
 }
 
-/// Measure `s` at `size`, returning `(width, ascent, depth)` in points.
-pub fn measure(fonts: &MathFonts, s: &str, size: f32) -> (f32, f32, f32) {
-    let l = build_layout(fonts, s, size);
-    (l.width, l.ascent, l.depth)
+/// Width, ascent and depth in points.
+pub type Metrics = (f32, f32, f32);
+
+/// Measure `s` at `size`, returning `(width, ascent, depth)` in points. Fails on
+/// math that nests too deeply to lay out.
+pub fn measure(fonts: &MathFonts, s: &str, size: f32) -> Result<Metrics, String> {
+    let l = build_layout(fonts, s, size)?;
+    Ok((l.width, l.ascent, l.depth))
 }
 
 /// Lay out `s` with its left edge at `x` and baseline at `baseline`, returning
@@ -274,8 +283,8 @@ pub fn render(
     x: f32,
     baseline: f32,
     color: Color,
-) -> (Vec<Node>, (f32, f32, f32)) {
-    let l = build_layout(fonts, s, size);
+) -> Result<(Vec<Node>, Metrics), String> {
+    let l = build_layout(fonts, s, size)?;
     let metrics = (l.width, l.ascent, l.depth);
     let mut nodes = Vec::with_capacity(l.draws.len());
     for d in l.draws {
@@ -314,7 +323,7 @@ pub fn render(
             }
         }
     }
-    (nodes, metrics)
+    Ok((nodes, metrics))
 }
 
 #[cfg(test)]
@@ -323,6 +332,41 @@ mod tests {
     use kurbo::Shape;
 
     const BLACK: Color = Color::rgba(0, 0, 0, 255);
+
+    fn measure(fonts: &MathFonts, s: &str, size: f32) -> Metrics {
+        super::measure(fonts, s, size).unwrap()
+    }
+
+    fn render(
+        fonts: &MathFonts,
+        s: &str,
+        size: f32,
+        x: f32,
+        baseline: f32,
+        color: Color,
+    ) -> (Vec<Node>, Metrics) {
+        super::render(fonts, s, size, x, baseline, color).unwrap()
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error_not_a_crash() {
+        let f = faces();
+        let fonts = fonts(&f);
+        for (open, close) in [
+            ("{", "}"),
+            ("{", ""),
+            ("x^{", "}"),
+            ("\\sqrt{", "}"),
+            ("\\left(", "\\right)"),
+            ("\\begin{matrix}", "\\end{matrix}"),
+        ] {
+            let nested = |n: usize| format!("${}x{}$", open.repeat(n), close.repeat(n));
+            assert!(super::measure(&fonts, &nested(20), 10.0).is_ok(), "{open}");
+            let err = super::measure(&fonts, &nested(20_000), 10.0).unwrap_err();
+            assert!(err.contains("nest"), "{err}");
+            unknown_commands(&fonts, &nested(20_000), 10.0);
+        }
+    }
 
     /// The bundled math font plus all four Liberation Sans faces, in the order
     /// [`MathFonts::new`] wants them.
@@ -396,7 +440,7 @@ mod tests {
     fn radical_rule_connects_to_surd() {
         let f = faces();
         for expr in ["$\\sqrt{x}$", "$\\sqrt{\\frac{a+b}{2}}$"] {
-            let l = build_layout(&fonts(&f), expr, 24.0);
+            let l = build_layout(&fonts(&f), expr, 24.0).unwrap();
             // Collect filled-path bounding boxes (surd outline + rule rect).
             let mut boxes: Vec<kurbo::Rect> = Vec::new();
             for d in &l.draws {

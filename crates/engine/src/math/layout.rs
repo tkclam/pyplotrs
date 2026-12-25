@@ -6,7 +6,7 @@
 //! *baseline shift* `dy` (positive = lower). Everything is driven by the
 //! OpenType MATH constants exposed by [`crate::math::font::MathFont`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::scene::{Color, FontData, GlyphRun, PositionedGlyph};
 use kurbo::{BezPath, PathEl, Point};
@@ -16,6 +16,10 @@ use crate::math::font::MathFont;
 use crate::math::tables::{self, Class, Style};
 
 const MIN_SIZE: f32 = 4.0;
+
+/// How deep groups, delimiters and environments may nest. The parser recurses
+/// into each, so without a limit a long run of braces overflows the stack.
+const MAX_DEPTH: usize = 64;
 
 /// A one-glyph text run — the draw primitive behind every math atom that is a
 /// plain glyph rather than a grown or assembled one.
@@ -344,6 +348,9 @@ pub struct Engine<'a> {
     /// TeX commands not recognized, in source order. They are typeset as their
     /// letters; the list lets the caller warn about them.
     unknown: RefCell<Vec<String>>,
+    /// How many `parse_items` calls are active, and whether one was refused.
+    depth: Cell<usize>,
+    too_deep: Cell<bool>,
 }
 
 impl<'a> Engine<'a> {
@@ -371,6 +378,8 @@ impl<'a> Engine<'a> {
             fallback: fallback.map(|(f, d)| (f, *d)),
             chars: src.chars().collect(),
             unknown: RefCell::new(Vec::new()),
+            depth: Cell::new(0),
+            too_deep: Cell::new(false),
         }
     }
 
@@ -392,10 +401,13 @@ impl<'a> Engine<'a> {
         &self.body[self.fonts.ambient().index()]
     }
 
-    /// Lay out the whole (math) source at `size`.
-    pub fn layout(&self, size: f32) -> Layout {
+    /// Lay out the whole (math) source at `size`. Fails if it nests too deeply.
+    pub fn layout(&self, size: f32) -> Result<Layout, String> {
         let items = self.parse_items(0, self.chars.len(), size, Style::Default, 0, false);
-        self.assemble(items, size, 0)
+        if self.too_deep.get() {
+            return Err(format!("math may nest at most {MAX_DEPTH} levels deep"));
+        }
+        Ok(self.assemble(items, size, 0))
     }
 
     // ---- glyph boxes ---------------------------------------------------
@@ -518,6 +530,27 @@ impl<'a> Engine<'a> {
     // ---- parsing -------------------------------------------------------
 
     fn parse_items(
+        &self,
+        lo: usize,
+        hi: usize,
+        size: f32,
+        style: Style,
+        level: usize,
+        disp: bool,
+    ) -> Vec<Item> {
+        if self.depth.get() >= MAX_DEPTH {
+            self.too_deep.set(true);
+        }
+        if self.too_deep.get() {
+            return Vec::new();
+        }
+        self.depth.set(self.depth.get() + 1);
+        let items = self.parse_sequence(lo, hi, size, style, level, disp);
+        self.depth.set(self.depth.get() - 1);
+        items
+    }
+
+    fn parse_sequence(
         &self,
         lo: usize,
         hi: usize,
