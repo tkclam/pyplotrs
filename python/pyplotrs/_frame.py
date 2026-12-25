@@ -19,6 +19,7 @@ from . import scales as _scales
 from ._axis import Axis, Range, Ticks, join
 from ._canvas import Canvas, Extent, HAlign
 from ._data import warn
+from ._legend import Rect
 from .artists import Artist, Mappable, View, WedgeLabel
 from .colormaps import Colormap
 from .norms import BoundaryNorm, Norm
@@ -44,8 +45,6 @@ MINOR_TICK = 0.6  # minor tick length relative to major
 BREAK_GAP = 5.0  # between the pieces of a broken axis
 BREAK_MARK = 3.0  # half-length of a break mark across its spine
 REACH = 4.0  # how far a title or axis label may stick out of its cell
-
-Rect = tuple[float, float, float, float]  # x, y, width, height
 
 
 @dataclass

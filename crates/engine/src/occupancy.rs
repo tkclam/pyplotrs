@@ -164,7 +164,12 @@ fn run_box(run: &GlyphRun) -> Rect {
 
 /// The length of the segment `a`-`b` inside `r` (Liang-Barsky clipping).
 fn length_inside(a: Point, b: Point, r: Rect) -> f64 {
-    if empty(r) || !(a.is_finite() && b.is_finite()) {
+    // Most segments are nowhere near, which costs no division to find out.
+    let beside = (a.x < r.x0 && b.x < r.x0)
+        || (a.x > r.x1 && b.x > r.x1)
+        || (a.y < r.y0 && b.y < r.y0)
+        || (a.y > r.y1 && b.y > r.y1);
+    if beside || empty(r) || !(a.is_finite() && b.is_finite()) {
         return 0.0;
     }
     let d = b - a;

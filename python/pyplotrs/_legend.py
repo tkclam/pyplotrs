@@ -27,6 +27,8 @@ LOCATIONS = (
 _KEY_W, _KEY_GAP, _COL_GAP, _PAD, _INSET = 2.75, 0.625, 1.5, 0.75, 0.75
 _CLEAR = 1.5  # kept free around a legend placed by "best"
 
+Rect = tuple[float, float, float, float]  # x, y, width, height
+
 
 @dataclass
 class LegendSpec:
@@ -171,12 +173,8 @@ def draw(canvas: Canvas, box: Box, x: float, y: float) -> None:
         left += col_w + col_gap
 
 
-def place(
-    canvas: Canvas, box: Box, loc: str, plot: tuple[float, float, float, float], since: int
-) -> tuple[float, float]:
-    """The top-left corner for a legend inside ``plot`` (x, y, w, h). "best"
-    is where it hides the least of what was drawn after the first ``since``
-    nodes of the scene."""
+def spots(box: Box, plot: Rect) -> dict[str, tuple[float, float]]:
+    """The top-left corner of a legend inside ``plot``, for each location."""
     x, y, w, h = plot
     inset = _INSET * box.size
     left, right = x + inset, x + w - inset - box.width
@@ -186,12 +184,7 @@ def place(
         left = right = hmid
     if bottom < top:
         top = bottom = vmid
-    if box.width > w or box.height > h:
-        warn(
-            f"this legend ({box.width:.0f} x {box.height:.0f} pt) is larger than its plot "
-            f"({w:.0f} x {h:.0f} pt); use fig.legend(), a smaller fontsize= or a larger figure"
-        )
-    spots = {
+    return {
         "upper right": (right, top),
         "upper left": (left, top),
         "lower left": (left, bottom),
@@ -202,15 +195,28 @@ def place(
         "center right": (right, vmid),
         "center": (hmid, vmid),
     }
+
+
+def place(canvas: Canvas, box: Box, loc: str, plot: Rect, since: int) -> tuple[float, float]:
+    """The top-left corner for a legend inside ``plot``. "best" is where it
+    hides the least of what was drawn after the first ``since`` nodes of the
+    scene."""
+    _, _, w, h = plot
+    if box.width > w or box.height > h:
+        warn(
+            f"this legend ({box.width:.0f} x {box.height:.0f} pt) is larger than its plot "
+            f"({w:.0f} x {h:.0f} pt); use fig.legend(), a smaller fontsize= or a larger figure"
+        )
+    at = spots(box, plot)
     if loc != "best":
-        return spots[loc]
+        return at[loc]
     grown = [
         (sx - _CLEAR, sy - _CLEAR, box.width + 2 * _CLEAR, box.height + 2 * _CLEAR)
-        for sx, sy in spots.values()
+        for sx, sy in at.values()
     ]
     hidden = canvas.scene.hidden(since, grown)
     # Ties go to the first spot. Where every spot hides something, the ones
     # away from the corners, and most of all the middle, must be clearly better.
-    dislike = {"center": 1.5, **dict.fromkeys(list(spots)[4:8], 1.1)}
-    cost = {name: c * dislike.get(name, 1.0) for name, c in zip(spots, hidden, strict=True)}
-    return spots[min(cost, key=lambda name: cost[name])]
+    dislike = {"center": 1.5, **dict.fromkeys(list(at)[4:8], 1.1)}
+    cost = {name: c * dislike.get(name, 1.0) for name, c in zip(at, hidden, strict=True)}
+    return at[min(cost, key=lambda name: cost[name])]

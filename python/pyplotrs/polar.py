@@ -13,12 +13,14 @@ import copy
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from itertools import pairwise
+from typing import Any, Literal, NamedTuple
 
 from . import _core, _legend
 from . import _data as data
 from ._canvas import Canvas, check_linestyle, check_marker
 from ._frame import ANY, Layout, Place, Rooms, draw_artists, draw_title, measure_title
+from ._legend import Rect
 from .artists import Artist, Band, Line, Scatter, View
 from .axes import AxesBase, Color
 from .scales import nice_ticks
@@ -39,6 +41,105 @@ class _PolarMark:
     r: Any
 
 
+Disc = tuple[float, float, float]  # center and radius
+
+
+class _AngleLabel(NamedTuple):
+    text: str
+    cos: float
+    sin: float
+    width: float
+    height: float
+
+    def box(self, disc: Disc, gap: float) -> Rect:
+        """Where the label stands, ``gap`` outside the disc."""
+        cx, cy, radius = disc
+        w, h = self.width, self.height
+        out = radius + gap + w / 2 * abs(self.cos) + h / 2 * abs(self.sin)
+        return cx + out * self.cos - w / 2, cy - out * self.sin - h / 2, w, h
+
+
+def _touch(a: Rect, b: Rect, gap: float) -> bool:
+    return (
+        a[0] < b[0] + b[2] + gap
+        and b[0] < a[0] + a[2] + gap
+        and a[1] < b[1] + b[3] + gap
+        and b[1] < a[1] + a[3] + gap
+    )
+
+
+def _reach(box: Rect, x: float, y: float) -> float:
+    """The distance from ``(x, y)`` to the farthest corner of ``box``."""
+    left, top, w, h = box
+    return math.hypot(max(x - left, left + w - x), max(y - top, top + h - y))
+
+
+def _fit_disc(
+    labels: list[_AngleLabel], rect: Rect, gap: float, legend: _legend.Box | None
+) -> tuple[Disc, tuple[float, float] | None]:
+    """The largest disc that fits in ``rect`` with its angle labels, and where
+    the legend goes if it is to stand in a corner. The disc then moves aside,
+    and shrinks if it must, to leave that corner free."""
+    x, y, w, h = rect
+    full = min(w, h) / 2
+    for lab in labels:
+        c, s = abs(lab.cos), abs(lab.sin)
+        off = gap + lab.width / 2 * c + lab.height / 2 * s
+        if c > 1e-9:
+            full = min(full, (w / 2 - lab.width / 2 - off * c) / c)
+        if s > 1e-9:
+            full = min(full, (h / 2 - lab.height / 2 - off * s) / s)
+    full = max(full, 1.0)
+    centered = (x + w / 2, y + h / 2, full)
+    if legend is None:
+        return centered, None
+    corners = ("upper right", "upper left", "lower left", "lower right")
+    spots = _legend.spots(legend, rect)
+    loc = legend.spec.loc
+    best: tuple[float, float, Disc, tuple[float, float]] | None = None
+    for name in corners if loc == "best" else {loc}.intersection(corners):
+        keep_out = (*spots[name], legend.width, legend.height)
+        away = (1 if "left" in name else -1, 1 if "upper" in name else -1)
+        for step in range(21):
+            radius = full * (1 - 0.02 * step)
+            found = _beside(labels, rect, gap, keep_out, away, radius)
+            if found:
+                shift, disc = found
+                if best is None or (radius, -shift) > best[:2]:
+                    best = (radius, -shift, disc, spots[name])
+                break
+    return (best[2], best[3]) if best else (centered, None)
+
+
+def _beside(
+    labels: list[_AngleLabel],
+    rect: Rect,
+    gap: float,
+    keep_out: Rect,
+    away: tuple[int, int],
+    radius: float,
+) -> tuple[float, Disc] | None:
+    """A disc of ``radius`` in ``rect`` that is clear of ``keep_out``, as near
+    to the middle as possible: how far it moved ``away``, and the disc."""
+    x, y, w, h = rect
+    boxes = [lab.box((0.0, 0.0, radius), gap) for lab in labels]
+    slack = (
+        w / 2 - max([radius, *(max(-b[0], b[0] + b[2]) for b in boxes)]),
+        h / 2 - max([radius, *(max(-b[1], b[1] + b[3]) for b in boxes)]),
+    )
+    left, top, kw, kh = keep_out
+    for i in range(9):
+        t = i / 8
+        cx = x + w / 2 + away[0] * t * slack[0]
+        cy = y + h / 2 + away[1] * t * slack[1]
+        near = math.hypot(max(left - cx, 0, cx - left - kw), max(top - cy, 0, cy - top - kh))
+        if near >= radius + gap and not any(
+            _touch((b[0] + cx, b[1] + cy, b[2], b[3]), keep_out, gap / 2) for b in boxes
+        ):
+            return t, (cx, cy, radius)
+    return None
+
+
 @dataclass(kw_only=True)
 class _Plan(Layout):
     rlim: tuple[float, float]
@@ -56,7 +157,7 @@ class PolarAxes(AxesBase):
         self._thetagrids = [i * 45.0 for i in range(8)]
         self._zero = 0.0
         self._direction = 1
-        self._rlabel = 22.5
+        self._rlabel: float | None = None  # where the data leave room
 
     def _mark(self, artist: Artist, theta: Any, r: Any, label: Any, zorder: float) -> Any:
         name = "fill" if isinstance(artist, Band) else type(artist).__name__.lower()
@@ -151,7 +252,7 @@ class PolarAxes(AxesBase):
         ``rticks`` and ``thetagrids`` (degrees) place grid lines; ``theta_zero``
         is ``"E"``, ``"N"``, ``"W"``, ``"S"`` or radians; ``theta_direction`` is
         1 (counter-clockwise) or -1; ``rlabel_angle`` is where radial labels
-        sit, in degrees."""
+        sit, in degrees (by default where they cover the least data)."""
         self._set_title(title, title_loc, letter)
         if rmin is not None:
             self._rmin = float(rmin)
@@ -210,21 +311,15 @@ class PolarAxes(AxesBase):
 
     def _draw(self, canvas: Canvas, plan: _Plan, place: Place) -> None:
         th = canvas.theme
-        x, y, w, h = rect = place.plot
-        cx, cy = x + w / 2, y + h / 2
-        size = th.tick_label_size
-        gap = size * 0.5
-        labels = [(self._angle(math.radians(d)), f"{d:g}°") for d in self._thetagrids]
-        radius = min(w, h) / 2
-        for a, lab in labels:  # shrink until the angle labels fit
-            e = canvas.measure(lab, size)
-            ca, sa = abs(math.cos(a)), abs(math.sin(a))
-            off = gap + e.width / 2 * ca + e.height / 2 * sa
-            if ca > 1e-9:
-                radius = min(radius, (w / 2 - e.width / 2 - off * ca) / ca)
-            if sa > 1e-9:
-                radius = min(radius, (h / 2 - e.height / 2 - off * sa) / sa)
-        radius = max(radius, 1.0)
+        rect, size = place.plot, th.tick_label_size
+        labels = []
+        for d in self._thetagrids:
+            e = canvas.measure(f"{d:g}°", size)
+            a = self._angle(math.radians(d))
+            labels.append(_AngleLabel(f"{d:g}°", math.cos(a), math.sin(a), e.width, e.height))
+        items = _legend.entries(self._artists) if self._legend else []
+        box = _legend.measure(canvas, items, self._legend) if self._legend and items else None
+        (cx, cy, radius), corner = _fit_disc(labels, rect, size / 2, box)
         rmin, rmax = plan.rlim
         k = radius / ((rmax - rmin) or 1.0)
         # Data are drawn in a unit frame: x = (r - rmin) cos(a), y = (r - rmin) sin(a).
@@ -274,20 +369,52 @@ class PolarAxes(AxesBase):
                     art.xs, art.ys = xs, ys
                     draw_artists(canvas, [art], view)
 
-        for a, lab in labels:
-            e = canvas.measure(lab, size)
-            out = radius + gap + e.width / 2 * abs(math.cos(a)) + e.height / 2 * abs(math.sin(a))
-            canvas.text(
-                cx + out * math.cos(a), cy - out * math.sin(a), lab, size, ha="center", va="center"
-            )
-        ra = self._angle(math.radians(self._rlabel))
-        for v, lab in rgrid:
-            rr = (v - rmin) * k
-            canvas.text(cx + rr * math.cos(ra) + 2, cy - rr * math.sin(ra), lab, size)
+        rings = [((v - rmin) * k, s) for v, s in rgrid]
+        self._draw_radii(canvas, rings, (cx, cy, radius), since)
+        for lab in labels:
+            x, y, w, h = lab.box((cx, cy, radius), size / 2)
+            canvas.text(x + w / 2, y + h / 2, lab.text, size, ha="center", va="center")
         draw_title(canvas, self, plan, place, rect)
-        if self._legend is not None:
-            items = _legend.entries(self._artists)
-            if items:
-                box = _legend.measure(canvas, items, self._legend)
-                at = _legend.place(canvas, box, self._legend.loc, rect, since)
-                _legend.draw(canvas, box, *at)
+        if self._legend and box:
+            at = corner or _legend.place(canvas, box, self._legend.loc, rect, since)
+            _legend.draw(canvas, box, *at)
+
+    def _draw_radii(
+        self, canvas: Canvas, rings: list[tuple[float, str]], disc: Disc, since: int
+    ) -> None:
+        """Label the circles, each just outside its own, along the angle where
+        that hides the least of what was drawn after node ``since``."""
+        th, (cx, cy, radius) = canvas.theme, disc
+        size = th.tick_label_size
+
+        def along(degrees: float) -> list[tuple[str, Rect]]:
+            a = self._angle(math.radians(degrees))
+            c, s = math.cos(a), math.sin(a)
+            out: list[tuple[str, Rect]] = []
+            for r, text in rings:
+                e = canvas.measure(text, size)
+                x = cx + r * c + (2.0 if c > -1e-9 else -2.0 - e.width)
+                y = cy - r * s - (e.ascent if s > -1e-9 else 0.0)
+                out.append((text, (x, y, e.width, e.ascent)))
+            # One that reaches past the rim would run into the angle labels.
+            inside = [(t, b) for t, b in out if _reach(b, cx, cy) <= radius] or out[-1:]
+            for n in range(1, len(inside)):  # every n-th, so that they do not touch
+                some = inside[n - 1 :: n]
+                if not any(_touch(a, b, 2.0) for (_, a), (_, b) in pairwise(some)):
+                    return some
+            return inside[-1:]
+
+        if self._rlabel is not None:
+            chosen = along(self._rlabel)
+        else:
+            grid = sorted({d % 360 for d in self._thetagrids}) or [0.0]
+            middles = [(a + b) / 2 for a, b in pairwise([*grid, grid[0] + 360])]
+            tried = [along(d) for d in middles[:: math.ceil(len(middles) / 8)]]
+            boxes = [b for labels in tried for _, b in labels]
+            hidden = iter(canvas.scene.hidden(since, boxes))
+            cost = [sum(next(hidden) for _ in labels) for labels in tried]
+            chosen = tried[cost.index(min(cost))]
+        r, g, b, _ = th.background
+        for text, (x, y, w, h) in chosen:
+            canvas.rects([x - 1], [y - 1], [x + w + 1], [y + h + 1], fill=(r, g, b, 190))
+            canvas.text(x, y + h, text, size)
