@@ -14,7 +14,7 @@ import math
 from array import array
 from collections.abc import Callable, Sequence, Sized
 from itertools import pairwise
-from numbers import Real
+from numbers import Integral, Real
 from typing import TYPE_CHECKING, Any, Literal
 
 from . import _core
@@ -821,7 +821,7 @@ class Axes(AxesBase):
         if interpolation not in ("auto", "nearest"):
             raise ValueError(f"interpolation must be 'auto' or 'nearest', got {interpolation!r}")
         nearest = interpolation == "nearest"
-        rgb = _rgb_image(z)
+        rgb = _rgb_image(z, alpha)
         if rgb is not None:
             buf, w, h = rgb
             ext = extent or _default_extent(w, h, origin)
@@ -1875,36 +1875,55 @@ def _grid_args(
     return out[0], out[1], values, w, h, False
 
 
-def _rgb_image(z: Any) -> tuple[bytes, int, int] | None:
-    """``(rgba, w, h)`` if ``z`` is an ``(h, w, 3|4)`` image, else None."""
-    shape = getattr(z, "shape", None)
-    if shape is not None:
-        if len(shape) != 3:
+def _rgb_image(z: Any, alpha: float) -> tuple[bytes, int, int] | None:
+    """``(rgba, w, h)`` if ``z`` is an ``(h, w, 3|4)`` image, else None. Pixels
+    with a missing channel are transparent."""
+    if getattr(z, "shape", None) is not None:
+        if len(z.shape) != 3:
             return None
-        h, w, c = shape
-        flat = z.reshape(-1)
-        is_float = getattr(z.dtype, "kind", "") == "f"
-        vals = (flat * 255.0 if is_float else flat).clip(0, 255).astype("uint8").tolist()
-    else:
-        try:
-            first = z[0][0]
-        except (TypeError, IndexError):
-            return None
-        if not hasattr(first, "__len__"):
-            return None
-        h, w, c = len(z), len(z[0]), len(first)
-        is_float = any(isinstance(v, float) for v in first)
-        vals = [
-            min(255, max(0, round(v * 255 if is_float else v)))
-            for row in z
-            for px in row
-            for v in px
-        ]
+        import numpy as np
+
+        z = np.ma.asarray(z)
+        h, w, c = z.shape
+        _check_channels(c)
+        whole = z.dtype.kind in "iu"
+        if whole and z.count() and (z.min() < 0 or z.max() > 255):
+            raise ValueError(_RGB_RANGE)
+        px = z.astype(float).filled(math.nan) * (1.0 if whole else 255.0)
+        out = np.full((h, w, 4), 255.0)
+        out[..., :c] = px.clip(0, 255)
+        out[..., 3] *= alpha
+        out[np.isnan(out).any(-1)] = 0.0
+        return np.rint(out).astype("uint8").tobytes(), w, h
+    try:
+        first = z[0][0]
+    except (TypeError, IndexError):
+        return None
+    if not hasattr(first, "__len__"):
+        return None
+    h, w, c = len(z), len(z[0]), len(first)
+    _check_channels(c)
+    if any(len(row) != w or any(len(px) != c for px in row) for row in z):
+        raise ValueError("every row of an RGB image needs as many pixels, of as many channels")
+    whole = all(type(v) is not bool and isinstance(v, Integral) for r in z for px in r for v in px)
+    if whole and not all(0 <= v <= 255 for r in z for px in r for v in px):
+        raise ValueError(_RGB_RANGE)
+    k = 1.0 if whole else 255.0
+    buf = bytearray()
+    for row in z:
+        for px in row:
+            if any(v != v for v in px):
+                buf += bytes(4)
+                continue
+            level = [min(255.0, max(0.0, v * k)) for v in px] + [255.0] * (4 - c)
+            level[3] *= alpha
+            buf += bytes(round(v) for v in level)
+    return bytes(buf), w, h
+
+
+_RGB_RANGE = "the integers of an RGB image must be 0 to 255; scale other data to floats from 0 to 1"
+
+
+def _check_channels(c: int) -> None:
     if c not in (3, 4):
         raise ValueError(f"an RGB image needs 3 or 4 channels, got {c}")
-    if c == 3:
-        out = bytearray()
-        for i in range(0, len(vals), 3):
-            out += bytes((vals[i], vals[i + 1], vals[i + 2], 255))
-        return bytes(out), w, h
-    return bytes(vals), w, h

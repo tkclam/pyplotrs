@@ -314,6 +314,30 @@ def test_image_pixels_lie_in_the_extent(origin, extent, scale, rgb):
     assert assert_cells(fig, ax, z, xs, ys, want) >= 20
 
 
+def test_rgb_images_take_alpha_booleans_and_gaps():
+    def first(z, **kw):
+        fig, ax = pp.subplots(figsize=(60, 60))
+        ax.imshow(z, **kw)
+        return Pixels(fig).show(ax, 0, 0)
+
+    black = np.zeros((2, 2, 3), dtype=np.uint8)
+    for z in (black, black.tolist()):
+        assert first(z, alpha=0.3) == pytest.approx((178, 178, 178, 255), abs=1)
+    for z in (np.ones((2, 2, 3), dtype=bool), [[[True, True, True]] * 2] * 2):
+        assert first(z) == WHITE
+    half = [[[0.5, 0, 1]] * 2] * 2
+    assert first(half) == first(np.array(half)) == (128, 0, 255, 255)
+    # A float anywhere makes the image one of floats.
+    assert first([[[1, 0, 0], [0.5, 0, 0]]] * 2) == RED
+    gap = [[[math.nan, 0, 0]] * 2] * 2
+    assert first(gap) == first(np.array(gap)) == WHITE
+    masked = np.ma.masked_equal(np.full((2, 2, 3), 200), 7)
+    assert first(masked) == (200, 200, 200, 255)
+    for z in (np.full((2, 2, 3), 300), [[[-1, 0, 0]] * 2] * 2):
+        with pytest.raises(ValueError, match="0 to 255"):
+            first(z)
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [
