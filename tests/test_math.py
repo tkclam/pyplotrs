@@ -47,3 +47,8 @@ def test_symbols_typed_as_themselves_are_spaced_like_commands():
     canvas = fig._render()
     assert canvas.measure("$x ≤ 5$", 10) == canvas.measure(r"$x \leq 5$", 10)
     assert canvas.measure("$a → b$", 10) == canvas.measure(r"$a \to b$", 10)
+
+
+@pytest.mark.parametrize("label", ["cost ($)", "price $ 5", "$"])
+def test_a_lone_dollar_sign_is_drawn(label):
+    assert title(label) == label

@@ -168,32 +168,38 @@ impl<'a> MathFonts<'a> {
     }
 }
 
-/// Split `s` into `(is_math, text)` runs on unescaped `$` toggles (`\$` is a
-/// literal dollar).
+/// Split `s` into `(is_math, text)` runs at its dollar signs. `\$` is a literal
+/// dollar, and so is the odd one out: `cost ($)` has no math.
 fn split_segments(s: &str) -> Vec<(bool, String)> {
-    let mut segs = Vec::new();
-    let mut buf = String::new();
-    let mut math = false;
+    let mut parts = vec![String::new()];
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some('$') = chars.peek() {
-                buf.push('$');
-                chars.next();
-                continue;
-            }
-            buf.push('\\');
-            continue;
-        }
         if c == '$' {
-            segs.push((math, std::mem::take(&mut buf)));
-            math = !math;
+            parts.push(String::new());
             continue;
         }
-        buf.push(c);
+        let escaped = c == '\\' && chars.next_if_eq(&'$').is_some();
+        parts
+            .last_mut()
+            .unwrap()
+            .push(if escaped { '$' } else { c });
     }
-    segs.push((math, buf));
-    segs
+    if parts.len() % 2 == 0 {
+        // Keep the last dollar that leaves only formulas without spaces at
+        // their ends, so `cost ($) of $x$` still has its `x`.
+        let is_math = |i: usize, k: usize| i != k + 1 && (i % 2 == 1) == (i <= k);
+        let tight = |p: &String| !p.is_empty() && p.trim() == p;
+        let last = parts.len() - 2;
+        let k = (0..=last / 2)
+            .map(|i| last - 2 * i)
+            .find(|&k| (0..parts.len()).all(|i| !is_math(i, k) || tight(&parts[i])))
+            .unwrap_or(last);
+        let tail = parts.remove(k + 1);
+        parts[k].push('$');
+        parts[k].push_str(&tail);
+    }
+    let math = [false, true].into_iter().cycle();
+    math.zip(parts).collect()
 }
 
 fn build_layout(fonts: &MathFonts, s: &str, size: f32) -> Layout {
@@ -1016,6 +1022,28 @@ mod tests {
                 }
             }
             assert!(bar > 0.9 * inner as f64, "{fence}: {bar} for {inner}");
+        }
+    }
+
+    #[test]
+    fn a_dollar_without_a_partner_is_a_dollar() {
+        for (label, want) in [
+            ("cost ($)", "[cost ($)]"),
+            ("price $ 5", "[price $ 5]"),
+            ("$", "[$]"),
+            ("cost ($) of $x$", "[cost ($) of ]x[]"),
+            ("$x$ in $", "[]x[ in $]"),
+            ("$a$ ($) $b$", "[]a[ ($) ]b[]"),
+            ("a $x$ b", "[a ]x[ b]"),
+            (r"\$5 and $x$", "[$5 and ]x[]"),
+            (r"$x$ \$5 in $", "[]x[ $5 in $]"),
+            ("$ x $", "[] x []"),
+        ] {
+            let got: String = split_segments(label)
+                .into_iter()
+                .map(|(math, s)| if math { s } else { format!("[{s}]") })
+                .collect();
+            assert_eq!(got, want, "{label}");
         }
     }
 }
