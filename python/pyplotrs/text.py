@@ -44,6 +44,9 @@ class Span:
         if "size" in self.style and "scale" in self.style:
             raise TypeError("pass size= (points) or scale= (relative), not both")
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _span, (self.parts, dict(self.style))  # a mapping proxy cannot be pickled
+
     @property
     def text(self) -> str:
         """The plain characters, without styling."""
@@ -60,9 +63,13 @@ class Span:
 Label = str | Span
 
 
+def _span(parts: tuple[Any, ...], style: dict[str, Any]) -> Span:
+    return Span(parts, MappingProxyType(style))
+
+
 def rich(*parts: Any, **style: Any) -> Span:
     """A span of strings and nested spans, all in ``style``."""
-    return Span(tuple(parts), MappingProxyType(dict(style)))
+    return _span(tuple(parts), dict(style))
 
 
 def bold(*parts: Any, **style: Any) -> Span:

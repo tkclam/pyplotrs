@@ -50,7 +50,7 @@ class PolarAxes(AxesBase):
     def __init__(self, theme: Any, figure: Any = None) -> None:
         super().__init__(theme, figure)
         self._marks: list[_PolarMark] = []
-        self._rmin = 0.0
+        self._rmin: float | None = None
         self._rmax: float | None = None
         self._rticks: list[float] | None = None
         self._thetagrids = [i * 45.0 for i in range(8)]
@@ -59,8 +59,9 @@ class PolarAxes(AxesBase):
         self._rlabel = 22.5
 
     def _mark(self, artist: Artist, theta: Any, r: Any, label: Any, zorder: float) -> Any:
-        theta, r = data.f64(theta), data.f64(r)
-        data.same_length(type(artist).__name__.lower(), theta=theta, r=r)
+        name = "fill" if isinstance(artist, Band) else type(artist).__name__.lower()
+        theta, r = data.column(theta, f"{name}(): theta"), data.column(r, f"{name}(): r")
+        data.same_length(name, theta=theta, r=r)
         self._marks.append(_PolarMark(artist, theta, r))
         return self._add(artist, label, zorder)
 
@@ -141,10 +142,13 @@ class PolarAxes(AxesBase):
         theta_direction: int | None = None,
         rlabel_angle: float | None = None,
     ) -> PolarAxes:
-        """``rmin``/``rmax`` bound the radius; ``rticks`` and ``thetagrids``
-        (degrees) place grid lines; ``theta_zero`` is ``"E"``, ``"N"``, ``"W"``,
-        ``"S"`` or radians; ``theta_direction`` is 1 (counter-clockwise) or -1;
-        ``rlabel_angle`` is where radial labels sit, in degrees."""
+        """``rmin``/``rmax`` are the radii at the center and the rim (by default
+        0, or the lowest value if some are negative, and the highest value).
+        Points below ``rmin`` are not drawn, and fills stop at the center.
+        ``rticks`` and ``thetagrids`` (degrees) place grid lines; ``theta_zero``
+        is ``"E"``, ``"N"``, ``"W"``, ``"S"`` or radians; ``theta_direction`` is
+        1 (counter-clockwise) or -1; ``rlabel_angle`` is where radial labels
+        sit, in degrees."""
         if title is not None:
             self.title = as_label(title)
         if rmin is not None:
@@ -168,11 +172,18 @@ class PolarAxes(AxesBase):
         return self
 
     def get_rlim(self) -> tuple[float, float]:
-        rmax = self._rmax
+        spans = [r for m in self._marks if (r := _core.finite_range(m.r))]
+        rmin, rmax = self._rmin, self._rmax
+        if rmin is None:
+            rmin = min([0.0, *(lo for lo, _ in spans)])
+            if rmax is not None and rmax <= rmin:
+                rmin = rmax - 1.0
         if rmax is None:
-            hi = max((r[1] for m in self._marks if (r := _core.finite_range(m.r))), default=1.0)
-            rmax = hi
-        return (self._rmin, rmax if rmax > self._rmin else self._rmin + 1.0)
+            rmax = max((hi for _, hi in spans), default=1.0)
+            rmax = rmax if rmax > rmin else rmin + 1.0
+        elif rmax <= rmin:
+            raise ValueError(f"rmax must be greater than rmin, got rmin={rmin:g} and rmax={rmax:g}")
+        return rmin, rmax
 
     # -- rendering --------------------------------------------------------------
 
@@ -245,11 +256,13 @@ class PolarAxes(AxesBase):
 
         for m in self._marks:
             xs, ys = [], []
+            art = m.artist
             for t, r in zip(m.theta, m.r, strict=True):
                 a, rr = self._angle(t), r - rmin
+                if rr < 0.0:  # inside the center: never on the opposite side
+                    rr = 0.0 if isinstance(art, Band) else math.nan
                 xs.append(rr * math.cos(a))
                 ys.append(rr * math.sin(a))
-            art = m.artist
             if isinstance(art, Band):  # filled as a closed polygon below
                 art.seq, art.lo = data.f64(xs), data.f64(ys)
             else:

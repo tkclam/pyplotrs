@@ -45,7 +45,7 @@ pip install pyplotrs
 ```
 
 Python 3.11+ on Linux, macOS or Windows. No runtime dependencies; NumPy
-arrays are read directly.
+arrays and pandas or polars columns work as input.
 
 ## Development
 

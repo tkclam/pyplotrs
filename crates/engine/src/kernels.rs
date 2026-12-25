@@ -216,15 +216,15 @@ pub fn hist2d(
     Ok(counts)
 }
 
-/// Gaussian kernel density of `samples` at `grid` (Scott's rule when
-/// `bandwidth <= 0`).
+/// Gaussian kernel density of `samples` at `grid`. A `bandwidth` of 0 means
+/// Scott's rule on the sample standard deviation.
 pub fn gaussian_kde(samples: &[f64], grid: &[f64], bandwidth: f64) -> Vec<f64> {
     let n = samples.len();
     if n == 0 {
         return vec![0.0; grid.len()];
     }
     let mean = samples.iter().sum::<f64>() / n as f64;
-    let var = samples.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / n as f64;
+    let var = samples.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / (n.max(2) - 1) as f64;
     let std = var.sqrt();
     let bw = if bandwidth > 0.0 {
         bandwidth

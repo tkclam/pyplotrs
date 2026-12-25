@@ -52,7 +52,7 @@ from .artists import (
     View,
     stars,
 )
-from .colors import RGBA, ColorLike, with_alpha
+from .colors import RGBA, ColorLike, is_number_color, with_alpha
 from .text import Label, as_label
 from .theme import Theme
 
@@ -75,14 +75,16 @@ class AxesBase:
         self.title: Label | None = None
         self._artists: list[Artist] = []
         self._legend: LegendSpec | None = None
-        self._cycle = 0
+        #: The axes this one is a twin of, if any.
+        self._host: Any = None
+        self._cycle = [0]  # colors used so far; twin axes share the counter
 
     def _color(self, color: Color, alpha: float = 1.0) -> RGBA:
         """``color`` resolved against the theme, or the next palette color."""
         if color is None:
             palette = self.theme.palette
-            c = palette[self._cycle % len(palette)]
-            self._cycle += 1
+            c = palette[self._cycle[0] % len(palette)]
+            self._cycle[0] += 1
         else:
             c = self.theme.color(color)
         return with_alpha(c, alpha)
@@ -92,12 +94,13 @@ class AxesBase:
 
         Returns the main color (for the legend) and the per-item RGBA bytes.
         """
-        if not isinstance(color, (list, tuple)) or all(isinstance(v, Real) for v in color):
+        if color is None or isinstance(color, str) or is_number_color(color):
             return self._color(color, alpha), None
+        color = list(data.unwrap(color))
         if len(color) != n:
             raise ValueError(f"{name}() got {len(color)} colors for {n} bars")
         rgba = [self._color(c, alpha) for c in color]
-        return rgba[0], b"".join(bytes(c) for c in rgba)
+        return rgba[0] if rgba else (0, 0, 0, 255), b"".join(bytes(c) for c in rgba)
 
     def _add(self, artist: Any, label: Any = None, zorder: float = 0.0) -> Any:
         artist.label = None if label is None else as_label(label)
@@ -122,9 +125,10 @@ class AxesBase:
         """Show a legend for every mark that has a ``label``.
 
         ``loc`` is ``"best"`` (the corner covering the least data) or a spot
-        such as ``"upper left"`` or ``"lower center"``.
+        such as ``"upper left"`` or ``"lower center"``. The legend of an axes
+        with twins lists the marks of all of them.
         """
-        self._legend = LegendSpec(loc, ncols, title, frameon, fontsize)
+        (self._host or self)._legend = LegendSpec(loc, ncols, title, frameon, fontsize)
 
     def get_title(self) -> Label | None:
         return self.title
@@ -164,10 +168,6 @@ MATPLOTLIB_HINTS = {
 }
 
 
-def _scalar_or_array(value: Any) -> bool:
-    return isinstance(value, (int, float))
-
-
 class Axes(AxesBase):
     """A 2D plot: an x axis, a y axis and the marks between them."""
 
@@ -178,8 +178,6 @@ class Axes(AxesBase):
         self._colorbar: ColorbarSpec | None = None
         self._twins: list[tuple[Axes, str]] = []
         self._insets: list[tuple[Axes, tuple[float, float, float, float]]] = []
-        self._host: Axes | None = None
-        self._is_twin = False
         self._frame_on = True
         self._grid: bool | None = None
         self._aspect: str = "auto"
@@ -187,34 +185,43 @@ class Axes(AxesBase):
         self._title_loc: Literal["left", "center", "right"] = "center"
         self._last_view: View | None = None
 
+    def __getstate__(self) -> dict[str, Any]:
+        # Where the last drawing put things is not part of the figure.
+        return {**self.__dict__, "_last_view": None}
+
     # -- input handling ----------------------------------------------------------
 
-    def _coords(self, values: Any, which: str) -> Any:
-        """Coordinates as float64, switching the axis to a date or categorical
-        scale when the data are datetimes or strings."""
-        if data.is_numeric_buffer(values):
-            return data.f64(values)
-        if isinstance(values, (int, float)):
-            return array("d", [float(values)])
+    def _coords(self, values: Any, which: str, what: str = "") -> Any:
+        """Coordinates as a private float64 column, switching the axis to a date
+        or categorical scale when the data are datetimes or strings. ``what``
+        names them in errors."""
+        what = what or which
+        values = data.unwrap(values)
+        if isinstance(values, str) or _scales.is_datetime(values):
+            values = [values]
+        kind = getattr(getattr(values, "dtype", None), "kind", "O")
+        if kind in "biuf" or data.is_number(values):
+            return data.column(values, what)
         seq = values if isinstance(values, (list, tuple)) else list(values)
         axis = self.xaxis if which == "x" else self.yaxis
-        if seq and _scales.is_datetime(seq[0]):
+        first = next((v for v in seq if not _is_missing(v)), None)
+        if _scales.is_datetime(first):
             if not isinstance(axis.scale, _scales.Date):
                 axis.scale = _scales.Date()
-            return array("d", [_scales.date2num(v) for v in seq])
+            return array("d", [math.nan if _is_missing(v) else _scales.date2num(v) for v in seq])
         if any(isinstance(v, str) for v in seq):
             if not isinstance(axis.scale, _scales.Categorical):
                 axis.scale = _scales.Categorical()
             cat = axis.scale
-            assert isinstance(cat, _scales.Categorical)
-            return array("d", [cat.position(v) for v in seq])
-        return data.f64(seq)
+            known = {v: math.nan if _is_missing(v) else cat.position(v) for v in dict.fromkeys(seq)}
+            return array("d", [known[v] for v in seq])
+        return data.column(seq, what)
 
     def _xy(self, mark: str, x: Any, y: Any) -> tuple[Any, Any]:
         if y is None:
             y, x = x, None
-        ys = self._coords(y, "y")
-        xs = array("d", range(len(ys))) if x is None else self._coords(x, "x")
+        ys = self._coords(y, "y", f"{mark}(): y")
+        xs = array("d", range(len(ys))) if x is None else self._coords(x, "x", f"{mark}(): x")
         data.same_length(mark, x=xs, y=ys)
         return xs, ys
 
@@ -254,7 +261,7 @@ class Axes(AxesBase):
         xs, ys = self._xy("line", x, y)
         values = cm = nrm = None
         if c is not None:
-            values = data.f64(c)
+            values = data.column(c, "line(): c")
             data.same_length("line", x=xs, c=values)
             cm = _colormaps.get(cmap)
             nrm = _norms.get(norm, vmin, vmax).autoscale(values)
@@ -307,7 +314,7 @@ class Axes(AxesBase):
         xs, ys = self._xy("scatter", x, y)
         values = cm = nrm = None
         if c is not None:
-            values = data.f64(c)
+            values = data.column(c, "scatter(): c")
             data.same_length("scatter", x=xs, c=values)
             cm = _colormaps.get(cmap)
             nrm = _norms.get(norm, vmin, vmax).autoscale(values)
@@ -355,8 +362,12 @@ class Axes(AxesBase):
     ) -> Artist:
         """A step outline over bins: ``values[i]`` spans ``edges[i]..edges[i+1]``.
         With ``fill``, the area down to ``baseline`` is filled."""
-        vals = data.f64(values)
-        edges = array("d", range(len(vals) + 1)) if edges is None else data.f64(edges)
+        vals = data.column(values, "stairs(): values")
+        edges = (
+            array("d", range(len(vals) + 1))
+            if edges is None
+            else data.column(edges, "stairs(): edges")
+        )
         if len(edges) != len(vals) + 1:
             raise ValueError(
                 f"stairs() needs len(edges) == len(values) + 1; got {len(edges)} and {len(vals)}"
@@ -442,24 +453,26 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> ErrorBars:
         """Points with error bars. An error is a scalar, one value per point, or
-        a ``(lower, upper)`` pair of those."""
+        a ``(lower, upper)`` pair of columns."""
         xs, ys = self._xy("errorbar", x, y)
         n = len(xs)
 
-        def err(e: Any) -> tuple[Any, Any] | None:
+        def err(e: Any, name: str) -> tuple[Any, Any] | None:
             if e is None:
                 return None
-            if not _scalar_or_array(e) and len(e) == 2 and hasattr(e[0], "__len__"):
-                return data.full(e[0], n), data.full(e[1], n)  # (lower, upper)
-            full = data.full(e, n)
-            return full, full
+            e, what = data.unwrap(e), f"errorbar(): {name}"
+            pair = not data.is_number(e) and len(e) == 2 and hasattr(e[0], "__len__")
+            lower, upper = (data.full(v, n, what) for v in (e if pair else (e, e)))
+            if any((_core.finite_range(side) or (0.0,))[0] < 0 for side in (lower, upper)):
+                raise ValueError(f"{what} must not be negative: errors are lengths, not positions")
+            return lower, upper
 
         return self._add(
             ErrorBars(
                 xs,
                 ys,
-                err(xerr),
-                err(yerr),
+                err(xerr, "xerr"),
+                err(yerr, "yerr"),
                 self._color(color),
                 float(linewidth),
                 check_linestyle(linestyle),
@@ -491,11 +504,11 @@ class Axes(AxesBase):
 
         ``color`` is one color, or a list with one color per bar.
         """
-        xs = self._coords(x, "x")
+        xs = self._coords(x, "x", "bar(): x")
         n = len(xs)
-        h = data.full(height, n)
-        b = data.full(bottom, n)
-        hw = width / 2
+        h = data.full(height, n, "bar(): height")
+        b = data.full(bottom, n, "bar(): bottom")
+        hw = float(width) / 2
         fill, fills = self._fills("bar", color, n, alpha)
         return self._add(
             Rects(
@@ -508,7 +521,7 @@ class Axes(AxesBase):
                 0.75,
                 hatch,
                 fills,
-                sticky_y=sorted(set(b)) if _scalar_or_array(bottom) else [],
+                sticky_y=sorted(set(b)) if data.is_number(bottom) else [],
             ),
             label,
             zorder,
@@ -530,11 +543,11 @@ class Axes(AxesBase):
     ) -> Rects:
         """Horizontal bars. ``y`` may be category names. ``color`` is one color,
         or a list with one color per bar."""
-        ys = self._coords(y, "y")
+        ys = self._coords(y, "y", "barh(): y")
         n = len(ys)
-        w = data.full(width, n)
-        lft = data.full(left, n)
-        hh = height / 2
+        w = data.full(width, n, "barh(): width")
+        lft = data.full(left, n, "barh(): left")
+        hh = float(height) / 2
         fill, fills = self._fills("barh", color, n, alpha)
         return self._add(
             Rects(
@@ -547,7 +560,7 @@ class Axes(AxesBase):
                 0.75,
                 hatch,
                 fills,
-                sticky_x=sorted(set(lft)) if _scalar_or_array(left) else [],
+                sticky_x=sorted(set(lft)) if data.is_number(left) else [],
             ),
             label,
             zorder,
@@ -623,9 +636,11 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Band:
         """Shade the region between two curves (or a curve and a constant)."""
-        xs = self._coords(x, "x")
-        lo, hi = data.full(y1, len(xs)), data.full(y2, len(xs))
-        sticky = [float(v) for v in (y1, y2) if _scalar_or_array(v)]
+        xs = self._coords(x, "x", "fill_between(): x")
+        lo, hi = (
+            data.full(v, len(xs), f"fill_between(): {k}") for k, v in (("y1", y1), ("y2", y2))
+        )
+        sticky = [float(v) for v in (y1, y2) if data.is_number(v)]
         return self._add(Band(xs, lo, hi, self._color(color, alpha), False, sticky), label, zorder)
 
     def fill_betweenx(
@@ -640,9 +655,11 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Band:
         """Shade between two curves that run along y."""
-        ys = self._coords(y, "y")
-        lo, hi = data.full(x1, len(ys)), data.full(x2, len(ys))
-        sticky = [float(v) for v in (x1, x2) if _scalar_or_array(v)]
+        ys = self._coords(y, "y", "fill_betweenx(): y")
+        lo, hi = (
+            data.full(v, len(ys), f"fill_betweenx(): {k}") for k, v in (("x1", x1), ("x2", x2))
+        )
+        sticky = [float(v) for v in (x1, x2) if data.is_number(v)]
         return self._add(Band(ys, lo, hi, self._color(color, alpha), True, sticky), label, zorder)
 
     def stackplot(
@@ -655,11 +672,12 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> list[Band]:
         """Stacked areas, one per series in ``ys``."""
-        xs = self._coords(x, "x")
+        xs = self._coords(x, "x", "stackplot(): x")
         base = array("d", [0.0]) * len(xs)
         out = []
         for i, series in enumerate(ys):
-            top = data.f64([b + v for b, v in zip(base, data.full(series, len(xs)), strict=True)])
+            values = data.full(series, len(xs), f"stackplot(): series {i}")
+            top = data.f64([b + v for b, v in zip(base, values, strict=True)])
             col = self._color(colors[i] if colors else None, alpha)
             out.append(
                 self._add(
@@ -669,11 +687,22 @@ class Axes(AxesBase):
             base = top
         return out
 
+    def _groups(self, name: str, values: Any, positions: Any, axis: str) -> tuple[list, list]:
+        """The datasets of a box or violin plot and where they go: at
+        ``positions``, else at their names, else at 1, 2, 3, ..."""
+        names, sets = data.datasets(values, f"{name}(): data")
+        if positions is None:
+            positions = names if names is not None else [float(i + 1) for i in range(len(sets))]
+        pos = list(self._coords(positions, axis, f"{name}(): positions"))
+        if len(pos) != len(sets):
+            raise ValueError(f"{name}() got {len(pos)} positions for {len(sets)} datasets")
+        return pos, sets
+
     def boxplot(
         self,
-        data_: Sequence[Any],
+        data_: Any,
         *,
-        positions: Sequence[float] | None = None,
+        positions: Sequence[float] | Sequence[str] | None = None,
         widths: float = 0.5,
         color: Color = None,
         whis: float = 1.5,
@@ -682,13 +711,13 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> BoxPlot:
-        """Box-and-whisker plots, one per dataset. A single flat sequence is one dataset."""
-        sets = [data_] if data_ and _scalar_or_array(data_[0]) else list(data_)
-        pos = (
-            [float(p) for p in positions]
-            if positions is not None
-            else [float(i + 1) for i in range(len(sets))]
-        )
+        """Box-and-whisker plots, one per dataset. ``data_`` is a list of
+        samples, a dict or data frame (its keys become categories on the axis),
+        a 2-D array (one box per column) or one flat sample.
+
+        Unnamed boxes stand at 1, 2, 3, ... unless ``positions`` says otherwise.
+        """
+        pos, sets = self._groups("boxplot", data_, positions, "x" if vertical else "y")
         stats = [data.boxstats(s, whis) for s in sets]
         return self._add(
             BoxPlot(pos, stats, self._color(color), widths, showfliers, vertical), label, zorder
@@ -696,9 +725,9 @@ class Axes(AxesBase):
 
     def violinplot(
         self,
-        data_: Sequence[Any],
+        data_: Any,
         *,
-        positions: Sequence[float] | None = None,
+        positions: Sequence[float] | Sequence[str] | None = None,
         widths: float = 0.7,
         color: Color = None,
         bandwidth: float | None = None,
@@ -707,27 +736,26 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Polygons:
-        """Kernel density outlines, one per dataset."""
-        sets = [data_] if data_ and _scalar_or_array(data_[0]) else list(data_)
-        pos = (
-            [float(p) for p in positions]
-            if positions is not None
-            else [float(i + 1) for i in range(len(sets))]
-        )
+        """Kernel density outlines, one per dataset, each as wide as ``widths``
+        at its peak. ``data_`` and ``positions`` work as in `boxplot`."""
+        pos, sets = self._groups("violinplot", data_, positions, "x")
         col = self._color(color)
         xs, ys, counts = array("d"), array("d"), []
         for p, s in zip(pos, sets, strict=True):
-            vals = data.f64(s)
-            lo, hi = _core.finite_range(vals) or (0.0, 0.0)
-            if hi <= lo:
+            vals = data.f64([v for v in s if math.isfinite(v)])
+            if not len(vals):
                 continue
-            grid = [lo + (hi - lo) * i / (points - 1) for i in range(points)]
-            dens = _core.gaussian_kde(vals, grid, bandwidth or 0.0)
-            peak = max(dens) or 1.0
-            half = [widths / 2 * d / peak for d in dens]
+            lo, hi = min(vals), max(vals)
+            if lo == hi:  # no spread: a flat line of the full width
+                grid, half = [lo, lo], [widths / 2] * 2
+            else:
+                grid = [lo + (hi - lo) * i / (points - 1) for i in range(points)]
+                dens = _core.gaussian_kde(vals, grid, bandwidth or 0.0)
+                peak = max(dens) or 1.0
+                half = [widths / 2 * d / peak for d in dens]
             xs.extend([p - h for h in half] + [p + h for h in reversed(half)])
             ys.extend(grid + grid[::-1])
-            counts.append(2 * points)
+            counts.append(2 * len(grid))
         return self._add(Polygons(xs, ys, counts, with_alpha(col, alpha), col, 1.0), label, zorder)
 
     def pie(
@@ -744,7 +772,13 @@ class Axes(AxesBase):
         """A pie chart. Turns the frame off and keeps the aspect equal.
         ``labels`` name the wedges (and feed the legend); ``autopct`` (e.g.
         ``"{:.0f}%"``) writes each wedge's percentage inside it."""
-        vals = [float(v) for v in sizes]
+        vals = list(data.column(sizes, "pie(): sizes"))
+        for i, v in enumerate(vals):
+            if not (math.isfinite(v) and v >= 0):
+                raise ValueError(f"pie(): sizes must be finite and not negative; sizes[{i}] is {v}")
+        for name, given in (("labels", labels), ("colors", colors)):
+            if given is not None and len(given) != len(vals):
+                raise ValueError(f"pie() got {len(given)} {name} for {len(vals)} sizes")
         total = sum(vals) or 1.0
         xs, ys, counts, fills = array("d"), array("d"), [], bytearray()
         angle = math.radians(startangle)
@@ -1052,9 +1086,10 @@ class Axes(AxesBase):
         """Arrows of ``(u, v) * scale`` (data units) starting at each ``(x, y)``.
         2D grids are flattened."""
         flat = [_flat(a) for a in (x, y, u, v)]
-        xs, ys = self._coords(flat[0], "x"), self._coords(flat[1], "y")
-        us = data.f64([s * scale for s in data.f64(flat[2])])
-        vs = data.f64([s * scale for s in data.f64(flat[3])])
+        xs = self._coords(flat[0], "x", "quiver(): x")
+        ys = self._coords(flat[1], "y", "quiver(): y")
+        us = data.f64([s * scale for s in data.column(flat[2], "quiver(): u")])
+        vs = data.f64([s * scale for s in data.column(flat[3], "quiver(): v")])
         data.same_length("quiver", x=xs, y=ys, u=us, v=vs)
         return self._add(Arrows(xs, ys, us, vs, self._color(color), linewidth), label, zorder)
 
@@ -1124,13 +1159,13 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Segments:
         """Horizontal lines at each ``y`` from ``xmin`` to ``xmax``."""
-        ys = self._coords(y, "y")
+        ys = self._coords(y, "y", "hlines(): y")
         n = len(ys)
         return self._add(
             Segments(
-                data.full(xmin, n),
+                data.full(xmin, n, "hlines(): xmin"),
                 ys,
-                data.full(xmax, n),
+                data.full(xmax, n, "hlines(): xmax"),
                 ys,
                 self._color(color),
                 float(linewidth),
@@ -1153,14 +1188,14 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Segments:
         """Vertical lines at each ``x`` from ``ymin`` to ``ymax``."""
-        xs = self._coords(x, "x")
+        xs = self._coords(x, "x", "vlines(): x")
         n = len(xs)
         return self._add(
             Segments(
                 xs,
-                data.full(ymin, n),
+                data.full(ymin, n, "vlines(): ymin"),
                 xs,
-                data.full(ymax, n),
+                data.full(ymax, n, "vlines(): ymax"),
                 self._color(color),
                 float(linewidth),
                 check_linestyle(linestyle),
@@ -1183,10 +1218,8 @@ class Axes(AxesBase):
     ) -> Segments:
         """A raster of event times: row ``i`` of ``positions`` is drawn as ticks
         at height ``i * lineoffsets``. A flat sequence is a single row."""
-        rows = [positions] if len(positions) and _scalar_or_array(positions[0]) else positions
         along, lo, hi = array("d"), array("d"), array("d")
-        for i, row in enumerate(rows):
-            r = data.f64(row)
+        for i, r in enumerate(data.rows_of(positions, "eventplot(): positions")):
             along.extend(r)
             c = i * lineoffsets
             lo.extend(array("d", [c - linelengths / 2]) * len(r))
@@ -1482,8 +1515,8 @@ class Axes(AxesBase):
         """A bracket from ``x0`` to ``x1`` with ``text`` above it, marking a
         comparison between two groups::
 
-            ax.bar(["ctrl", "drug"], [3.1, 4.5], yerr=[0.3, 0.4])
-            ax.bracket("ctrl", "drug", p)
+            ax.boxplot({"ctrl": ctrl, "drug": drug})
+            ax.bracket("ctrl", "drug", 0.003)
 
         ``text`` may be a p-value, shown as stars: ``*`` below 0.05, ``**``
         below 0.01, ``***`` below 0.001, ``****`` below 0.0001, else ``n.s.``
@@ -1494,7 +1527,7 @@ class Axes(AxesBase):
         ``tip`` is the length of the end ticks in points.
         """
         a, b = (float(self._coords([v], "x")[0]) for v in (x0, x1))
-        label = stars(float(text)) if isinstance(text, (int, float)) else as_label(text)
+        label = stars(float(text)) if data.is_number(text) else as_label(text)  # type: ignore[arg-type]
         scale = self.yaxis.scale
         yr = None
         for art in self._artists:
@@ -1626,7 +1659,9 @@ class Axes(AxesBase):
         aspect: Literal["auto", "equal"] | None = None,
         frame: bool | None = None,
     ) -> Axes:
-        """Configure the axes. Every argument is optional; only the ones given change.
+        """Configure the axes. Every argument is optional; only the ones given
+        change. On a twin axes, settings of the shared axis and of the frame
+        (title, grid, aspect, frame) apply to the original axes too.
 
         * ``xlim=(lo, hi)`` pins the view (either end may be ``None`` to keep it
           automatic); ``xlim=None`` returns it to autoscaling.
@@ -1648,14 +1683,15 @@ class Axes(AxesBase):
 
         Returns the axes, so calls can be chained.
         """
+        host = self._host or self  # twins share one frame: title, grid, aspect
         if title is not None:
-            self.title = as_label(title)
+            host.title = as_label(title)
         if title_loc is not None:
             if title_loc not in ("left", "center", "right"):
                 raise ValueError(
                     f"title_loc must be 'left', 'center' or 'right', got {title_loc!r}"
                 )
-            self._title_loc = title_loc
+            host._title_loc = title_loc
         for axis, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
             (
                 self.xaxis,
@@ -1704,15 +1740,15 @@ class Axes(AxesBase):
             if inv is not None:
                 axis.inverted = bool(inv)
         if xtickrotation is not None:
-            self._xtickrotation = xtickrotation if xtickrotation == "auto" else float(xtickrotation)
+            host._xtickrotation = xtickrotation if xtickrotation == "auto" else float(xtickrotation)
         if grid is not None:
-            self._grid = bool(grid)
+            host._grid = bool(grid)
         if aspect is not None:
             if aspect not in ("auto", "equal"):
                 raise ValueError(f"aspect must be 'auto' or 'equal', got {aspect!r}")
-            self._aspect = aspect
+            host._aspect = aspect
         if frame is not None:
-            self._frame_on = bool(frame)
+            host._frame_on = bool(frame)
         for axis, cut in ((self.xaxis, xbreak), (self.yaxis, ybreak)):
             if cut is not _UNSET:
                 axis.breaks = _breaks(cut)
@@ -1721,31 +1757,34 @@ class Axes(AxesBase):
     def axis(self, mode: Literal["on", "off", "equal", "auto"]) -> None:
         """``"off"`` hides the frame, ``"equal"`` makes data units equal on both axes."""
         if mode in ("on", "off"):
-            self._frame_on = mode == "on"
+            self.set(frame=mode == "on")
         else:
             self.set(aspect=mode)
 
     # -- reading back -------------------------------------------------------------
 
     def _data_view(self) -> tuple[Range, Range]:
-        """The view ranges from this axes' own data (before figure-wide sharing)."""
-        xr = yr = None
-        sx: list[float] = []
-        sy: list[float] = []
-        host = self._host
-        xscale = host.xaxis.scale if host and self._twin_of == "x" else self.xaxis.scale
-        yscale = host.yaxis.scale if host and self._twin_of == "y" else self.yaxis.scale
-        for a in self._artists:
-            ax_, ay_ = a.limits(xscale, yscale)
-            xr, yr = data.union(xr, ax_), data.union(yr, ay_)
-            s1, s2 = a.sticky()
-            sx += s1
-            sy += s2
-        return self.xaxis.view(xr, sx), self.yaxis.view(yr, sy)
-
-    _twin_of: str = ""
+        """The view ranges from the data on each axis (before figure-wide
+        sharing). Marks on twin axes count towards the axis they share."""
+        host = self._host or self
+        spans: list[Range | None] = [None, None]
+        sticky: tuple[list[float], list[float]] = ([], [])
+        for ax in (host, *(twin for twin, _ in host._twins)):
+            shared = (ax.xaxis is self.xaxis, ax.yaxis is self.yaxis)
+            if not any(shared):
+                continue
+            for a in ax._artists:
+                limits, rests = a.limits(ax.xaxis.scale, ax.yaxis.scale), a.sticky()
+                for k in (0, 1):
+                    if shared[k]:
+                        spans[k] = data.union(spans[k], limits[k])
+                        sticky[k].extend(rests[k])
+        return self.xaxis.view(spans[0], sticky[0]), self.yaxis.view(spans[1], sticky[1])
 
     def _views(self) -> tuple[Range, Range]:
+        if self._host is not None:  # the shared direction is the host's to decide
+            (x, y), (hx, hy) = self._data_view(), self._host._views()
+            return (hx, y) if self.xaxis is self._host.xaxis else (x, hy)
         if self.figure is not None:
             return self.figure._view_of(self)
         return self._data_view()
@@ -1784,14 +1823,23 @@ class Axes(AxesBase):
     # -- related axes -------------------------------------------------------------
 
     def _twin(self, which: str) -> Axes:
+        host = self._host or self
+        shared = getattr(host, f"{which}axis")
+        if getattr(self, f"{which}axis") is not shared:
+            raise ValueError(
+                f"twin{which}() would share this twin's own {which} axis, which is not "
+                f"supported; call twin{which}() on the original axes"
+            )
         twin = Axes(self.theme, None)
-        twin._host, twin._twin_of, twin._is_twin = self, which, True
-        twin._cycle = self._cycle  # keep cycling colors across both
-        self._twins.append((twin, which))
+        setattr(twin, f"{which}axis", shared)
+        twin._host = host
+        twin._cycle = host._cycle  # so that no two curves get the same color
+        host._twins.append((twin, which))
         return twin
 
     def twinx(self) -> Axes:
-        """A second y axis on the right, sharing this axes' x axis."""
+        """A second y axis on the right, sharing this axes' x axis: its scale,
+        limits and categories are one and the same."""
         return self._twin("x")
 
     def twiny(self) -> Axes:
@@ -1802,7 +1850,8 @@ class Axes(AxesBase):
         """A small axes inside this one; ``bounds`` is ``(x, y, width, height)``
         as fractions of the plot area, from the lower left."""
         inset = Axes(self.theme, None)
-        self._insets.append((inset, tuple(float(b) for b in bounds)))  # type: ignore[arg-type]
+        host = self._host or self
+        host._insets.append((inset, tuple(float(b) for b in bounds)))  # type: ignore[arg-type]
         return inset
 
 
@@ -1820,6 +1869,13 @@ class _LegendOnly(Artist):
 
     def legend_key(self) -> Key:
         return self.key
+
+
+def _is_missing(v: Any) -> bool:
+    """``None``, NaN, NaT or a table library's missing value."""
+    if v is None or type(v).__name__ in ("NAType", "NaTType", "MaskedConstant"):
+        return True
+    return not isinstance(v, str) and bool(v != v)
 
 
 def _one(v: float) -> Any:

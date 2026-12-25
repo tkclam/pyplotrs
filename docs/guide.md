@@ -51,13 +51,16 @@ passed on (for example to `fig.colorbar`).
 | Text | `text`, `annotate` |
 | Figure marks | `scalebar`, `bracket` |
 
-Data can be lists, `array.array`, or NumPy arrays (read without copying when
-they are float64). NaN leaves a gap in a line. Strings make a categorical axis
-and datetimes a date axis.
+Data can be lists, `array.array`, NumPy arrays, or columns from pandas, polars,
+xarray or PyTorch. They are copied, so changing your data later does not change
+the figure. NaN and `None` leave a gap in a line. Strings make a categorical
+axis and datetimes a date axis. `boxplot` and `violinplot` also take a dict or a
+data frame, and name the groups on the axis.
 
-Colors are names (`"steelblue"`, `"k"`), hex (`"#1f77b4"`), RGB tuples of
-0-1 floats or 0-255 ints, or palette entries `"C0"`, `"C1"`, ... from the
-theme. Line styles are `"solid"`, `"dashed"`, `"dotted"`, `"dashdot"` (or
+Colors are names (`"steelblue"`, `"k"`), hex (`"#1f77b4"`), RGB tuples, or
+palette entries `"C0"`, `"C1"`, ... from the theme. A tuple of integers is 0-255
+bytes, and any other tuple is 0-1 fractions: write red as `(1.0, 0.0, 0.0)` or
+`(255, 0, 0)`. Line styles are `"solid"`, `"dashed"`, `"dotted"`, `"dashdot"` (or
 `-`, `--`, `:`, `-.`); markers are `o s ^ v D + x | _`.
 
 ## Configuring an axes
@@ -132,9 +135,9 @@ otherwise `n.s.`). Brackets sit just above the data between their ends, and
 stack when they overlap, so add them after the data:
 
 ```python
-ax.boxplot(speeds)
-ax.bracket(0, 1, 0.003)
-ax.bracket(0, 2, "n.s.")
+ax.boxplot({"control": control, "drug A": drug_a, "drug B": drug_b})
+ax.bracket("control", "drug A", 0.003)
+ax.bracket("control", "drug B", "n.s.")
 ```
 
 ## Text and math
@@ -200,5 +203,6 @@ The names are mostly the same. The main differences:
 - `set_xlabel(...)`, `set_xlim(...)` and friends are one call: `ax.set(xlabel=..., xlim=...)`.
 - `savefig` is `save`; there is no `pyplot` state, so call methods on your
   figure and axes.
+- `figsize` is in points; pass `units="in"` for inches (or `"mm"`, `"cm"`).
 - Marker `size` is a diameter in points, not an area.
 - Calling a matplotlib name that doesn't exist tells you what to use instead.

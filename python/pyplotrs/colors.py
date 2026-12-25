@@ -5,15 +5,18 @@ A color can be given as:
 * a palette reference, ``"C0"``, ``"C1"``, ... (the figure theme's palette)
 * hex: ``"#rgb"``, ``"#rgba"``, ``"#rrggbb"`` or ``"#rrggbbaa"``
 * a CSS color name (``"steelblue"``) or a single letter (``"k"``, ``"r"``, ...)
-* a tuple of 3 or 4 numbers: floats in 0-1 (``(1.0, 0.5, 0.0)``) or bytes
-  in 0-255 (``(255, 128, 0)``). A tuple counts as floats only when every entry
-  is a float in 0-1.
+* a tuple or array of 3 or 4 numbers: fractions in 0-1 (``(1.0, 0.5, 0)``) or
+  bytes in 0-255 (``(255, 128, 0)``). All integers means bytes; otherwise every
+  entry must lie in 0-1.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TypeAlias
+from numbers import Integral, Real
+from typing import Any, TypeAlias
+
+from ._data import warn
 
 RGBA: TypeAlias = tuple[int, int, int, int]
 ColorLike: TypeAlias = str | Sequence[float]
@@ -201,6 +204,37 @@ def _byte(v: float) -> int:
     return max(0, min(255, round(v)))
 
 
+def is_number_color(color: Any) -> bool:
+    """Whether ``color`` is one color given as numbers, not a list of colors."""
+    if isinstance(color, str) or not hasattr(color, "__len__") or len(color) not in (3, 4):
+        return False
+    return all(isinstance(v, Real) for v in color)
+
+
+def _from_numbers(values: tuple[Any, ...]) -> RGBA:
+    if not all(isinstance(v, Real) for v in values):
+        raise TypeError(f"a color tuple needs numbers, got {values!r}")
+    if all(isinstance(v, Integral) for v in values):
+        if not all(0 <= v <= 255 for v in values):
+            raise ValueError(f"color bytes run from 0 to 255, got {values!r}")
+        if type(values[0]) is int and max(values) == 1:
+            warn(
+                f"the color {values!r} is read as 0-255 bytes, so it is nearly black; "
+                f"write {tuple(float(v) for v in values)!r} for 0-1 fractions"
+            )
+        scale = 1.0
+    elif all(0.0 <= v <= 1.0 for v in values):
+        scale = 255.0
+    elif all(0.0 <= v <= 255.0 and v == int(v) for v in values):
+        scale = 1.0  # whole numbers that happen to be stored as floats
+    else:
+        raise ValueError(
+            f"a color tuple is either all fractions in 0-1 or all bytes in 0-255, got {values!r}"
+        )
+    r, g, b, a = (_byte(v * scale) for v in (*values, 255.0 / scale)[:4])
+    return (r, g, b, a)
+
+
 def to_rgba(color: ColorLike, palette: Sequence[RGBA] = ()) -> RGBA:
     """Resolve ``color`` to an ``(r, g, b, a)`` tuple of bytes.
 
@@ -223,10 +257,7 @@ def to_rgba(color: ColorLike, palette: Sequence[RGBA] = ()) -> RGBA:
         raise TypeError(f"expected a color string or tuple, got {color!r}") from None
     if len(values) not in (3, 4):
         raise ValueError(f"a color tuple needs 3 or 4 components, got {color!r}")
-    if all(isinstance(v, float) and 0.0 <= v <= 1.0 for v in values):
-        values = tuple(v * 255.0 for v in values)
-    r, g, b = (_byte(v) for v in values[:3])
-    return (r, g, b, _byte(values[3]) if len(values) == 4 else 255)
+    return _from_numbers(values)
 
 
 def with_alpha(color: RGBA, alpha: float) -> RGBA:

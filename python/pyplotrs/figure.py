@@ -11,6 +11,7 @@ size; the 250 x 200 pt default is one journal column wide.
 from __future__ import annotations
 
 import html
+import math
 import os
 import textwrap
 from collections.abc import Sequence
@@ -37,6 +38,8 @@ WSPACE = 16.0  # between one plot's frame and the next one's
 HSPACE = 14.0
 SUPTITLE_GAP = 6.0
 LEGEND_GAP = 10.0
+MIN_PLOT = 10.0  # no plot is drawn smaller than this, whatever the page
+SMALL_PLOT = 40.0  # the smallest plot worth suggesting
 INLINE_DPI = 150.0
 
 Projection = Literal["3d", "polar"] | None
@@ -240,6 +243,14 @@ class Figure:
                     views[id(ax)] = (r, own[1]) if i == 0 else (own[0], r)
         return views
 
+    def _alone(self, ax: Any, size: tuple[float, float]) -> Figure:
+        """A figure holding just ``ax`` as it looks in this one."""
+        fig = Figure(size, theme=self.theme)
+        fig._slots = [(ax, (0, 0, 1, 1))]
+        views = self._views()
+        fig._views = lambda: views  # type: ignore[method-assign]
+        return fig
+
     def _view_of(self, ax: Axes) -> tuple[tuple[float, float], tuple[float, float]]:
         return self._views().get(id(ax)) or ax._data_view()
 
@@ -252,17 +263,19 @@ class Figure:
         before: list[float],
         after: list[float],
         gap: float,
-    ) -> list[tuple[float, float]]:
+    ) -> tuple[list[tuple[float, float]], float]:
         """``(offset, size)`` of each plot along one direction, leaving every
-        track the margins its axes need."""
+        track the margins its axes need; and how much longer the page must be
+        for that to work (0 if it does)."""
         spacing = before[0] + after[-1] + sum(after[i] + gap + before[i + 1] for i in range(n - 1))
-        avail = max(total - spacing, 10.0 * n)
+        avail = max(total - spacing, MIN_PLOT * n)
+        missing = SMALL_PLOT * n - (total - spacing) if total - spacing < MIN_PLOT * n else 0.0
         at, out = start + before[0], []
         for i in range(n):
             size = avail * ratios[i] / sum(ratios)
             out.append((at, size))
             at += size + (after[i] + gap + before[i + 1] if i < n - 1 else 0.0)
-        return out
+        return out, missing
 
     def _render(self, transparent: bool = False) -> Canvas:
         w, h = self.size
@@ -328,7 +341,7 @@ class Figure:
                     best = max(best, getattr(m, attr))
             return best
 
-        cols = self._tracks(
+        cols, more_w = self._tracks(
             left,
             right - left,
             self.ncols,
@@ -337,7 +350,7 @@ class Figure:
             [edge("right", c, False, False) for c in range(self.ncols)],
             WSPACE,
         )
-        rows = self._tracks(
+        rows, more_h = self._tracks(
             top,
             bottom - top,
             self.nrows,
@@ -346,6 +359,12 @@ class Figure:
             [edge("bottom", r, False, True) for r in range(self.nrows)],
             HSPACE,
         )
+        if more_w or more_h:
+            _data.warn(
+                f"the plots do not fit on this {w:.0f} x {h:.0f} pt page, so some run off it; "
+                f"with these labels, figsize needs at least "
+                f"({math.ceil(w + more_w)}, {math.ceil(h + more_h)}) points"
+            )
 
         for (ax, (r, c, rs, cs)), plan in zip(self._slots, plans, strict=True):
             x0, _ = cols[c]

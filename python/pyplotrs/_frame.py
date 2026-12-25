@@ -540,7 +540,7 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
 
     grid = (th.grid if ax._grid is None else ax._grid) and ax._frame_on
     for (cx, cy, cw, ch), _, _ in cells:
-        if th.axes_facecolor is not None and not ax._is_twin:
+        if th.axes_facecolor is not None:
             canvas.rects([cx], [cy], [cx + cw], [cy + ch], fill=th.axes_facecolor)
         if grid:
             gx = [p for p in xs if cx - 0.01 <= p <= cx + cw + 0.01]

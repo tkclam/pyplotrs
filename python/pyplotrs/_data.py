@@ -4,67 +4,188 @@ from __future__ import annotations
 
 import itertools
 import math
+import operator
+import sys
+import warnings
 from array import array
-from collections.abc import Iterator, Sequence, Sized
-from typing import Any
+from collections.abc import Iterator, Mapping, Sequence, Sized
+from decimal import Decimal
+from numbers import Real
+from typing import Any, TypeGuard
 
 from . import _core
 
 Array = Any  # array("d") or a float64 NumPy array: anything with a float64 buffer
 
-_NUMERIC_FORMATS = frozenset("?bBhHiIlLqQnNefdg")
 UNIT_TO_PT = {"pt": 1.0, "in": 72.0, "cm": 72.0 / 2.54, "mm": 72.0 / 25.4}
+MIN_PAGE = 40.0  # points; no page this small on both sides holds a plot
 
 
-def _numpy_float64(values: Any) -> Any:
-    """A contiguous float64 version of a NumPy-like array (masked entries
-    become NaN); anything else is returned as is."""
-    dtype = getattr(values, "dtype", None)
-    if dtype is None or getattr(dtype, "kind", "") not in "biuf":
+def warn(message: str, category: type[Warning] = UserWarning) -> None:
+    """Warn at the line of the user's code that led here."""
+    level, frame = 1, sys._getframe()
+    while frame.f_back and frame.f_globals.get("__name__", "").partition(".")[0] == __package__:
+        level, frame = level + 1, frame.f_back
+    warnings.warn(message, category, stacklevel=level)
+
+
+# -- what the user passes ----------------------------------------------------------
+
+
+def _is_ndarray(values: Any) -> TypeGuard[Any]:
+    np = sys.modules.get("numpy")
+    return np is not None and isinstance(values, np.ndarray)
+
+
+def is_number(v: Any) -> bool:
+    """Whether ``v`` is one number: a Python or NumPy scalar, or a 0-d array."""
+    if isinstance(v, (Real, Decimal)):
+        return True
+    if getattr(v, "ndim", None) != 0 or getattr(getattr(v, "dtype", None), "kind", "f") in "mMUSO":
+        return False
+    try:
+        float(v)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def as_int(v: Any, what: str) -> int:
+    try:
+        return operator.index(v.item() if getattr(v, "ndim", None) == 0 else v)
+    except TypeError:
+        raise TypeError(f"{what} must be an integer, got {v!r}") from None
+
+
+def unwrap(values: Any) -> Any:
+    """Data from pandas, polars, PyTorch, xarray, ... as a NumPy array, and any
+    other iterable as a list. Lists, tuples and arrays are returned as they are."""
+    if (
+        isinstance(values, (list, tuple, array, range, memoryview, str, bytes))
+        or _is_ndarray(values)
+        or not (hasattr(values, "__len__") or hasattr(values, "__iter__"))
+        or getattr(values, "ndim", None) == 0
+    ):
         return values
-    if getattr(values, "mask", None) is not None and hasattr(values, "filled"):
-        values = values.astype("float64").filled(math.nan)
-    out = values.astype("float64", copy=False)
-    return out if out.flags["C_CONTIGUOUS"] else out.copy(order="C")
+    if hasattr(values, "to_pylist"):  # pyarrow
+        return values.to_pylist()
+    if hasattr(values, "detach"):  # a tensor, maybe on a GPU or tracking gradients
+        values = values.detach().cpu()
+    try:
+        if hasattr(values, "to_numpy"):
+            dtype = getattr(values, "dtype", None)
+            if hasattr(dtype, "na_value") and getattr(dtype, "kind", "O") in "biuf":
+                return values.to_numpy(dtype="float64", na_value=math.nan)
+            return values.to_numpy()
+        if hasattr(values, "__array__"):
+            import numpy as np
+
+            return np.asarray(values)
+    except ImportError:  # a table library installed without NumPy
+        pass
+    return list(values)
+
+
+def _number(v: Any, what: str) -> float:
+    if v is None or type(v).__name__ in ("NAType", "MaskedConstant"):
+        return math.nan
+    if hasattr(v, "__len__") and not isinstance(v, (str, bytes)) and not is_number(v):
+        raise ValueError(f"{what} must be one-dimensional, got a sequence of sequences")
+    if isinstance(v, (str, bytes)):
+        hint = " (a color goes in color=)" if what.endswith(": c") else ""
+        raise TypeError(f"{what} must be numbers, got {v!r}{hint}")
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        raise TypeError(f"{what} must be numbers, got {type(v).__name__}") from None
+
+
+def _floats(values: Any, what: str) -> Array:
+    """A float64 copy of a 1-D NumPy array; masked entries become NaN."""
+    import numpy as np
+
+    kind = values.dtype.kind
+    if kind in "biuf":
+        if isinstance(values, np.ma.MaskedArray):
+            values = np.ma.filled(values.astype("float64"), math.nan)
+        return np.array(values, dtype="float64", order="C")
+    if kind == "O":
+        return array("d", [_number(v, what) for v in values.tolist()])
+    raise TypeError(f"{what} must be numbers, got an array of {values.dtype}")
+
+
+def column(values: Any, what: str = "values") -> Array:
+    """One column of numbers as a private float64 copy, so that changing the
+    caller's array later does not change the figure. ``None`` becomes NaN."""
+    values = unwrap(values)
+    if is_number(values):
+        return array("d", [float(values)])
+    if isinstance(values, (str, bytes)):
+        _number(values, what)
+    if _is_ndarray(values):
+        if values.ndim == 2 and values.shape[1] == 1:
+            values = values.reshape(-1)
+        if values.ndim != 1:
+            raise ValueError(f"{what} must be one-dimensional, got shape {values.shape}")
+        return _floats(values, what)
+    try:
+        return array("d", values)
+    except (TypeError, ValueError):
+        return array("d", [_number(v, what) for v in values])
+
+
+def full(value: Any, n: int, what: str = "values") -> Array:
+    """``value`` broadcast to length ``n`` if it is one number, else as a `column`."""
+    if is_number(value):
+        return array("d", [float(value)]) * n
+    out = column(value, what)
+    if len(out) != n:
+        raise ValueError(f"{what} needs one number or {n} values, got {len(out)}")
+    return out
+
+
+def datasets(values: Any, what: str) -> tuple[list[str] | None, list[Array]]:
+    """Several samples of numbers, and their names if they have any: a mapping
+    or data frame (one per key), a 2-D array (one per column), a sequence of
+    columns, or a single column."""
+    keys = values if isinstance(values, Mapping) else getattr(values, "columns", None)
+    if keys is not None:
+        names = list(keys)
+        return [str(k) for k in names], [column(values[k], f"{what}[{k!r}]") for k in names]
+    values = unwrap(values)
+    if _is_ndarray(values) and values.ndim == 2:
+        return None, [column(values[:, i], what) for i in range(values.shape[1])]
+    if not len(values):
+        return None, []
+    if (_is_ndarray(values) and values.dtype.kind != "O") or _is_flat(values):
+        return None, [column(values, what)]
+    return None, [column(v, what) for v in values]
+
+
+def _is_flat(values: Any) -> bool:
+    return is_number(values[0]) or values[0] is None
+
+
+def rows_of(values: Any, what: str) -> list[Array]:
+    """Rows of numbers of any lengths; a flat sequence is a single row."""
+    values = unwrap(values)
+    if not len(values):
+        return []
+    return [column(values, what)] if _is_flat(values) else [column(r, what) for r in values]
 
 
 def f64(values: Any) -> Array:
-    """A 1-D float64 column the Rust engine reads at memcpy speed."""
-    if type(values) is array and values.typecode == "d":
+    """Computed values as a float64 buffer, which the Rust engine reads at
+    memcpy speed. Not a copy if they already are one: see `column` for input."""
+    if (type(values) is array and values.typecode == "d") or (
+        _is_ndarray(values)
+        and values.dtype == "float64"
+        and values.ndim == 1
+        and values.flags["C_CONTIGUOUS"]
+        and getattr(values, "mask", None) is None
+    ):
         return values
-    values = _numpy_float64(values)
-    try:
-        view = memoryview(values)
-    except (TypeError, ValueError):
-        view = None
-    if view is not None and view.c_contiguous and view.format in _NUMERIC_FORMATS:
-        if view.format == "d" and view.ndim == 1:
-            return values
-        return array("d", view.cast("B").cast(view.format))  # type: ignore[call-overload]
-    if isinstance(values, (int, float)):
-        return array("d", [float(values)])
-    try:
-        return array("d", values)
-    except TypeError:
-        return array("d", [float(v) for v in values])
-
-
-def is_numeric_buffer(values: Any) -> bool:
-    try:
-        view = memoryview(values)
-    except (TypeError, ValueError):
-        return False
-    return view.ndim == 1 and view.format in _NUMERIC_FORMATS
-
-
-def full(value: Any, n: int) -> Array:
-    """``value`` broadcast to length ``n`` if it is a scalar."""
-    if isinstance(value, (int, float)):
-        return array("d", [float(value)]) * n
-    out = f64(value)
-    if len(out) != n:
-        raise ValueError(f"expected {n} values, got {len(out)}")
-    return out
+    return column(values)
 
 
 def same_length(mark: str, **columns: Sized) -> None:
@@ -79,21 +200,19 @@ def is_2d(a: Any) -> bool:
         return a.ndim == 2
     try:
         return len(a) > 0 and hasattr(a[0], "__len__") and not isinstance(a[0], str)
-    except TypeError:
+    except (TypeError, KeyError):
         return False
 
 
 def grid(z: Any, name: str = "Z") -> tuple[Array, int, int]:
-    """A 2-D grid as ``(row-major values, width, height)``."""
-    z = _numpy_float64(z)
-    try:
-        view = memoryview(z)
-    except (TypeError, ValueError):
-        view = None
-    if view is not None and view.ndim == 2 and view.c_contiguous and view.shape:
-        h, w = view.shape
-        return f64(view.cast("B").cast(view.format)), w, h  # type: ignore[call-overload]
-    rows = [f64(r) for r in z]
+    """A 2-D grid as ``(row-major values, width, height)``, copied like a `column`."""
+    z = unwrap(z)
+    if _is_ndarray(z):
+        if z.ndim != 2:
+            raise ValueError(f"{name} must be a 2-D grid, got shape {z.shape}")
+        h, w = z.shape
+        return _floats(z.reshape(-1), name), w, h
+    rows = [column(r, name) for r in z]
     if not rows:
         return array("d"), 0, 0
     w = len(rows[0])
@@ -120,6 +239,12 @@ def figsize_points(figsize: tuple[float, float], units: str) -> tuple[float, flo
     w, h = (float(v) for v in figsize)
     if not (0 < w < math.inf and 0 < h < math.inf):
         raise ValueError(f"figsize must be positive and finite, got {figsize!r}")
+    if max(w, h) * k < MIN_PAGE:
+        hint = ", or pass units='in' if those are inches" if units == "pt" else ""
+        raise ValueError(
+            f"figsize={figsize!r} is only {w * k:g} x {h * k:g} points ({w * k / 72:.2g} x "
+            f"{h * k / 72:.2g} inches), too small for a plot; make it larger{hint}"
+        )
     return w * k, h * k
 
 
@@ -172,8 +297,9 @@ def boxstats(values: Any, whis: float = 1.5) -> dict[str, Any]:
         "q1": q1,
         "med": med,
         "q3": q3,
-        "lo": inside[0] if inside else q1,
-        "hi": inside[-1] if inside else q3,
+        # The whiskers never end inside the box, even if no data lie outside it.
+        "lo": min(inside[0], q1) if inside else q1,
+        "hi": max(inside[-1], q3) if inside else q3,
         "fliers": [v for v in s if v < lo_fence or v > hi_fence],
     }
 
