@@ -882,4 +882,140 @@ mod tests {
         assert_eq!(face_of(&upright), f[1].key(), "\\mathrm{{\\pi}} upright");
         assert_eq!(face_of(&italic), f[3].key(), "\\pi italic");
     }
+
+    /// `(character, glyph, x, baseline)`
+    type Drawn = (String, u16, f64, f64);
+
+    /// What `expr` draws in the bundled fonts under a font set, and the
+    /// commands in it that are unknown.
+    fn drawn(expr: &str, set: FontSet) -> (Vec<Drawn>, Vec<String>) {
+        let f = faces();
+        let fira = FontData::from_bytes(crate::fonts::FIRA_MATH.to_vec(), 0);
+        let fonts = match set {
+            FontSet::Stix => fonts(&f).with_fontset(set),
+            FontSet::Sans => MathFonts {
+                math: &fira,
+                ..fonts(&f)
+            }
+            .with_math_fallback(&f[0]),
+        };
+        let (nodes, _) = render(&fonts, expr, 10.0, 0.0, 0.0, BLACK);
+        let mut out = Vec::new();
+        for n in &nodes {
+            if let Node::Text(t) = n {
+                for g in t.runs.iter().flat_map(|r| &r.glyphs) {
+                    let text = t.runs[0].source_text.clone();
+                    out.push((text, g.glyph_id, t.origin.x + g.x as f64, t.origin.y));
+                }
+            }
+        }
+        (out, unknown_commands(&fonts, expr, 10.0))
+    }
+
+    #[test]
+    fn every_symbol_has_a_glyph_in_the_bundled_fonts() {
+        for set in [FontSet::Sans, FontSet::Stix] {
+            for (name, ch, _) in tables::SYMBOLS {
+                // A few names would swallow the dollar sign or the space after.
+                let (glyphs, unknown) = drawn(&format!("$\\{name}{{}}x$"), set);
+                assert!(unknown.is_empty(), "\\{name} is unknown");
+                assert!(
+                    glyphs.iter().all(|g| g.1 != 0),
+                    "no bundled font draws \\{name} ({ch}) under {set:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn negated_relations_have_glyphs() {
+        for set in [FontSet::Sans, FontSet::Stix] {
+            for (name, ch, _) in tables::SYMBOLS {
+                if let Some(not) = tables::negated(*ch) {
+                    let (glyphs, _) = drawn(&format!("$\\not\\{name}$"), set);
+                    assert_eq!(glyphs[0].0, not.to_string());
+                    assert_ne!(glyphs[0].1, 0, "{not}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_symbol_is_listed_twice() {
+        let mut names: Vec<_> = tables::SYMBOLS.iter().map(|(n, ..)| n).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), tables::SYMBOLS.len());
+    }
+
+    #[test]
+    fn primes_are_a_superscript_over_the_subscript() {
+        for expr in ["$x'_1$", "$x_1'$", "$x^\\prime_1$"] {
+            let (g, _) = drawn(expr, FontSet::Sans);
+            let find = |ch: &str| g.iter().find(|g| g.0 == ch).unwrap();
+            let (prime, one) = (find("′"), find("1"));
+            assert!((prime.2 - one.2).abs() < 2.0, "{expr}: {prime:?} {one:?}");
+            assert!(one.3 > 0.0);
+        }
+        // An exponent follows the prime on the same line.
+        let (g, _) = drawn("$x''^2$", FontSet::Sans);
+        let text: String = g.iter().map(|g| &g.0[..]).collect();
+        assert_eq!(text, "x′′2");
+        assert!(g[1].2 < g[2].2 && g[2].2 < g[3].2);
+    }
+
+    #[test]
+    fn common_commands_are_known() {
+        for expr in [
+            r"\|x\|, 5\%, \{a\}, 0.5\,\mathrm{\AA}",
+            r"{\rm d}x + {\bf v} \boldsymbol{\beta} \bm{x}",
+            r"\overset{a}{=} \underset{b}{x} \stackrel{?}{=}",
+            r"\underline{x} \overbrace{x+y}^{n} \underbrace{x}_{m}",
+            r"\not= \not\in \not\propto \not{x}",
+            r"A \xrightarrow[k_2]{k_1} B \rightleftharpoons C \xleftarrow{} D",
+            r"\bigl( \Bigg| \bigr) \left\| x \right\| \left< x \right>",
+            r"\text{a b} \textbf{c} \textit{d} \operatorname*{arg\,max}_x",
+            r"\bra{\psi} \ket{\phi} \braket{a} \abs{x} \norm{y}",
+            r"\dfrac{1}{2} \cfrac{1}{2} \dbinom{n}{k} \phantom{x} \mathring{A} \dddot{x}",
+        ] {
+            for set in [FontSet::Sans, FontSet::Stix] {
+                let (glyphs, unknown) = drawn(&format!("${expr}$"), set);
+                assert!(unknown.is_empty(), "{expr}: {unknown:?}");
+                assert!(glyphs.iter().all(|g| g.1 != 0), "{expr}: {glyphs:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_some_function_names_take_limits() {
+        let below = |expr| {
+            let (g, _) = drawn(expr, FontSet::Sans);
+            let sub = g.iter().find(|g| g.0 == "z").unwrap();
+            sub.2 < g.iter().map(|g| g.2).fold(0.0, f64::max)
+        };
+        assert!(below(r"$\displaystyle\max_z$"));
+        assert!(!below(r"$\displaystyle\sin_z$"));
+        assert!(!below(r"$\max_z$"));
+    }
+
+    #[test]
+    fn bars_grow_with_their_content() {
+        let f = faces();
+        for fence in ["|", "\\|"] {
+            let height = |expr: &str| {
+                let l = build_layout(&fonts(&f).with_fontset(FontSet::Stix), expr, 10.0);
+                l.ascent + l.depth
+            };
+            let matrix = r"\begin{matrix} a \\ b \\ c \\ d \end{matrix}";
+            let inner = height(&format!("${matrix}$"));
+            let mut bar = 0.0f64;
+            let expr = format!("$\\left{fence}{matrix}\\right{fence}$");
+            for d in build_layout(&fonts(&f).with_fontset(FontSet::Stix), &expr, 10.0).draws {
+                if let DrawKind::Fill { path } = d.kind {
+                    bar = bar.max(path.bounding_box().height());
+                }
+            }
+            assert!(bar > 0.9 * inner as f64, "{fence}: {bar} for {inner}");
+        }
+    }
 }

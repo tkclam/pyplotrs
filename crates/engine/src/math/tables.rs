@@ -5,6 +5,7 @@
 //! it* — see [`place_char`].
 
 use crate::math::{FaceStyle, FontSet};
+use Class::*;
 
 /// TeX math atom class. Determines inter-atom spacing (see `spacing.rs`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,229 +37,142 @@ pub enum Style {
     Tt,
 }
 
+/// Every named symbol: LaTeX name, character and atom class. Characters follow
+/// the unicode-math package; lowercase Greek is the *upright* codepoint, which
+/// the caller maps to italic by the default convention.
+#[rustfmt::skip]
+pub const SYMBOLS: &[(&str, char, Class)] = &[
+    // lowercase Greek
+    ("alpha", 'α', Ord), ("beta", 'β', Ord), ("gamma", 'γ', Ord), ("delta", 'δ', Ord),
+    ("epsilon", 'ϵ', Ord), ("varepsilon", 'ε', Ord), ("zeta", 'ζ', Ord), ("eta", 'η', Ord),
+    ("theta", 'θ', Ord), ("vartheta", 'ϑ', Ord), ("iota", 'ι', Ord), ("kappa", 'κ', Ord),
+    ("varkappa", 'ϰ', Ord), ("lambda", 'λ', Ord), ("mu", 'μ', Ord), ("nu", 'ν', Ord),
+    ("xi", 'ξ', Ord), ("omicron", 'ο', Ord), ("pi", 'π', Ord), ("varpi", 'ϖ', Ord),
+    ("rho", 'ρ', Ord), ("varrho", 'ϱ', Ord), ("sigma", 'σ', Ord), ("varsigma", 'ς', Ord),
+    ("tau", 'τ', Ord), ("upsilon", 'υ', Ord), ("phi", 'ϕ', Ord), ("varphi", 'φ', Ord),
+    ("chi", 'χ', Ord), ("psi", 'ψ', Ord), ("omega", 'ω', Ord),
+    // uppercase Greek (upright)
+    ("Alpha", 'Α', Ord), ("Beta", 'Β', Ord), ("Gamma", 'Γ', Ord), ("Delta", 'Δ', Ord),
+    ("Epsilon", 'Ε', Ord), ("Zeta", 'Ζ', Ord), ("Eta", 'Η', Ord), ("Theta", 'Θ', Ord),
+    ("Iota", 'Ι', Ord), ("Kappa", 'Κ', Ord), ("Lambda", 'Λ', Ord), ("Mu", 'Μ', Ord),
+    ("Nu", 'Ν', Ord), ("Xi", 'Ξ', Ord), ("Omicron", 'Ο', Ord), ("Pi", 'Π', Ord),
+    ("Rho", 'Ρ', Ord), ("Sigma", 'Σ', Ord), ("Tau", 'Τ', Ord), ("Upsilon", 'Υ', Ord),
+    ("Phi", 'Φ', Ord), ("Chi", 'Χ', Ord), ("Psi", 'Ψ', Ord), ("Omega", 'Ω', Ord),
+    // binary operators
+    ("times", '×', Bin), ("cdot", '⋅', Bin), ("div", '÷', Bin), ("pm", '±', Bin),
+    ("mp", '∓', Bin), ("ast", '∗', Bin), ("star", '⋆', Bin), ("bullet", '•', Bin),
+    ("circ", '∘', Bin), ("bigcirc", '◯', Bin), ("oplus", '⊕', Bin), ("ominus", '⊖', Bin),
+    ("otimes", '⊗', Bin), ("oslash", '⊘', Bin), ("odot", '⊙', Bin), ("boxplus", '⊞', Bin),
+    ("boxtimes", '⊠', Bin), ("cup", '∪', Bin), ("cap", '∩', Bin), ("uplus", '⊎', Bin),
+    ("sqcup", '⊔', Bin), ("sqcap", '⊓', Bin), ("wedge", '∧', Bin), ("land", '∧', Bin),
+    ("vee", '∨', Bin), ("lor", '∨', Bin), ("setminus", '∖', Bin), ("wr", '≀', Bin),
+    ("diamond", '⋄', Bin), ("bigtriangleup", '△', Bin), ("bigtriangledown", '▽', Bin),
+    ("triangleleft", '◁', Bin), ("triangleright", '▷', Bin), ("ltimes", '⋉', Bin),
+    ("rtimes", '⋊', Bin), ("dagger", '†', Bin), ("ddagger", '‡', Bin), ("amalg", '⨿', Bin),
+    // relations
+    ("leq", '≤', Rel), ("le", '≤', Rel), ("geq", '≥', Rel), ("ge", '≥', Rel),
+    ("leqslant", '⩽', Rel), ("geqslant", '⩾', Rel), ("lt", '<', Rel), ("gt", '>', Rel),
+    ("neq", '≠', Rel), ("ne", '≠', Rel), ("equiv", '≡', Rel), ("approx", '≈', Rel),
+    ("approxeq", '≊', Rel), ("simeq", '≃', Rel), ("cong", '≅', Rel), ("asymp", '≍', Rel),
+    ("ll", '≪', Rel), ("gg", '≫', Rel), ("lll", '⋘', Rel), ("ggg", '⋙', Rel),
+    ("lesssim", '≲', Rel), ("gtrsim", '≳', Rel), ("lessgtr", '≶', Rel), ("gtrless", '≷', Rel),
+    ("propto", '∝', Rel), ("sim", '∼', Rel), ("prec", '≺', Rel), ("succ", '≻', Rel),
+    ("preceq", '⪯', Rel), ("succeq", '⪰', Rel), ("subset", '⊂', Rel), ("supset", '⊃', Rel),
+    ("subseteq", '⊆', Rel), ("supseteq", '⊇', Rel), ("subsetneq", '⊊', Rel),
+    ("supsetneq", '⊋', Rel), ("sqsubseteq", '⊑', Rel), ("sqsupseteq", '⊒', Rel),
+    ("in", '∈', Rel), ("notin", '∉', Rel), ("ni", '∋', Rel), ("owns", '∋', Rel),
+    ("perp", '⊥', Rel), ("parallel", '∥', Rel), ("mid", '∣', Rel), ("models", '⊨', Rel),
+    ("vDash", '⊨', Rel), ("vdash", '⊢', Rel), ("dashv", '⊣', Rel), ("doteq", '≐', Rel),
+    ("triangleq", '≜', Rel), ("coloneqq", '≔', Rel), ("bowtie", '⋈', Rel),
+    ("smile", '⌣', Rel), ("frown", '⌢', Rel), ("therefore", '∴', Rel), ("because", '∵', Rel),
+    ("nless", '≮', Rel), ("ngtr", '≯', Rel), ("nleq", '≰', Rel), ("ngeq", '≱', Rel),
+    ("nsim", '≁', Rel), ("ncong", '≇', Rel), ("nmid", '∤', Rel), ("nparallel", '∦', Rel),
+    ("nsubseteq", '⊈', Rel), ("nsupseteq", '⊉', Rel),
+    // arrows (relations)
+    ("rightarrow", '→', Rel), ("to", '→', Rel), ("leftarrow", '←', Rel), ("gets", '←', Rel),
+    ("leftrightarrow", '↔', Rel), ("mapsto", '↦', Rel), ("Rightarrow", '⇒', Rel),
+    ("Leftarrow", '⇐', Rel), ("Leftrightarrow", '⇔', Rel), ("uparrow", '↑', Rel),
+    ("downarrow", '↓', Rel), ("updownarrow", '↕', Rel), ("Uparrow", '⇑', Rel),
+    ("Downarrow", '⇓', Rel), ("Updownarrow", '⇕', Rel), ("nearrow", '↗', Rel),
+    ("searrow", '↘', Rel), ("swarrow", '↙', Rel), ("nwarrow", '↖', Rel),
+    ("hookrightarrow", '↪', Rel), ("hookleftarrow", '↩', Rel), ("longrightarrow", '⟶', Rel),
+    ("longleftarrow", '⟵', Rel), ("longleftrightarrow", '⟷', Rel), ("longmapsto", '⟼', Rel),
+    ("Longrightarrow", '⟹', Rel), ("implies", '⟹', Rel), ("Longleftarrow", '⟸', Rel),
+    ("impliedby", '⟸', Rel), ("Longleftrightarrow", '⟺', Rel), ("iff", '⟺', Rel),
+    ("rightleftharpoons", '⇌', Rel), ("leftrightharpoons", '⇋', Rel),
+    ("rightleftarrows", '⇄', Rel), ("leftrightarrows", '⇆', Rel),
+    ("rightharpoonup", '⇀', Rel), ("rightharpoondown", '⇁', Rel), ("leftharpoonup", '↼', Rel),
+    ("leftharpoondown", '↽', Rel), ("rightsquigarrow", '⇝', Rel), ("leadsto", '⇝', Rel),
+    ("twoheadrightarrow", '↠', Rel), ("circlearrowleft", '↺', Rel),
+    ("circlearrowright", '↻', Rel), ("nrightarrow", '↛', Rel), ("nleftarrow", '↚', Rel),
+    ("nRightarrow", '⇏', Rel),
+    // big operators
+    ("sum", '∑', Op), ("prod", '∏', Op), ("coprod", '∐', Op), ("int", '∫', Op),
+    ("iint", '∬', Op), ("iiint", '∭', Op), ("oint", '∮', Op), ("oiint", '∯', Op),
+    ("bigcup", '⋃', Op), ("bigcap", '⋂', Op), ("bigoplus", '⨁', Op), ("bigotimes", '⨂', Op),
+    ("bigodot", '⨀', Op), ("bigvee", '⋁', Op), ("bigwedge", '⋀', Op), ("biguplus", '⨄', Op),
+    ("bigsqcup", '⨆', Op),
+    // delimiters
+    ("langle", '⟨', Open), ("rangle", '⟩', Close), ("lfloor", '⌊', Open), ("rfloor", '⌋', Close),
+    ("lceil", '⌈', Open), ("rceil", '⌉', Close), ("{", '{', Open), ("}", '}', Close),
+    ("lbrace", '{', Open), ("rbrace", '}', Close), ("lbrack", '[', Open), ("rbrack", ']', Close),
+    ("|", '‖', Ord), ("Vert", '‖', Ord), ("vert", '|', Ord), ("lVert", '‖', Open),
+    ("rVert", '‖', Close), ("lvert", '|', Open), ("rvert", '|', Close), ("backslash", '\\', Ord),
+    // punctuation and dots
+    ("colon", ':', Punct), ("ldots", '…', Inner), ("dots", '…', Inner), ("dotsc", '…', Inner),
+    ("cdots", '⋯', Inner), ("dotsb", '⋯', Inner), ("vdots", '⋮', Inner), ("ddots", '⋱', Inner),
+    // characters TeX reserves
+    ("%", '%', Ord), ("#", '#', Ord), ("&", '&', Ord), ("_", '_', Ord), ("$", '$', Ord),
+    // units, text symbols and signs of biology
+    ("AA", 'Å', Ord), ("aa", 'å', Ord), ("degree", '°', Ord), ("celsius", '℃', Ord),
+    ("micro", 'µ', Ord), ("ohm", 'Ω', Ord), ("perthousand", '‰', Ord), ("mho", '℧', Ord),
+    ("O", 'Ø', Ord), ("o", 'ø', Ord), ("AE", 'Æ', Ord), ("ae", 'æ', Ord), ("ss", 'ß', Ord),
+    ("S", '§', Ord), ("P", '¶', Ord), ("copyright", '©', Ord), ("pounds", '£', Ord),
+    ("male", '♂', Ord), ("female", '♀', Ord), ("checkmark", '✓', Ord),
+    // ordinary symbols
+    ("infty", '∞', Ord), ("partial", '∂', Ord), ("nabla", '∇', Ord), ("forall", '∀', Ord),
+    ("exists", '∃', Ord), ("nexists", '∄', Ord), ("neg", '¬', Ord), ("lnot", '¬', Ord),
+    ("emptyset", '∅', Ord), ("varnothing", '∅', Ord), ("complement", '∁', Ord),
+    ("hbar", 'ℏ', Ord), ("hslash", 'ℏ', Ord), ("ell", 'ℓ', Ord), ("imath", 'ı', Ord),
+    ("jmath", 'ȷ', Ord), ("Re", 'ℜ', Ord), ("Im", 'ℑ', Ord), ("aleph", 'ℵ', Ord),
+    ("beth", 'ℶ', Ord), ("wp", '℘', Ord), ("angle", '∠', Ord), ("measuredangle", '∡', Ord),
+    ("sphericalangle", '∢', Ord), ("prime", '′', Ord), ("surd", '√', Ord), ("top", '⊤', Ord),
+    ("bot", '⊥', Ord), ("flat", '♭', Ord), ("natural", '♮', Ord), ("sharp", '♯', Ord),
+    ("clubsuit", '♣', Ord), ("diamondsuit", '♢', Ord), ("heartsuit", '♡', Ord),
+    ("spadesuit", '♠', Ord), ("Box", '□', Ord), ("square", '□', Ord), ("blacksquare", '■', Ord),
+    ("triangle", '△', Ord), ("blacktriangle", '▲', Ord), ("blacktriangledown", '▼', Ord),
+    ("lozenge", '◊', Ord), ("bigstar", '★', Ord),
+];
+
 /// Map a LaTeX `\name` to its Unicode character and atom class.
-/// Lowercase Greek returned here is the *upright* codepoint; the caller
-/// applies math-italic mapping per the default convention.
 pub fn symbol(name: &str) -> Option<(char, Class)> {
-    use Class::*;
-    let v = match name {
-        // lowercase Greek (Ord)
-        "alpha" => ('α', Ord),
-        "beta" => ('β', Ord),
-        "gamma" => ('γ', Ord),
-        "delta" => ('δ', Ord),
-        "epsilon" => ('ε', Ord),
-        "varepsilon" => ('ε', Ord),
-        "zeta" => ('ζ', Ord),
-        "eta" => ('η', Ord),
-        "theta" => ('θ', Ord),
-        "vartheta" => ('ϑ', Ord),
-        "iota" => ('ι', Ord),
-        "kappa" => ('κ', Ord),
-        "lambda" => ('λ', Ord),
-        "mu" => ('μ', Ord),
-        "nu" => ('ν', Ord),
-        "xi" => ('ξ', Ord),
-        "omicron" => ('ο', Ord),
-        "pi" => ('π', Ord),
-        "varpi" => ('ϖ', Ord),
-        "rho" => ('ρ', Ord),
-        "varrho" => ('ϱ', Ord),
-        "sigma" => ('σ', Ord),
-        "varsigma" => ('ς', Ord),
-        "tau" => ('τ', Ord),
-        "upsilon" => ('υ', Ord),
-        "phi" => ('φ', Ord),
-        "varphi" => ('ϕ', Ord),
-        "chi" => ('χ', Ord),
-        "psi" => ('ψ', Ord),
-        "omega" => ('ω', Ord),
-        // uppercase Greek (Ord, upright)
-        "Gamma" => ('Γ', Ord),
-        "Delta" => ('Δ', Ord),
-        "Theta" => ('Θ', Ord),
-        "Lambda" => ('Λ', Ord),
-        "Xi" => ('Ξ', Ord),
-        "Pi" => ('Π', Ord),
-        "Sigma" => ('Σ', Ord),
-        "Upsilon" => ('Υ', Ord),
-        "Phi" => ('Φ', Ord),
-        "Psi" => ('Ψ', Ord),
-        "Omega" => ('Ω', Ord),
-        // binary operators
-        "times" => ('×', Bin),
-        "cdot" => ('⋅', Bin),
-        "div" => ('÷', Bin),
-        "pm" => ('±', Bin),
-        "mp" => ('∓', Bin),
-        "ast" => ('∗', Bin),
-        "star" => ('⋆', Bin),
-        "bullet" => ('∙', Bin),
-        "circ" => ('∘', Bin),
-        "oplus" => ('⊕', Bin),
-        "ominus" => ('⊖', Bin),
-        "otimes" => ('⊗', Bin),
-        "oslash" => ('⊘', Bin),
-        "odot" => ('⊙', Bin),
-        "cup" => ('∪', Bin),
-        "cap" => ('∩', Bin),
-        "uplus" => ('⊎', Bin),
-        "sqcup" => ('⊔', Bin),
-        "sqcap" => ('⊓', Bin),
-        "wedge" => ('∧', Bin),
-        "land" => ('∧', Bin),
-        "vee" => ('∨', Bin),
-        "lor" => ('∨', Bin),
-        "setminus" => ('∖', Bin),
-        "wr" => ('≀', Bin),
-        "diamond" => ('⋄', Bin),
-        "bigtriangleup" => ('△', Bin),
-        "bigtriangledown" => ('▽', Bin),
-        "triangleleft" => ('◁', Bin),
-        "triangleright" => ('▷', Bin),
-        "dagger" => ('†', Bin),
-        "ddagger" => ('‡', Bin),
-        "amalg" => ('⨿', Bin),
-        // relations
-        "leq" => ('≤', Rel),
-        "le" => ('≤', Rel),
-        "geq" => ('≥', Rel),
-        "ge" => ('≥', Rel),
-        "neq" => ('≠', Rel),
-        "ne" => ('≠', Rel),
-        "equiv" => ('≡', Rel),
-        "approx" => ('≈', Rel),
-        "simeq" => ('≃', Rel),
-        "cong" => ('≅', Rel),
-        "asymp" => ('≍', Rel),
-        "ll" => ('≪', Rel),
-        "gg" => ('≫', Rel),
-        "propto" => ('∝', Rel),
-        "sim" => ('∼', Rel),
-        "prec" => ('≺', Rel),
-        "succ" => ('≻', Rel),
-        "preceq" => ('⪯', Rel),
-        "succeq" => ('⪰', Rel),
-        "subset" => ('⊂', Rel),
-        "supset" => ('⊃', Rel),
-        "subseteq" => ('⊆', Rel),
-        "supseteq" => ('⊇', Rel),
-        "sqsubseteq" => ('⊑', Rel),
-        "sqsupseteq" => ('⊒', Rel),
-        "in" => ('∈', Rel),
-        "notin" => ('∉', Rel),
-        "ni" => ('∋', Rel),
-        "owns" => ('∋', Rel),
-        "perp" => ('⊥', Rel),
-        "parallel" => ('∥', Rel),
-        "mid" => ('∣', Rel),
-        "models" => ('⊨', Rel),
-        "vdash" => ('⊢', Rel),
-        "dashv" => ('⊣', Rel),
-        "doteq" => ('≐', Rel),
-        "bowtie" => ('⋈', Rel),
-        // arrows (relations)
-        "rightarrow" => ('→', Rel),
-        "to" => ('→', Rel),
-        "gets" => ('←', Rel),
-        "leftarrow" => ('←', Rel),
-        "leftrightarrow" => ('↔', Rel),
-        "mapsto" => ('↦', Rel),
-        "Rightarrow" => ('⇒', Rel),
-        "Leftarrow" => ('⇐', Rel),
-        "Leftrightarrow" => ('⇔', Rel),
-        "uparrow" => ('↑', Rel),
-        "downarrow" => ('↓', Rel),
-        "updownarrow" => ('↕', Rel),
-        "nearrow" => ('↗', Rel),
-        "searrow" => ('↘', Rel),
-        "swarrow" => ('↙', Rel),
-        "nwarrow" => ('↖', Rel),
-        "hookrightarrow" => ('↪', Rel),
-        "hookleftarrow" => ('↩', Rel),
-        "longrightarrow" => ('⟶', Rel),
-        "longleftarrow" => ('⟵', Rel),
-        "Longrightarrow" => ('⟹', Rel),
-        // big operators
-        "sum" => ('∑', Op),
-        "prod" => ('∏', Op),
-        "coprod" => ('∐', Op),
-        "int" => ('∫', Op),
-        "oint" => ('∮', Op),
-        "iint" => ('∬', Op),
-        "iiint" => ('∭', Op),
-        "bigcup" => ('⋃', Op),
-        "bigcap" => ('⋂', Op),
-        "bigoplus" => ('⨁', Op),
-        "bigotimes" => ('⨂', Op),
-        "bigodot" => ('⨀', Op),
-        "bigvee" => ('⋁', Op),
-        "bigwedge" => ('⋀', Op),
-        "biguplus" => ('⨄', Op),
-        "bigsqcup" => ('⨆', Op),
-        // open / close delimiters
-        "langle" => ('⟨', Open),
-        "rangle" => ('⟩', Close),
-        "lfloor" => ('⌊', Open),
-        "rfloor" => ('⌋', Close),
-        "lceil" => ('⌈', Open),
-        "rceil" => ('⌉', Close),
-        // punctuation
-        "ldots" => ('…', Punct),
-        "dots" => ('…', Inner),
-        "cdots" => ('⋯', Inner),
-        "vdots" => ('⋮', Inner),
-        "ddots" => ('⋱', Inner),
-        // ordinary symbols
-        "infty" => ('∞', Ord),
-        "partial" => ('∂', Ord),
-        "nabla" => ('∇', Ord),
-        "forall" => ('∀', Ord),
-        "exists" => ('∃', Ord),
-        "nexists" => ('∄', Ord),
-        "neg" => ('¬', Ord),
-        "lnot" => ('¬', Ord),
-        "emptyset" => ('∅', Ord),
-        "varnothing" => ('∅', Ord),
-        "hbar" => ('ℏ', Ord),
-        "hslash" => ('ℏ', Ord),
-        "ell" => ('ℓ', Ord),
-        "Re" => ('ℜ', Ord),
-        "Im" => ('ℑ', Ord),
-        "aleph" => ('ℵ', Ord),
-        "beth" => ('ℶ', Ord),
-        "wp" => ('℘', Ord),
-        "angle" => ('∠', Ord),
-        "measuredangle" => ('∡', Ord),
-        "degree" => ('°', Ord),
-        "prime" => ('′', Ord),
-        "surd" => ('√', Ord),
-        "top" => ('⊤', Ord),
-        "bot" => ('⊥', Ord),
-        "flat" => ('♭', Ord),
-        "natural" => ('♮', Ord),
-        "sharp" => ('♯', Ord),
-        "clubsuit" => ('♣', Ord),
-        "diamondsuit" => ('♢', Ord),
-        "heartsuit" => ('♡', Ord),
-        "spadesuit" => ('♠', Ord),
-        "Box" => ('□', Ord),
-        "triangle" => ('△', Ord),
-        "checkmark" => ('✓', Ord),
-        _ => return None,
-    };
-    Some(v)
+    let (_, ch, class) = SYMBOLS.iter().find(|(n, ..)| *n == name)?;
+    Some((*ch, *class))
 }
 
-/// Spacing command (`\,` `\:` `\;` `\!` `\quad` `\qquad` and literal space) →
+/// The character `\not` makes of a relation, where Unicode has one.
+#[rustfmt::skip]
+pub fn negated(c: char) -> Option<char> {
+    const PAIRS: &[(char, char)] = &[
+        ('=', '≠'), ('<', '≮'), ('>', '≯'), ('≤', '≰'), ('≥', '≱'), ('≡', '≢'), ('≈', '≉'),
+        ('∼', '≁'), ('≃', '≄'), ('≅', '≇'), ('∈', '∉'), ('∋', '∌'), ('⊂', '⊄'), ('⊃', '⊅'),
+        ('⊆', '⊈'), ('⊇', '⊉'), ('≺', '⊀'), ('≻', '⊁'), ('∣', '∤'), ('|', '∤'), ('∥', '∦'),
+        ('∃', '∄'), ('⊢', '⊬'), ('⊨', '⊭'), ('→', '↛'), ('←', '↚'), ('↔', '↮'), ('⇒', '⇏'),
+        ('⇐', '⇍'), ('⇔', '⇎'),
+    ];
+    PAIRS.iter().find(|(a, _)| *a == c).map(|(_, b)| *b)
+}
+
+/// Spacing command (`\,` `\:` `\;` `\!` `\quad` `\qquad`, literal space, ...) →
 /// width as a fraction of the font size (em). Negative for `\!`.
 pub fn space_em(name: &str) -> Option<f32> {
     Some(match name {
-        "," => 0.16667,
-        ":" => 0.22222,
-        ";" => 0.27778,
-        "!" => -0.16667,
+        "," | "thinspace" => 0.16667,
+        ":" | ">" | "medspace" => 0.22222,
+        ";" | "thickspace" => 0.27778,
+        "!" | "negthinspace" => -0.16667,
         " " => 0.25,
+        "enspace" => 0.5,
         "quad" => 1.0,
         "qquad" => 2.0,
         _ => return None,
@@ -306,9 +220,32 @@ pub fn is_function_name(name: &str) -> bool {
     )
 }
 
+/// Whether an operator's scripts go above and below it in display style, as in
+/// `\max_x`; `\sin^2` keeps them at the side.
+pub fn takes_limits(name: &str) -> bool {
+    matches!(
+        name,
+        "lim"
+            | "limsup"
+            | "liminf"
+            | "max"
+            | "min"
+            | "sup"
+            | "inf"
+            | "det"
+            | "gcd"
+            | "Pr"
+            | "argmax"
+            | "argmin"
+    )
+}
+
 /// Accent command → (kind, stretches-to-width). Drawn as small vector marks.
 pub fn accent(name: &str) -> Option<(&'static str, bool)> {
-    let wide = matches!(name, "bar" | "overline" | "vec" | "widehat" | "widetilde");
+    let wide = matches!(
+        name,
+        "bar" | "overline" | "vec" | "overrightarrow" | "widehat" | "widetilde"
+    );
     let kind = match name {
         "hat" | "widehat" => "hat",
         "check" => "check",
@@ -317,37 +254,50 @@ pub fn accent(name: &str) -> Option<(&'static str, bool)> {
         "grave" => "grave",
         "dot" => "dot",
         "ddot" => "ddot",
+        "dddot" => "dddot",
+        "mathring" => "ring",
         "breve" => "breve",
         "bar" | "overline" => "bar",
-        "vec" => "vec",
+        "vec" | "overrightarrow" => "vec",
         _ => return None,
     };
     Some((kind, wide))
 }
 
-/// Delimiter token after `\left`/`\right`. `.` means "no delimiter".
-pub fn delimiter(tok: &str) -> Option<char> {
-    Some(match tok {
-        "(" => '(',
-        ")" => ')',
-        "[" => '[',
-        "]" => ']',
-        "|" => '|',
-        "/" => '/',
-        "." => '.',
-        "{" | "lbrace" => '{',
-        "}" | "rbrace" => '}',
-        "langle" => '⟨',
-        "rangle" => '⟩',
-        "lfloor" => '⌊',
-        "rfloor" => '⌋',
-        "lceil" => '⌈',
-        "rceil" => '⌉',
-        "vert" => '|',
-        "Vert" => '‖',
-        "backslash" => '\\',
-        "uparrow" => '↑',
-        "downarrow" => '↓',
+/// The delimiter a command names after `\left`, `\right` or `\big`.
+pub fn delimiter(name: &str) -> Option<char> {
+    let (ch, class) = symbol(name)?;
+    let fence = matches!(class, Class::Open | Class::Close)
+        || matches!(ch, '|' | '‖' | '\\' | '↑' | '↓' | '↕' | '⇑' | '⇓' | '⇕');
+    fence.then_some(ch)
+}
+
+/// `\big`, `\Bigl`, `\biggr`, ... → the delimiter's height in em, and its class.
+pub fn big_delimiter(name: &str) -> Option<(f32, Class)> {
+    let (base, class) = match name.strip_suffix(['l', 'r', 'm']) {
+        Some(base) if name.ends_with('l') => (base, Class::Open),
+        Some(base) if name.ends_with('r') => (base, Class::Close),
+        Some(base) => (base, Class::Rel),
+        None => (name, Class::Ord),
+    };
+    let em = match base {
+        "big" => 1.2,
+        "Big" => 1.8,
+        "bigg" => 2.4,
+        "Bigg" => 3.0,
+        _ => return None,
+    };
+    Some((em, class))
+}
+
+/// Commands of the physics package that fence their argument.
+pub fn fences(name: &str) -> Option<(char, char)> {
+    Some(match name {
+        "abs" => ('|', '|'),
+        "norm" => ('‖', '‖'),
+        "bra" => ('⟨', '|'),
+        "ket" => ('|', '⟩'),
+        "braket" => ('⟨', '⟩'),
         _ => return None,
     })
 }
@@ -361,9 +311,26 @@ pub fn math_italic(c: char) -> char {
         0x41..=0x5A => char::from_u32(0x1D434 + (o - 0x41)).unwrap(), // A-Z
         0x68 => 'ℎ',                                                  // italic h (U+210E)
         0x61..=0x7A => char::from_u32(0x1D44E + (o - 0x61)).unwrap(), // a-z
-        0x3B1..=0x3C9 => char::from_u32(0x1D6FC + (o - 0x3B1)).unwrap(), // α-ω
-        _ => c,
+        0x391..=0x3A9 => c,
+        _ => greek(c, 0x1D6E2),
     }
+}
+
+/// `c` in the Greek alphabet that starts at `base`: Unicode repeats the same 58
+/// letters per style, capitals first. Other characters pass through.
+fn greek(c: char, base: u32) -> char {
+    let i = match c {
+        'Α'..='Ω' => c as u32 - 0x391,
+        'α'..='ω' => c as u32 - 0x3B1 + 26,
+        'ϵ' => 52,
+        'ϑ' => 53,
+        'ϰ' => 54,
+        'ϕ' => 55,
+        'ϱ' => 56,
+        'ϖ' => 57,
+        _ => return c,
+    };
+    char::from_u32(base + i).unwrap()
 }
 
 // Letterlike-block "holes" in the Mathematical Alphanumeric Symbols ranges.
@@ -415,10 +382,12 @@ type AlphabetMap = (u32, u32, u32, fn(char) -> Option<char>);
 /// Map one character to its codepoint under the active math alphabet style.
 pub fn styled_char(c: char, style: Style) -> char {
     let (up, lo, dig, exc): AlphabetMap = match style {
-        Style::Default | Style::It => return math_italic(c),
+        Style::Default => return math_italic(c),
+        Style::It if matches!(c, 'Α'..='Ω') => return greek(c, 0x1D6E2),
+        Style::It => return math_italic(c),
         Style::Rm => return c,
         Style::Bf => (0x1D400, 0x1D41A, 0x1D7CE, |_| None),
-        Style::BfIt => (0x1D468, 0x1D482, 0, |_| None),
+        Style::BfIt => (0x1D468, 0x1D482, 0x1D7CE, |_| None),
         Style::Bb => (0x1D538, 0x1D552, 0x1D7D8, bb_exc),
         Style::Cal => (0x1D49C, 0x1D4B6, 0, script_exc),
         Style::Frak => (0x1D504, 0x1D51E, 0, fraktur_exc),
@@ -434,25 +403,56 @@ pub fn styled_char(c: char, style: Style) -> char {
         0x41..=0x5A => char::from_u32(up + (o - 0x41)).unwrap(),
         0x61..=0x7A => char::from_u32(lo + (o - 0x61)).unwrap(),
         0x30..=0x39 if dig != 0 => char::from_u32(dig + (o - 0x30)).unwrap(),
-        _ => c,
+        // Capitals stay upright in bold italic, as they do in the default.
+        _ => match style {
+            Style::BfIt if !matches!(c, 'Α'..='Ω') => greek(c, 0x1D71C),
+            Style::Bf | Style::BfIt => greek(c, 0x1D6A8),
+            Style::SfBf => greek(c, 0x1D756),
+            _ => c,
+        },
     }
 }
 
 /// Math alphabet command (`\mathbf`, ...) → style. `\operatorname` maps to Rm.
 pub fn alphabet_style(name: &str) -> Option<Style> {
     Some(match name {
-        "mathrm" | "operatorname" | "text" => Style::Rm,
+        "mathrm" | "operatorname" => Style::Rm,
+        "mathnormal" => Style::Default,
         "mathbf" => Style::Bf,
         "mathit" => Style::It,
-        "mathbfit" => Style::BfIt,
+        "mathbfit" | "boldsymbol" | "bm" | "pmb" => Style::BfIt,
         "mathbb" => Style::Bb,
         "mathcal" | "mathscr" => Style::Cal,
         "mathfrak" => Style::Frak,
         "mathsf" => Style::Sf,
-        "mathsfbf" => Style::SfBf,
+        "mathsfbf" | "mathbfsf" => Style::SfBf,
         "mathtt" => Style::Tt,
         _ => return None,
     })
+}
+
+/// The old font switches, which hold to the end of their group: `{\rm d}x`.
+pub fn style_switch(name: &str) -> Option<Style> {
+    Some(match name {
+        "rm" => Style::Rm,
+        "bf" => Style::Bf,
+        "it" => Style::It,
+        "cal" => Style::Cal,
+        "sf" => Style::Sf,
+        "tt" => Style::Tt,
+        _ => return None,
+    })
+}
+
+/// The face of a `\text`-like command inside a label set in `ambient`.
+pub fn text_face(name: &str, ambient: FaceStyle) -> Option<FaceStyle> {
+    let face = |bold, italic| Some(FaceStyle { bold, italic });
+    match name {
+        "text" | "textrm" | "textnormal" | "textup" | "mbox" | "hbox" => Some(ambient),
+        "textbf" => face(true, ambient.italic),
+        "textit" | "emph" => face(ambient.bold, true),
+        _ => None,
+    }
 }
 
 /// The substitution every literal math character gets before anything else:
@@ -501,10 +501,12 @@ fn body_face_symbol(c: char) -> bool {
     matches!(c,
         '0'..='9'
             | '.' | ',' | ':' | ';' | '!' | '?' | '\'' | '\\'
+            | '#' | '$' | '&' | '@' | '_' | '§' | '¶' | '©' | '£' | '€' | '‰'
             | '+' | '−' | '±' | '×' | '·' | '÷' | '/' | '%' | '¬'
             | '=' | '<' | '>' | '≤' | '≥' | '≠' | '≈' | '≡'
-            | '(' | ')' | '[' | ']' | '|'
-            | '∂' | '∞' | '°' | '′' | '″' | '…'
+            | '(' | ')' | '[' | ']' | '{' | '}' | '|'
+            | '∂' | '∞' | '°' | '′' | '″' | '…' | '•'
+            | 'µ' | 'ª' | 'º' | 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='ɏ' // letters with accents
             | '→' | '←' | '↔'
     )
 }
@@ -560,9 +562,9 @@ pub fn place_char(c: char, style: Style, ambient: FaceStyle, fontset: FontSet) -
     };
     if is_variable_letter(c) {
         // Uppercase Greek is upright in the default alphabet (TeX sets `\Gamma`
-        // roman and `\gamma` italic), and `math_italic` is the existing record
-        // of which characters lean - so ask it rather than restate the rule.
-        let face = if matches!(style, Style::Default | Style::It) && math_italic(c) == c {
+        // roman and `\gamma` italic), also when `\boldsymbol` thickens it.
+        let capital = matches!(c, 'Α'..='Ω');
+        let face = if matches!(style, Style::Default | Style::BfIt) && capital {
             FaceStyle {
                 bold: face.bold,
                 italic: false,
@@ -586,15 +588,16 @@ pub fn place_char(c: char, style: Style, ambient: FaceStyle, fontset: FontSet) -
     math()
 }
 
-/// Default class for a literal (non-command) character.
+/// Default class for a literal (non-command) character. A symbol typed as itself
+/// (`≤`, `→`) behaves like its command.
 pub fn char_class(c: char) -> Class {
     match c {
-        '+' | '-' | '*' => Class::Bin,
+        '+' | '-' | '*' | '−' | '·' => Class::Bin,
         '=' | '<' | '>' => Class::Rel,
         '(' | '[' => Class::Open,
         ')' | ']' | '!' => Class::Close,
         ',' | ';' => Class::Punct,
-        '/' | '|' => Class::Ord,
-        _ => Class::Ord,
+        _ if c.is_ascii() => Class::Ord,
+        _ => (SYMBOLS.iter().find(|(_, ch, _)| *ch == c)).map_or(Class::Ord, |(.., class)| *class),
     }
 }
