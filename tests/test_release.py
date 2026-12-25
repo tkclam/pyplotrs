@@ -141,6 +141,24 @@ def test_every_linked_crate_has_its_license_text():
     assert [f for f in files if not list(ROOT.glob(f))] == []
 
 
+def test_every_colormap_source_has_its_license_text():
+    text = read("THIRD_PARTY_COLORMAPS.md").split("\n## License texts\n")[1]
+    sections = dict(re.findall(r"^### ([^\n]*)\n\n```text\n(.*?)\n```$", text, flags=re.M | re.S))
+    assert set(sections) == {"matplotlib", "ColorBrewer", "Yorick/GIST", "cmocean", "seaborn"}
+    assert all(re.search(r"Copyright|copyright", t) and len(t) > 500 for t in sections.values())
+
+
+@needs_repository
+def test_workflows_run_actions_by_their_commit():
+    uses = [
+        u
+        for f in ROOT.glob(".github/workflows/*.yml")
+        for u in re.findall(r"uses: (.*)", f.read_text())
+    ]
+    assert len(uses) > 10
+    assert [u for u in uses if not re.fullmatch(r"[\w./-]+@[0-9a-f]{40}  # v\d+", u)] == []
+
+
 def test_the_changelog_covers_this_version():
     first = re.search(r"^## (.*)$", read("docs/changelog.md"), flags=re.M)
     assert first and first[1].split()[0] == pp.__version__  # nothing above it, such as Unreleased

@@ -19,6 +19,12 @@ if TYPE_CHECKING:
     from .figure import Figure
 
 
+def _image(svg: bytes, name: str, size: tuple[float, float] | None = None) -> str:
+    data = base64.b64encode(svg).decode()
+    fixed = f' width="{size[0]:.0f}" height="{size[1]:.0f}"' if size else ""
+    return f'<img class="{name}" alt=""{fixed} src="data:image/svg+xml;base64,{data}">'
+
+
 def interactive_html(fig: Figure, title: str, alt: str) -> str:
     th = fig.theme
     payload = {"axes": [ax._payload() for ax in fig.axes if isinstance(ax, Axes3D)]}
@@ -33,9 +39,10 @@ def interactive_html(fig: Figure, title: str, alt: str) -> str:
     for ax, (r, c, rs, cs) in fig._slots:
         if isinstance(ax, Axes3D):
             body = '<canvas class="pyplotrs3d"></canvas>'
+            for name, size, svg in ax._colorbar_images(cw * cs, ch * rs):
+                body += _image(svg, name, size)
         else:
-            svg = base64.b64encode(fig._alone(ax, (cw * cs, ch * rs)).to_bytes("svg")).decode()
-            body = f'<img alt="" src="data:image/svg+xml;base64,{svg}">'
+            body = _image(fig._alone(ax, (cw * cs, ch * rs)).to_bytes("svg"), "still")
         area = f"{r + 1} / {c + 1} / span {rs} / span {cs}"
         cells.append(f'<div class="figcell" style="grid-area:{area}">{body}</div>')
     bg = to_hex(th.figure_facecolor) if th.figure_facecolor else "#fff"
@@ -57,8 +64,11 @@ html,body{{margin:0;height:100%}}
 body{{display:flex;flex-direction:column;align-items:center;justify-content:center;background:{bg};color:{ink};font-family:'PyplotrsBody',sans-serif}}
 .suptitle{{font-size:{th.suptitle_size}px;margin:10px 0 4px}}
 .grid{{display:grid;grid-template-columns:repeat({fig.ncols},{cw:.1f}px);grid-template-rows:repeat({fig.nrows},{ch:.1f}px);gap:6px}}
-.figcell{{position:relative;width:100%;height:100%}}
-.figcell img{{width:100%;height:100%;display:block}}
+.figcell{{position:relative;width:100%;height:100%;display:grid;grid-template:minmax(0,1fr) auto / minmax(0,1fr) auto}}
+.figcell>*{{min-width:0;min-height:0}}
+.figcell img{{display:block}}
+.still{{width:100%;height:100%}}
+.below{{grid-area:2 / 1}}
 canvas.pyplotrs3d{{width:100%;height:100%;display:block;cursor:grab;touch-action:none}}
 canvas.pyplotrs3d:active{{cursor:grabbing}}
 .hint{{font-size:11px;opacity:.6;margin:6px 0 10px}}

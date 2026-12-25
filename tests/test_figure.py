@@ -3,6 +3,7 @@
 import re
 import shutil
 import subprocess
+from base64 import b64decode
 
 import pytest
 
@@ -284,8 +285,14 @@ def test_surfaces_have_colorbars_and_norms():
     fig.colorbar(surface, label="one")
     assert names(fig) == {"one"}
     assert "10" in {t for t, _ in texts(fig)}
-    with pytest.warns(UserWarning, match="left out of HTML"):
-        fig.to_bytes("html")
+    page = fig.to_bytes("html").decode()
+    (bar,) = re.findall(
+        r'<img class="beside" alt="" width="\d+" height="\d+" src="data:image/svg\+xml;base64,([^"]*)"',
+        page,
+    )
+    assert {">one</text>", ">10</text>"} <= set(
+        re.findall(r">[^<>]*</text>", b64decode(bar).decode())
+    )
     surface.norm = pp.norms.Norm(0, 5)
     assert "10" not in {t for t, _ in texts(fig)}
     surface.color = "red"

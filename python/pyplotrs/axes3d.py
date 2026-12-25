@@ -939,6 +939,32 @@ class Axes3D(AxesBase):
 
     # -- interactive export -------------------------------------------------------
 
+    def _colorbar_images(
+        self, width: float, height: float
+    ) -> list[tuple[str, tuple[float, float], bytes]]:
+        """The colorbars beside and below a plot in a cell of this size, as SVG
+        files and their size: the viewer turns the plot, not these."""
+        out = []
+        for vertical in (True, False):
+            bars = [cb for cb in self._colorbars if (cb.orientation == "vertical") == vertical]
+            if not bars:
+                continue
+            line = self.theme.tick_label_size * 1.5
+            size = (width - 2 * line, height - 2 * line)
+            plan = Layout()
+            above = measure_colorbars(Canvas(1, 1, self.theme, set()), bars, plan, size, ANY)
+            if vertical:
+                width = plan.margins.right + 1
+                page, plot = (width, height), (0.0, line + above, 0.0, size[1] - above)
+            else:
+                page, plot = (width, plan.margins.bottom + 1), (line, 0.0, size[0], 0.0)
+            canvas = Canvas(*page, self.theme, set())
+            for cb, band, outset in plan.colorbars:
+                draw_colorbar(canvas, cb, band, plot, outset, Place(plot, (0.0, 0.0, *page)))
+            svg = canvas.scene.to_svg(dpi=300).encode()
+            out.append(("beside" if vertical else "below", page, svg))
+        return out
+
     def _payload(self) -> dict[str, Any]:
         """This axes as JSON for the browser viewer, in unit-cube coordinates."""
         (x0, x1), (y0, y1), (z0, z1) = self._limits()
@@ -969,8 +995,6 @@ class Axes3D(AxesBase):
             for m in sorted(self._artists, key=lambda a: a.zorder)
             for part in _pieces(m, self._box())  # type: ignore[arg-type]
         ]
-        if self._colorbars:
-            data.warn("colorbars of 3D axes are left out of HTML files")
         th = self.theme
         legend = None
         if self._legend is not None:

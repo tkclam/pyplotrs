@@ -12,9 +12,9 @@ Python package reads it from there.
    PyPI through trusted publishing (environment `pypi`).
 5. Check `pip install pyplotrs` in a clean environment gets a wheel.
 
-Pin the actions in `.github/workflows/` to commit hashes, with the tag as a
+The actions in `.github/workflows/` are pinned to commit hashes, with the tag as a
 comment (`uses: actions/checkout@<hash>  # v6`): a tag can be moved, and the
 `release` job may publish to PyPI. Dependabot updates hashes and comments
-together. They are still on tags.
+together.
 
 A wrong upload cannot be replaced on PyPI: yank it and release the next patch.
