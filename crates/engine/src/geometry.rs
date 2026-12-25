@@ -110,105 +110,71 @@ impl Transform {
     }
 }
 
-/// Drop vertices that lie within `tol` device points of the line through their
-/// neighbors (matplotlib's `path.simplify`). Endpoints are kept exactly.
+/// Drop vertices the drawing does not need: every one of them stays within
+/// `tol` device points of the result, and the result within `tol` of the line.
+/// The first and last vertices are kept.
 ///
-/// Each point's deviation is measured against the direction the current run
-/// started in; the run is cut once the spread to either side exceeds `tol`, or
-/// the path doubles back.
+/// The line is split into runs that each fit a straight strip `tol` wide.
+/// Whatever a run does inside its strip, going to its two extremes and then to
+/// its last vertex covers it.
 pub fn simplify_polyline(pts: &[Point], tol: f64) -> Vec<Point> {
-    if pts.len() < 3 || tol <= 0.0 {
+    let last = pts.len().saturating_sub(1);
+    if last < 2 || !tol.is_finite() || tol <= 0.0 {
         return pts.to_vec();
     }
-    let tol2 = tol * tol;
-    let mut out = Vec::with_capacity(pts.len() / 2 + 2);
-    out.push(pts[0]);
-
-    let mut anchor = pts[0];
-    let mut have_dir = false;
-    let (mut rdx, mut rdy, mut rnorm2) = (0.0, 0.0, 0.0);
-    let (mut dmax, mut dmin) = (0.0_f64, 0.0_f64);
-    let mut cand = pts[0];
-
-    for &p in &pts[1..] {
-        let (dx, dy) = (p.x - anchor.x, p.y - anchor.y);
-        if !have_dir {
-            let n2 = dx * dx + dy * dy;
-            if n2 > tol2 {
-                (rdx, rdy, rnorm2, have_dir) = (dx, dy, n2, true);
+    let half = tol / 2.0;
+    let mut keep = vec![pts[0]];
+    let mut start = 0;
+    while start < last {
+        let a = pts[start];
+        // The strip runs towards the first vertex that is not simply at `a`.
+        let away = |&i: &usize| (pts[i] - a).hypot2() > half * half;
+        let Some(first) = (start + 1..=last).find(away) else {
+            break;
+        };
+        let dir = (pts[first] - a).normalize();
+        // Three strips are tried: with `a` on one side, in the middle and on the
+        // other side. Each has a range of slopes, relative to `dir`, at which it
+        // holds every vertex so far.
+        let mut lo = [f64::NEG_INFINITY; 3];
+        let mut hi = [f64::INFINITY; 3];
+        // The extremes along the strip: (position, index).
+        let (mut near, mut far) = ((0.0, start), (0.0, start));
+        let mut end = first;
+        for (i, &p) in pts.iter().enumerate().skip(first) {
+            let v = p - a;
+            let along = dir.dot(v);
+            let per = 1.0 / if along == 0.0 { 1e-200 } else { along };
+            let (middle, side) = (dir.cross(v) * per, half * per);
+            let mut fits = false;
+            for (k, shift) in [-side, 0.0, side].into_iter().enumerate() {
+                let (l, h) = (middle + shift - side.abs(), middle + shift + side.abs());
+                lo[k] = if l > lo[k] { l } else { lo[k] };
+                hi[k] = if h < hi[k] { h } else { hi[k] };
+                fits |= lo[k] <= hi[k];
             }
-            cand = p;
-            continue;
-        }
-        let along = rdx * dx + rdy * dy;
-        let perp2 = (dx * dx + dy * dy - along * along / rnorm2).max(0.0);
-        if rdx * dy - rdy * dx >= 0.0 {
-            dmax = dmax.max(perp2);
-        } else {
-            dmin = dmin.max(perp2);
-        }
-        if dmax.sqrt() + dmin.sqrt() > tol || along < 0.0 {
-            out.push(cand);
-            anchor = cand;
-            dmax = 0.0;
-            dmin = 0.0;
-            let (ndx, ndy) = (p.x - anchor.x, p.y - anchor.y);
-            let n2 = ndx * ndx + ndy * ndy;
-            have_dir = n2 > tol2;
-            if have_dir {
-                (rdx, rdy, rnorm2) = (ndx, ndy, n2);
+            if !fits {
+                break;
             }
-        }
-        cand = p;
-    }
-    let last = pts[pts.len() - 1];
-    if *out.last().unwrap() != last {
-        out.push(last);
-    }
-    out
-}
-
-/// Reduce a dense polyline whose x only increases (or only decreases) to the
-/// first, lowest, highest and last point of every `bucket`-wide column (M4
-/// decimation). The drawn line is visually unchanged at that resolution.
-/// Returns `None` when x is not monotonic or there is nothing to gain.
-pub fn decimate_columns(pts: &[Point], bucket: f64) -> Option<Vec<Point>> {
-    let (first, last) = (pts.first()?.x, pts.last()?.x);
-    let columns = ((last - first).abs() / bucket).ceil();
-    if !(columns.is_finite() && (pts.len() as f64) > 8.0 * (columns + 1.0)) {
-        return None;
-    }
-    let dir = if last >= first { 1.0 } else { -1.0 };
-    let mut out = Vec::with_capacity(4 * columns as usize + 4);
-    let mut i = 0;
-    while i < pts.len() {
-        let col = ((pts[i].x - first) * dir / bucket).floor();
-        let start = i;
-        let (mut lo, mut hi) = (i, i);
-        while i < pts.len() && ((pts[i].x - first) * dir / bucket).floor() == col {
-            if i > start && (pts[i].x - pts[i - 1].x) * dir < 0.0 {
-                return None; // x went backwards
+            if along < near.0 {
+                near = (along, i);
             }
-            if pts[i].y < pts[lo].y {
-                lo = i;
+            if along > far.0 {
+                far = (along, i);
             }
-            if pts[i].y > pts[hi].y {
-                hi = i;
-            }
-            i += 1;
+            end = i;
         }
-        if i < pts.len() && (pts[i].x - pts[i - 1].x) * dir < 0.0 {
-            return None;
-        }
-        let end = i - 1;
-        let (a, b) = if lo < hi { (lo, hi) } else { (hi, lo) };
-        for k in [start, a, b, end] {
-            if out.last() != Some(&pts[k]) {
-                out.push(pts[k]);
+        for i in [near.1.min(far.1), near.1.max(far.1), end] {
+            if i > start {
+                keep.push(pts[i]);
+                start = i;
             }
         }
     }
-    Some(out)
+    if start < last {
+        keep.push(pts[last]);
+    }
+    keep
 }
 
 /// Marker names understood by [`marker_path`].
@@ -287,6 +253,7 @@ pub fn polyline(pts: impl IntoIterator<Item = Point>, close: bool) -> BezPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kurbo::Vec2;
 
     #[test]
     fn collinear_points_collapse_to_endpoints() {
@@ -296,21 +263,137 @@ mod tests {
         assert_eq!(simplify_polyline(&pts, 0.1), vec![pts[0], pts[99]]);
     }
 
+    /// A small deterministic generator, uniform in `-1..1`.
+    fn noise(seed: u64) -> impl FnMut() -> f64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        }
+    }
+
+    fn from_segment(p: Point, a: Point, b: Point) -> f64 {
+        let d = b - a;
+        let t = if d.hypot2() > 0.0 {
+            ((p - a).dot(d) / d.hypot2()).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (p - (a + d * t)).hypot()
+    }
+
+    /// The largest distance from a vertex of `pts`, or a point between two of
+    /// them, to the polyline `line`.
+    fn deviation(pts: &[Point], line: &[Point]) -> f64 {
+        let mut worst = 0.0_f64;
+        for ab in pts.windows(2) {
+            let n = ((ab[1] - ab[0]).hypot() / 0.5).ceil().clamp(1.0, 40.0) as usize;
+            for k in 0..=n {
+                let p = ab[0].lerp(ab[1], k as f64 / n as f64);
+                let d = line
+                    .windows(2)
+                    .map(|s| from_segment(p, s[0], s[1]))
+                    .fold(f64::MAX, f64::min);
+                worst = worst.max(d);
+            }
+        }
+        worst
+    }
+
+    fn series(n: usize, y: impl FnMut(usize) -> f64, width: f64) -> Vec<Point> {
+        let step = width / n as f64;
+        (0..n)
+            .map(|i| i as f64 * step)
+            .zip((0..n).map(y))
+            .map(|(x, y)| Point::new(x, y))
+            .collect()
+    }
+
+    /// The one promise simplification makes, over the shapes that break naive
+    /// ones: nothing drawn is lost and nothing is invented.
     #[test]
-    fn column_decimation_keeps_the_envelope() {
-        let pts: Vec<Point> = (0..10_000)
-            .map(|i| Point::new(i as f64 * 0.001, if i % 2 == 0 { 0.0 } else { 1.0 }))
+    fn simplification_stays_within_tolerance_both_ways() {
+        let mut r = noise(1);
+        let mut walk = |n: usize, step: f64| -> Vec<Point> {
+            let mut p = Point::new(50.0, 50.0);
+            (0..n)
+                .map(|_| {
+                    p += Vec2::new(r(), r()) * step;
+                    p
+                })
+                .collect()
+        };
+        let mut lines = vec![
+            ("coarse walk", walk(600, 8.0)),
+            ("fine walk", walk(1200, 0.2)),
+            ("jitter in place", walk(800, 0.01)),
+        ];
+        let (mut a, mut b, mut c) = (noise(2), noise(3), noise(4));
+        lines.push(("white noise", series(600, |_| 60.0 * a(), 60.0)));
+        // Hundreds of samples per point of width, as in a long recording.
+        lines.push(("dense noise", series(2000, |_| 20.0 * b(), 5.0)));
+        lines.push(("faint noise", series(1500, |_| 0.08 * c(), 40.0)));
+        lines.push((
+            "spikes",
+            series(2000, |i| if i % 301 == 300 { 90.0 } else { 0.0 }, 20.0),
+        ));
+        lines.push((
+            "damped oscillation",
+            series(
+                1500,
+                |i| 50.0 * (-(i as f64) / 400.0).exp() * (i as f64).cos(),
+                2.0,
+            ),
+        ));
+        let there = series(300, |i| (i as f64 / 9.0).sin() * 20.0, 100.0);
+        let back = there.iter().rev().copied();
+        lines.push(("retraced", there.iter().copied().chain(back).collect()));
+        lines.push((
+            "on one straight line",
+            [0.0, 10.0, 3.0, 25.0, -7.0, 4.0, 4.0, 9.0]
+                .map(|t| Point::new(t, 2.0 * t))
+                .to_vec(),
+        ));
+        lines.push((
+            "closed circle, twice round",
+            (0..=1000)
+                .map(|i| Point::new(50.0, 50.0) + Vec2::from_angle(i as f64 * 0.0125664) * 40.0)
+                .collect(),
+        ));
+        for (name, pts) in &lines {
+            for tol in [0.1, 1.0] {
+                let out = simplify_polyline(pts, tol);
+                assert_eq!((out[0], out[out.len() - 1]), (pts[0], pts[pts.len() - 1]));
+                let (lost, invented) = (deviation(pts, &out), deviation(&out, pts));
+                assert!(
+                    lost <= tol * (1.0 + 1e-9) && invented <= tol * (1.0 + 1e-9),
+                    "{name}, tolerance {tol}: {lost} lost, {invented} invented"
+                );
+            }
+        }
+    }
+
+    /// Simplification is what keeps a long recording cheap to draw.
+    #[test]
+    fn dense_lines_shrink() {
+        let mut r = noise(5);
+        let noisy = series(200_000, |_| 50.0 * r(), 100.0);
+        assert!(simplify_polyline(&noisy, 0.1).len() < 5_000);
+        let smooth = series(100_000, |i| 50.0 * (i as f64 / 2e4).sin(), 100.0);
+        assert!(simplify_polyline(&smooth, 0.1).len() < 200);
+        // A tracked point at rest: jitter far below the tolerance.
+        let still: Vec<Point> = (0..100_000)
+            .map(|_| Point::new(0.02 * r(), 0.02 * r()))
             .collect();
-        let out = decimate_columns(&pts, 0.25).unwrap();
-        assert!(out.len() < 200);
-        assert_eq!(out.first(), pts.first());
-        assert_eq!(out.last(), pts.last());
-        assert!(out.iter().any(|p| p.y == 1.0) && out.iter().any(|p| p.y == 0.0));
-        let back: Vec<Point> = pts.iter().rev().copied().collect();
-        assert!(decimate_columns(&back, 0.25).is_some());
-        let mut zigzag = pts.clone();
-        zigzag.swap(10, 5000);
-        assert!(decimate_columns(&zigzag, 0.25).is_none());
+        assert!(simplify_polyline(&still, 0.1).len() < 5);
+    }
+
+    #[test]
+    fn peaks_are_kept_exactly() {
+        let up_and_back = [(0.0, 0.0), (0.0, 9.0), (0.0, 0.0), (5.0, 0.0)].map(Point::from);
+        assert_eq!(simplify_polyline(&up_and_back, 0.1), up_and_back);
     }
 
     #[test]

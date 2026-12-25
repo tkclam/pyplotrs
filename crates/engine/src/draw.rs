@@ -7,9 +7,7 @@
 
 use kurbo::{Affine, BezPath, Circle, Point, Rect, Shape};
 
-use crate::geometry::{
-    Transform, decimate_columns, marker_is_stroked, marker_path, polyline, simplify_polyline,
-};
+use crate::geometry::{Transform, marker_is_stroked, marker_path, polyline, simplify_polyline};
 use crate::kernels::ColorMapper;
 use crate::scene::{
     ClipPath, Color, FillRule, Group, ImageData, ImageNode, LineCap, LineJoin, MarkerNode, Node,
@@ -130,10 +128,6 @@ fn color_at(colors: &[u8], i: usize) -> Option<Color> {
         .map(|c| Color::rgba(c[0], c[1], c[2], c[3]))
 }
 
-/// Column width, in points, for decimating dense lines: a quarter point is
-/// finer than a pixel at 288 dpi.
-const COLUMN: f64 = 0.25;
-
 /// A polyline through `(xs[i], ys[i])`. Non-finite points split it into
 /// separate runs. With `simplify`, vertices within that many device points of
 /// a straight run are dropped.
@@ -164,15 +158,11 @@ pub fn polyline_path(
     geometry
 }
 
-/// The vertices of `run` worth drawing: dense columns decimated and straight
-/// stretches simplified to within `simplify` points.
+/// The vertices of `run` worth drawing.
 fn thin(run: &[Point], simplify: Option<f64>) -> Vec<Point> {
     match simplify {
-        Some(tol) if run.len() >= 3 => {
-            let dense = decimate_columns(run, COLUMN);
-            simplify_polyline(dense.as_deref().unwrap_or(run), tol)
-        }
-        _ => run.to_vec(),
+        Some(tol) => simplify_polyline(run, tol),
+        None => run.to_vec(),
     }
 }
 
