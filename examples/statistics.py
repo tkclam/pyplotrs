@@ -18,7 +18,7 @@ for i, g in enumerate(groups):
 h.legend()
 h.set(title="Histogram", ylabel="count")
 
-bx.boxplot(groups, color="C5")
+bx.boxplot(groups, color="C4")
 bx.violinplot(groups, color="C1", alpha=0.25)
 bx.set(title="Box + violin", xticklabels=["A", "B", "C"])
 
