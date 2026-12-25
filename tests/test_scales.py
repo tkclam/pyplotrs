@@ -383,3 +383,15 @@ def test_categories_outside_the_view_have_no_tick():
     ax.set(xlim=(1, 3))
     names = [s for s, _ in texts(fig) if s in "abcde"]
     assert names == ["b", "c", "d"]
+
+
+@pytest.mark.parametrize("unicode", [True, False])
+@pytest.mark.parametrize(
+    ("formatter", "ours"),
+    [(None, True), (pp.ticker.Eng("V"), True), ("{x:g}", False), (lambda v: f"{v:g}", False)],
+)
+def test_the_theme_chooses_the_minus_sign_of_its_own_labels(formatter, ours, unicode):
+    fig, ax = pp.subplots(theme=pp.themes.default.replace(unicode_minus=unicode))
+    ax.set(xlim=(-3, -1), xticks=[-2], xformatter=formatter, ylim=(0, 1))
+    (label,) = [s for s, _ in texts(fig) if "2" in s and "." not in s]
+    assert label[0] == ("−" if ours and unicode else "-")

@@ -347,3 +347,13 @@ def test_grid_lines_run_across_the_panes_at_the_ticks():
     assert len(ends) >= 18 and len(lines) == len(ends)
     for line in lines:
         assert any(all(min(math.dist(p, q) for q in end) < 0.2 for p in line) for end in ends), line
+
+
+@pytest.mark.parametrize("size", [(120, 400), (400, 120)])
+def test_the_box_fits_a_narrow_page(size):
+    fig, ax = pp.subplots(projection="3d", figsize=size)
+    ax.scatter([0, 10], [-1, 1], [100, 200], color=RED)
+    ax.set(elev=30, azim=-60, **LIMITS)
+    drawn = sorted(s.points[0] for s in red(fig))
+    want = sorted(expected(fig, 30, -60, [(0, -1, 100), (10, 1, 200)]))
+    assert all(math.dist(p, q) < 0.05 for p, q in zip(drawn, want, strict=True))

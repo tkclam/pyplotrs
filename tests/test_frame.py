@@ -470,3 +470,21 @@ def test_pieces_with_one_multiplier_show_it_once():
     fig.to_bytes("svg")
     assert [s for s, _ in texts(fig)].count("×") == 1
     assert max(len(s) for s, _ in texts(fig)) <= 4  # not written out in full
+
+
+def test_grid_lines_stand_at_the_ticks_of_each_piece():
+    fig, ax = pp.subplots(theme=pp.themes.default.replace(grid=True))
+    ax.set(xlim=(0, 10), xbreak=(3, 7), xticks=[0, 1, 2, 8, 9, 10], ylim=(0, 1), yticks=[0, 1])
+    fig.to_bytes("svg")
+    left, top, right, bottom = frame(ax)
+    rules = [s for s in shapes(fig) if s.stroke == ax.theme.grid_color]
+    runs = [tuple(v for p in run for v in p) for s in rules for run in s.runs]
+    upright = sorted(a for a, b, c, d in runs if a == c)
+    assert len(upright) == 6
+    assert upright == pytest.approx(sorted(tick_marks(ax, fig, "bottom")), abs=0.02)
+    ends = [y for a, b, c, d in runs if a == c for y in sorted((b, d))]
+    assert ends == pytest.approx([top, bottom] * 6, abs=0.02)
+    level = sorted((min(a, c), max(a, c)) for a, b, c, d in runs if b == d)
+    middle = (left + right) / 2  # the gap, which no line crosses
+    pieces = [(left, middle - 2.5)] * 2 + [(middle + 2.5, right)] * 2
+    assert sum(level, ()) == pytest.approx(sum(pieces, ()), abs=0.02)

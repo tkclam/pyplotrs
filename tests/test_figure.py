@@ -44,6 +44,8 @@ def test_figure_add_axes_checks_the_grid():
 def test_sizes_and_units():
     fig, _ = pp.subplots(figsize=(3, 2), units="in")
     assert fig.size == (216.0, 144.0)
+    for units, k in (("cm", 72 / 2.54), ("mm", 72 / 25.4), ("pt", 1)):
+        assert pp.figure((30, 20), units=units).size == pytest.approx((30 * k, 20 * k))
     w, h, _ = decode_png(fig.to_bytes("png", dpi=100))
     assert (w, h) == (300, 200)
     with pytest.raises(ValueError, match="units"):

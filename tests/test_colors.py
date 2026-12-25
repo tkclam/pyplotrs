@@ -342,3 +342,8 @@ def test_the_css_color_table():
     """The checksum of the 148 CSS names as compared with matplotlib's table."""
     css = sorted((k, v) for k, v in colors.CSS_COLORS.items() if len(k) > 1)
     assert (len(css), zlib.crc32(repr(css).encode())) == (148, 1006963815)
+
+
+def test_a_diverging_norm_is_centered_on_zero_unless_told():
+    norm = norms.TwoSlopeNorm(vmin=-1, vmax=4)
+    assert [norm(v) for v in (-1, -0.5, 0, 2, 4)] == [0, 0.25, 0.5, 0.75, 1]
