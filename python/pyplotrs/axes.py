@@ -22,7 +22,7 @@ from . import colormaps as _colormaps
 from . import norms as _norms
 from . import scales as _scales
 from . import ticker as _ticker
-from ._axis import Axis, Range
+from ._axis import Axis, Range, Ticks
 from ._canvas import HAlign, VAlign, check_linestyle, check_marker
 from ._frame import ColorbarSpec
 from ._legend import LegendSpec
@@ -202,18 +202,20 @@ class Axes(AxesBase):
         kind = getattr(getattr(values, "dtype", None), "kind", "O")
         if kind in "biuf" or data.is_number(values):
             return data.column(values, what)
-        seq = values if isinstance(values, (list, tuple)) else list(values)
+        seq = values if isinstance(values, (list, tuple)) or kind == "M" else list(values)
         axis = self.xaxis if which == "x" else self.yaxis
-        first = next((v for v in seq if not _is_missing(v)), None)
-        if _scales.is_datetime(first):
+        first = next((v for v in seq if not data.is_missing(v)), None)
+        if kind == "M" or _scales.is_datetime(first):
             if not isinstance(axis.scale, _scales.Date):
                 axis.scale = _scales.Date()
-            return array("d", [math.nan if _is_missing(v) else _scales.date2num(v) for v in seq])
+            return axis.scale.numbers(values if kind == "M" else seq)
         if any(isinstance(v, str) for v in seq):
             if not isinstance(axis.scale, _scales.Categorical):
                 axis.scale = _scales.Categorical()
             cat = axis.scale
-            known = {v: math.nan if _is_missing(v) else cat.position(v) for v in dict.fromkeys(seq)}
+            known = {
+                v: math.nan if data.is_missing(v) else cat.position(v) for v in dict.fromkeys(seq)
+            }
             return array("d", [known[v] for v in seq])
         return data.column(seq, what)
 
@@ -1639,12 +1641,12 @@ class Axes(AxesBase):
         ylim: Any = _UNSET,
         xscale: Any = None,
         yscale: Any = None,
-        xticks: Sequence[float] | None = None,
-        yticks: Sequence[float] | None = None,
-        xticklabels: Sequence[Label] | None = None,
-        yticklabels: Sequence[Label] | None = None,
-        xformatter: Any = None,
-        yformatter: Any = None,
+        xticks: Any = _UNSET,
+        yticks: Any = _UNSET,
+        xticklabels: Any = _UNSET,
+        yticklabels: Any = _UNSET,
+        xformatter: Any = _UNSET,
+        yformatter: Any = _UNSET,
         xtickrotation: float | str | None = None,
         xminor: int | None = None,
         yminor: int | None = None,
@@ -1664,12 +1666,18 @@ class Axes(AxesBase):
         (title, grid, aspect, frame) apply to the original axes too.
 
         * ``xlim=(lo, hi)`` pins the view (either end may be ``None`` to keep it
-          automatic); ``xlim=None`` returns it to autoscaling.
+          automatic); ``xlim=None`` returns it to autoscaling. Limits a scale
+          can't show, such as 0 on a log axis, are an error.
         * ``xscale``: ``"linear"``, ``"log"``, ``"symlog"``, ``"logit"`` or a
           `pyplotrs.scales.Scale`.
-        * ``xticks``/``xticklabels`` place ticks by hand; ``xformatter`` labels them
-          (a format string like ``"{x:.0%}"``, a callable, or a `pyplotrs.ticker` formatter).
+        * ``xticks`` and ``xticklabels`` place and label ticks by hand, one label per
+          tick; without ``xticks``, the labels rename the categories of a categorical
+          axis. ``xticklabels=[]`` hides the labels. ``xformatter`` labels the ticks
+          instead (a format string like ``"{x:.0%}"``, a callable, or a
+          `pyplotrs.ticker` formatter). ``None`` makes any of them automatic again.
         * ``xminor=n`` draws ``n`` minor intervals per major one.
+        * ``xinverted=True`` runs the axis leftward (``yinverted``: downward), also
+          between given limits.
         * ``margin`` (or ``xmargin``/``ymargin``) is the autoscale padding as a
           fraction of the data span (default 0.05).
         * ``xtickrotation`` is an angle, or ``"auto"`` to rotate only when labels collide.
@@ -1692,8 +1700,9 @@ class Axes(AxesBase):
                     f"title_loc must be 'left', 'center' or 'right', got {title_loc!r}"
                 )
             host._title_loc = title_loc
-        for axis, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
+        for name, axis, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
             (
+                "x",
                 self.xaxis,
                 xlabel,
                 xlim,
@@ -1706,6 +1715,7 @@ class Axes(AxesBase):
                 xinverted,
             ),
             (
+                "y",
                 self.yaxis,
                 ylabel,
                 ylim,
@@ -1720,15 +1730,16 @@ class Axes(AxesBase):
         ):
             if lab is not None:
                 axis.label = as_label(lab)
-            if lim is not _UNSET:
-                axis.limits = None if lim is None else (_opt_float(lim[0]), _opt_float(lim[1]))
-            if scale is not None:
-                axis.scale = _scales.get(scale)
-            if ticks is not None:
-                axis.ticks = [float(v) for v in ticks]
-            if labels is not None:
-                axis.ticklabels = [as_label(s) for s in labels]
-            if fmt is not None:
+            if lim is not _UNSET or scale is not None:
+                axis.set_view(name, axis.limits if lim is _UNSET else lim, scale)
+            if ticks is not _UNSET or labels is not _UNSET:
+                keep = axis.ticklabels if ticks is _UNSET or not axis.ticklabels else None
+                axis.set_ticks(
+                    name,
+                    axis.ticks if ticks is _UNSET else ticks,
+                    keep if labels is _UNSET else labels,
+                )
+            if fmt is not _UNSET:
                 axis.formatter = _ticker.get(fmt)
             if minor is not None:
                 axis.minor = int(minor)
@@ -1808,17 +1819,29 @@ class Axes(AxesBase):
     def get_yscale(self) -> str:
         return self.yaxis.scale.name
 
+    def _drawn_ticks(self, which: str) -> Ticks:
+        """The ticks of one axis as the figure shows them. How many fit depends
+        on the layout, so this lays the figure out."""
+        axis = self.xaxis if which == "x" else self.yaxis
+        figure = self.figure or (self._host.figure if self._host else None)
+        axis.drawn = None
+        if figure is not None:
+            figure._render()
+        view = self.get_xlim() if which == "x" else self.get_ylim()
+        return axis.drawn or axis.locate_view(view, self.theme.unicode_minus)
+
     def get_xticks(self) -> list[float]:
-        return self.xaxis.locate_view(self.get_xlim(), self.theme.unicode_minus).values
+        """The major tick positions that will be drawn."""
+        return self._drawn_ticks("x").values
 
     def get_yticks(self) -> list[float]:
-        return self.yaxis.locate_view(self.get_ylim(), self.theme.unicode_minus).values
+        return self._drawn_ticks("y").values
 
     def get_xticklabels(self) -> list[Label]:
-        return self.xaxis.locate_view(self.get_xlim(), self.theme.unicode_minus).labels
+        return self._drawn_ticks("x").labels
 
     def get_yticklabels(self) -> list[Label]:
-        return self.yaxis.locate_view(self.get_ylim(), self.theme.unicode_minus).labels
+        return self._drawn_ticks("y").labels
 
     # -- related axes -------------------------------------------------------------
 
@@ -1849,8 +1872,8 @@ class Axes(AxesBase):
     def inset_axes(self, bounds: tuple[float, float, float, float]) -> Axes:
         """A small axes inside this one; ``bounds`` is ``(x, y, width, height)``
         as fractions of the plot area, from the lower left."""
-        inset = Axes(self.theme, None)
         host = self._host or self
+        inset = Axes(self.theme, host.figure)
         host._insets.append((inset, tuple(float(b) for b in bounds)))  # type: ignore[arg-type]
         return inset
 
@@ -1869,13 +1892,6 @@ class _LegendOnly(Artist):
 
     def legend_key(self) -> Key:
         return self.key
-
-
-def _is_missing(v: Any) -> bool:
-    """``None``, NaN, NaT or a table library's missing value."""
-    if v is None or type(v).__name__ in ("NAType", "NaTType", "MaskedConstant"):
-        return True
-    return not isinstance(v, str) and bool(v != v)
 
 
 def _one(v: float) -> Any:

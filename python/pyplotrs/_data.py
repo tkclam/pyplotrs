@@ -50,6 +50,13 @@ def is_number(v: Any) -> bool:
     return True
 
 
+def is_missing(v: Any) -> bool:
+    """``None``, NaN, NaT or a table library's missing value."""
+    if v is None or type(v).__name__ in ("NAType", "NaTType", "MaskedConstant"):
+        return True
+    return not isinstance(v, str) and bool(v != v)
+
+
 def as_int(v: Any, what: str) -> int:
     try:
         return operator.index(v.item() if getattr(v, "ndim", None) == 0 else v)
@@ -87,7 +94,7 @@ def unwrap(values: Any) -> Any:
 
 
 def _number(v: Any, what: str) -> float:
-    if v is None or type(v).__name__ in ("NAType", "MaskedConstant"):
+    if v is None or type(v).__name__ in ("NAType", "NaTType", "MaskedConstant"):
         return math.nan
     if hasattr(v, "__len__") and not isinstance(v, (str, bytes)) and not is_number(v):
         raise ValueError(f"{what} must be one-dimensional, got a sequence of sequences")

@@ -79,7 +79,7 @@ def test_ticks_and_labels():
     ax.set(xticks=[0, 0.5, 1], xticklabels=["lo", "mid", "hi"])
     assert ax.get_xticklabels() == ["lo", "mid", "hi"]
     ax.set(yformatter="{x:+.1f} V")
-    assert ax.get_yticklabels()[0] == "-1.0 V"
+    assert ax.get_yticklabels()[0] == "−1.0 V"
     ax.set(yformatter=pp.ticker.Percent())
     assert ax.get_yticklabels()[-1] == "100%"
 
