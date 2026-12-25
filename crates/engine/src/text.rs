@@ -5,14 +5,7 @@ use crate::bidi;
 use crate::scene::{FontData, GlyphRun, PositionedGlyph};
 use rustybuzz::{Direction, Face, UnicodeBuffer};
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
-
-/// Load a font file from disk into [`FontData`] (face index 0).
-pub fn load_font_file(path: &Path) -> std::io::Result<FontData> {
-    let data = std::fs::read(path)?;
-    Ok(FontData::from_bytes(data, 0))
-}
 
 /// Characters in `text` that `font` has no glyph for (they would draw as
 /// `.notdef` boxes).
@@ -231,8 +224,6 @@ pub struct VMetrics {
     pub ascent: f32,
     /// Distance from baseline down to the bottom of the descenders (positive).
     pub descent: f32,
-    /// Recommended extra leading between lines.
-    pub line_gap: f32,
     /// Baseline-relative y of the underline rule, y-down (so, positive).
     pub underline_offset: f32,
     pub underline_thickness: f32,
@@ -241,20 +232,12 @@ pub struct VMetrics {
     pub strikeout_thickness: f32,
 }
 
-impl VMetrics {
-    /// Total line height: ascent + descent + line gap.
-    pub fn line_height(&self) -> f32 {
-        self.ascent + self.descent + self.line_gap
-    }
-}
-
 /// Unscaled header metrics, in font units and the font's y-up convention.
 #[derive(Clone, Copy)]
 struct RawVMetrics {
     units_per_em: f32,
     ascender: f32,
     descender: f32,
-    line_gap: f32,
     underline_position: f32,
     underline_thickness: f32,
     strikeout_position: f32,
@@ -307,7 +290,6 @@ pub fn font_vmetrics(font: &FontData, size: f32) -> VMetrics {
             units_per_em: upem,
             ascender: face.ascender() as f32,
             descender: face.descender() as f32,
-            line_gap: face.line_gap() as f32,
             underline_position: underline.map_or(-0.1 * upem, |m| m.position as f32),
             underline_thickness: underline.map_or(0.05 * upem, |m| m.thickness as f32),
             strikeout_position: strikeout.map_or(0.25 * upem, |m| m.position as f32),
@@ -319,7 +301,6 @@ pub fn font_vmetrics(font: &FontData, size: f32) -> VMetrics {
     VMetrics {
         ascent: raw.ascender * scale,
         descent: -raw.descender * scale,
-        line_gap: raw.line_gap * scale,
         // Negated: the font measures both upward from the baseline, the scene
         // measures downward.
         underline_offset: -raw.underline_position * scale,

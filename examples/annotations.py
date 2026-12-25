@@ -15,10 +15,10 @@ y = x**2 * np.exp(-2 * x)
 fig, ax = pp.subplots(figsize=(280, 200))
 ax.line(x, y)
 peak = x[np.argmax(y)]
-ax.annotate("maximum", (peak, y.max()), (1.5, 0.12))
+ax.annotate("maximum", (peak, y.max()), (1.6, 0.13))
 ax.axvline(peak, linestyle=":", color="C3")
 ax.text(
-    0.45,
+    0.52,
     0.1,
     pp.rich("growth ", pp.bold("+42%", color="C3"), " ", pp.mark("highlighted")),
     coords="axes",

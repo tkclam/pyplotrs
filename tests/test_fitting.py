@@ -215,3 +215,12 @@ def test_limits_set_by_hand_keep_a_pie_as_it_is():
     ax.pie([3, 2, 1], labels=ORGANS)
     ax.set(xlim=(-1.2, 1.2), ylim=(-1.2, 1.2))
     assert radius(fig, ax) == pytest.approx(188 / 2.4, abs=0.01)
+
+
+@pytest.mark.parametrize("shape", [(100, 20), (20, 100), (3000, 2000)])
+def test_plots_an_equal_aspect_makes_narrow_have_fewer_ticks(shape):
+    fig, axs = pp.subplots(1, 2, figsize=(300, 150))
+    for ax in axs:
+        ax.imshow([[0.0] * shape[1]] * shape[0])
+    assert not collisions(fig) and not off_page(fig)
+    assert all(len([s for s in ax.get_xticklabels() if s]) >= 2 for ax in axs)

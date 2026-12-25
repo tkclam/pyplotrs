@@ -47,19 +47,6 @@ pub fn scaled_range(values: &[f64], scale: Scale) -> Option<(f64, f64)> {
     range_where(values.iter().copied(), |v| scale.apply(v).is_finite())
 }
 
-/// `(min, max)` over `value + offset` (and `value - offset` if `two_sided`).
-pub fn offset_range(values: &[f64], offsets: &[f64], two_sided: bool) -> Option<(f64, f64)> {
-    let hi = range_where(values.iter().zip(offsets).map(|(v, e)| v + e), |_| true);
-    if !two_sided {
-        return hi;
-    }
-    let lo = range_where(values.iter().zip(offsets).map(|(v, e)| v - e), |_| true);
-    match (lo, hi) {
-        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
-        (a, b) => a.or(b),
-    }
-}
-
 /// The largest finite `ys[i]` whose `xs[i]` lies in `lo..=hi`.
 pub fn peak(xs: &[f64], ys: &[f64], lo: f64, hi: f64) -> Option<f64> {
     xs.iter()
@@ -307,11 +294,17 @@ pub fn gaussian_kde(samples: &[f64], grid: &[f64], bandwidth: f64) -> Vec<f64> {
         .collect()
 }
 
-/// `(min, max)` of x and of y over the points with two finite coordinates.
-pub fn point_ranges(xs: &[f64], ys: &[f64]) -> Option<((f64, f64), (f64, f64))> {
+/// `(min, max)` of x and of y over the points that `scales` can place: those
+/// with two finite coordinates, both of them positive on log scales.
+pub fn point_ranges(
+    xs: &[f64],
+    ys: &[f64],
+    scales: [Scale; 2],
+) -> Option<((f64, f64), (f64, f64))> {
+    let placed = |v: f64, scale: Scale| v.is_finite() && scale.apply(v).is_finite();
     let points = || {
         let pairs = xs.iter().zip(ys);
-        pairs.filter(|(x, y)| x.is_finite() && y.is_finite())
+        pairs.filter(|(x, y)| placed(**x, scales[0]) && placed(**y, scales[1]))
     };
     let x = range_where(points().map(|p| *p.0), |_| true)?;
     Some((x, range_where(points().map(|p| *p.1), |_| true)?))
@@ -337,7 +330,7 @@ pub fn hexbin(
         "hexbin",
         &format!("about {nx} x {} cells", 2 * ny),
     )?;
-    let (x, y) = point_ranges(xs, ys).unwrap_or(((0.0, 1.0), (0.0, 1.0)));
+    let (x, y) = point_ranges(xs, ys, [Scale::Linear; 2]).unwrap_or(((0.0, 1.0), (0.0, 1.0)));
     let (xlo, xhi) = expand_if_singular(x.0, x.1);
     let (ylo, yhi) = expand_if_singular(y.0, y.1);
     let pad = 1e-9 * (xhi - xlo);

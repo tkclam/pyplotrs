@@ -922,7 +922,7 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
         inset_rect = (x + bx * w, y + (1 - by - bh) * h, bw * w, bh * h)
         ixr, iyr = inset._data_view()
         ix, iy, iw, ih = inset_rect
-        iplan = measure(inset, canvas, ixr, iyr, iw, ih)
+        iplan = measure(inset, canvas, ixr, iyr, *plot_rect(inset, ixr, iyr, inset_rect)[2:])
         im = iplan.margins
         cw, ch = iw + im.left + im.right, ih + im.top + im.bottom
         cx, cy = ix - im.left, iy - im.top

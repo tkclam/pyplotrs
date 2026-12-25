@@ -537,3 +537,35 @@ def test_single_positions_take_the_categories_that_are_there():
         ax.axhline("z")
     with pytest.raises(TypeError, match="must be a number, a date or a category"):
         ax.axhline(None)
+
+
+# -- dates in marks that take spans and samples ---------------------------------------------------
+
+
+def test_dates_work_wherever_positions_do():
+    days = [dt.datetime(2026, 3, d) for d in (1, 5, 11)]
+    at = [pp.scales.date2num(d) for d in days]
+    for draw in (
+        lambda ax: ax.hlines([1, 2], days[0], [days[1], days[2]]),
+        lambda ax: ax.eventplot(days),
+        lambda ax: ax.eventplot([days, days[:1]]),
+        lambda ax: ax.eventplot(np.array(days, "datetime64[s]")),
+        lambda ax: ax.hist(days, bins=days),
+        lambda ax: ax.hist(np.array(days, "datetime64[us]"), 5, range=(days[0], days[2])),
+    ):
+        _, ax = pp.subplots()
+        draw(ax)
+        assert ax.get_xscale() == "date"
+        lo, hi = ax.get_xlim()
+        assert lo == pytest.approx(at[0], abs=0.6) and hi == pytest.approx(at[2], abs=0.6)
+    _, ax = pp.subplots()
+    ax.vlines([1], days[0], days[2])
+    ax.eventplot(days, orientation="vertical")
+    assert ax.get_yscale() == "date" and ax.get_xscale() == "linear"
+
+
+@pytest.mark.parametrize("mark", ["hist", "eventplot"])
+def test_samples_are_not_categories(mark):
+    _, ax = pp.subplots()
+    with pytest.raises(TypeError, match="must be numbers"):
+        getattr(ax, mark)(["a", "b"])

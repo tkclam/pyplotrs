@@ -367,6 +367,22 @@ class Axes(AxesBase):
             return array("d", [known[v] for v in seq])
         return data.column(seq, what)
 
+    def _numbers(self, values: Any, which: str, what: str) -> Any:
+        """Coordinates that may be dates, but not categories."""
+        values = data.unwrap(values)
+        kind = getattr(getattr(values, "dtype", None), "kind", "O")
+        if kind == "O" and hasattr(values, "__len__") and not isinstance(values, str):
+            first = next((v for v in values if not data.is_missing(v)), None)
+            kind = "M" if _scales.is_datetime(first) else kind
+        return self._coords(values, which, what) if kind == "M" else data.column(values, what)
+
+    def _ends(self, value: Any, n: int, which: str, what: str) -> Any:
+        """One coordinate for each of ``n`` lines, or one for all of them."""
+        if data.is_number(value):
+            return data.full(value, n, what)
+        ends = self._coords(value, which, what)
+        return data.full(ends[0] if len(ends) == 1 else ends, n, what)
+
     def _at(self, which: str, name: str, value: Any) -> float:
         """One position on an axis: a number, a date, or a category that is there."""
         if data.is_number(value):
@@ -819,9 +835,13 @@ class Axes(AxesBase):
         For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
         """
         _check.choice("histtype", histtype, ("bar", "step"))
-        edges, counts = _core.histogram(
-            data.column(values, "hist(): values"), _bins(bins), range, density
-        )
+        numbers = self._numbers(values, "x", "hist(): values")
+        if isinstance(bins, Sized):
+            bins = self._numbers(bins, "x", "bins")
+        if range is not None:
+            lo, hi = range
+            range = self._at("x", "range", lo), self._at("x", "range", hi)
+        edges, counts = _core.histogram(numbers, _bins(bins), range, density)
         if cumulative:
             acc = 0.0
             for i, c in enumerate(counts):
@@ -1500,9 +1520,9 @@ class Axes(AxesBase):
         n = len(ys)
         return self._add(
             Segments(
-                data.full(xmin, n, "hlines(): xmin"),
+                self._ends(xmin, n, "x", "hlines(): xmin"),
                 ys,
-                data.full(xmax, n, "hlines(): xmax"),
+                self._ends(xmax, n, "x", "hlines(): xmax"),
                 ys,
                 self._color(color, alpha),
                 self._width(linewidth, 1.0),
@@ -1536,9 +1556,9 @@ class Axes(AxesBase):
         return self._add(
             Segments(
                 xs,
-                data.full(ymin, n, "vlines(): ymin"),
+                self._ends(ymin, n, "y", "vlines(): ymin"),
                 xs,
-                data.full(ymax, n, "vlines(): ymax"),
+                self._ends(ymax, n, "y", "vlines(): ymax"),
                 self._color(color, alpha),
                 self._width(linewidth, 1.0),
                 linestyle,
@@ -1570,15 +1590,20 @@ class Axes(AxesBase):
 
         For ``linewidth``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
         """
+        vertical = _vertical(orientation)
+
+        def times(row: Any) -> Any:
+            return self._numbers(row, "y" if vertical else "x", "eventplot(): positions")
+
         along, lo, hi = array("d"), array("d"), array("d")
         sizes = []
-        for i, r in enumerate(data.rows_of(positions, "eventplot(): positions")):
+        for i, r in enumerate(data.rows_of(positions, times)):
             along.extend(r)
             sizes.append(len(r))
             c = i * lineoffset
             lo.extend(array("d", [c - linelength / 2]) * len(r))
             hi.extend(array("d", [c + linelength / 2]) * len(r))
-        ends = (along, lo, along, hi) if not _vertical(orientation) else (lo, along, hi, along)
+        ends = (along, lo, along, hi) if not vertical else (lo, along, hi, along)
         linewidth = self._width(linewidth, 1.0)
         colors = self._each("eventplot", color, len(sizes), "rows", alpha)
         if not colors:

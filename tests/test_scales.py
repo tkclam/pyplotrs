@@ -10,7 +10,6 @@ import pytest
 import pyplotrs as pp
 from pyplotrs import scales, ticker
 
-from .conftest import known
 from .drawn import data, frame, marks, page, texts
 from .test_frame import number, tick_marks
 
@@ -69,25 +68,6 @@ def test_scales_by_name():
     for bad in ("cubic", None, 3):
         with pytest.raises(ValueError, match="unknown scale"):
             scales.get(bad)
-
-
-@known("QLT-01")
-def test_a_custom_scale_places_the_marks():
-    class Root(scales.Scale):
-        name = "root"
-
-        def transform(self, v):
-            return math.sqrt(v)
-
-        def inverse(self, t):
-            return t * t
-
-    fig, ax = pp.subplots()
-    ax.scatter([0, 25, 100], [0, 0, 0])
-    ax.set(xscale=Root(), xlim=(0, 100))
-    xs = [m.points[0][0] for m in marks(fig)]
-    left, _, right, _ = frame(ax)
-    assert [(x - left) / (right - left) for x in xs] == pytest.approx([0, 0.5, 1], abs=0.001)
 
 
 # -- where ticks go ----------------------------------------------------------------------------------

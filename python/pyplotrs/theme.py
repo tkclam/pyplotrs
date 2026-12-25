@@ -20,6 +20,7 @@ from . import _check, _core, _hints
 from ._data import figsize_points
 from .colormaps import Colormap
 from .colormaps import get as get_colormap
+from .colormaps import palette as _palette
 from .colors import RGBA, ColorLike, to_rgba
 
 __all__ = ["Theme", "dark", "default", "get_theme", "grayscale", "set_theme"]
@@ -136,7 +137,8 @@ class Theme:
         _check.positive("dpi", self.dpi)
         if not self.palette:
             raise ValueError("palette needs at least one color")
-        object.__setattr__(self, "palette", tuple(to_rgba(c) for c in self.palette))
+        colors = _palette(self.palette) if isinstance(self.palette, str) else self.palette
+        object.__setattr__(self, "palette", tuple(to_rgba(c) for c in colors))
 
     def color(self, spec: ColorLike) -> RGBA:
         """Resolve a color, with ``"C0"``, ``"C1"``, ... taken from this theme's palette."""

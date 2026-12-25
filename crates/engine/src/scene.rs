@@ -341,14 +341,6 @@ impl Group {
         Self::default()
     }
 
-    /// A group that applies `transform` to its children.
-    pub fn with_transform(transform: Affine) -> Self {
-        Self {
-            transform,
-            ..Default::default()
-        }
-    }
-
     pub fn push(&mut self, node: impl Into<Node>) {
         self.children.push(node.into());
     }

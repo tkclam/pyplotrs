@@ -11,10 +11,11 @@ to reverse it::
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from functools import cache
 
-from . import _core
+from . import _check, _core
 from .colors import RGBA, ColorLike, to_rgba
 
 __all__ = ["Colormap", "get", "names", "palette", "palette_names"]
@@ -50,6 +51,8 @@ class Colormap:
             positions = [i / (len(colors) - 1) for i in range(len(colors))]
         if len(positions) != len(colors):
             raise ValueError("positions and colors must have the same length")
+        if not all(map(math.isfinite, positions)):
+            raise ValueError(f"positions must be finite, got {list(positions)}")
         stops = [(float(p), to_rgba(c)[:3]) for p, c in zip(positions, colors, strict=True)]
         return cls(name, _core.colormap_from_stops(stops, space))
 
@@ -103,6 +106,9 @@ def names(category: str | None = None) -> list[str]:
     """Built-in colormap names, optionally one category: ``"sequential"``,
     ``"diverging"``, ``"cyclic"``, ``"perceptually_uniform"`` or
     ``"miscellaneous"``."""
+    if category is not None:
+        kinds = ("sequential", "diverging", "cyclic", "perceptually_uniform", "miscellaneous")
+        _check.choice("category", category, kinds)
     return list(_core.colormap_names(category))
 
 

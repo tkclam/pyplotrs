@@ -8,7 +8,7 @@ import math
 import sys
 import warnings
 from array import array
-from collections.abc import Iterable, Iterator, Mapping, Sequence, Sized
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
 from typing import Any, Protocol, TypeGuard
 
 from . import _core
@@ -173,12 +173,14 @@ def _is_flat(values: Any) -> bool:
     return is_number(values[0]) or values[0] is None
 
 
-def rows_of(values: Any, what: str) -> list[Array]:
-    """Rows of numbers of any lengths; a flat sequence is a single row."""
+def rows_of(values: Any, read: Callable[[Any], Array]) -> list[Array]:
+    """Rows of any lengths, each turned into numbers by ``read``; a flat
+    sequence is a single row."""
     values = unwrap(values)
     if not len(values):
         return []
-    return [column(values, what)] if _is_flat(values) else [column(r, what) for r in values]
+    flat = _is_flat(values) or not hasattr(values[0], "__len__")
+    return [read(r) for r in ([values] if flat else values)]
 
 
 def f64(values: Any) -> Array:

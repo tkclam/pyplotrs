@@ -124,6 +124,13 @@ def _range(values: Array, scale: Scale) -> Range | None:
     return _core.finite_range(values, scale.code) if len(values) else None
 
 
+def _point_ranges(
+    xs: Array, ys: Array, xscale: Scale, yscale: Scale
+) -> tuple[Range | None, Range | None]:
+    """The ranges of the points that are drawn: those the axes can show."""
+    return _core.point_ranges(xs, ys, xscale.code, yscale.code) or (None, None)
+
+
 def _ranges(scale: Scale, *columns: Array) -> Range | None:
     out = None
     for c in columns:
@@ -405,7 +412,7 @@ class Line(Artist, Mappable):
     norm: NormAttr = NONE
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
-        return _range(self.xs, xscale), _range(self.ys, yscale)
+        return _point_ranges(self.xs, self.ys, xscale, yscale)
 
     def draw(self, canvas: Canvas, view: View) -> None:
         if self.values is not None and self.cmap is not None and self.norm is not None:
@@ -484,7 +491,7 @@ class Scatter(Artist, Mappable):
     norm: NormAttr = NONE
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
-        return _range(self.xs, xscale), _range(self.ys, yscale)
+        return _point_ranges(self.xs, self.ys, xscale, yscale)
 
     def draw(self, canvas: Canvas, view: View) -> None:
         fills = None
@@ -675,7 +682,7 @@ class Polygons(Artist):
     sealed: bool = False
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
-        return _range(self.xs, xscale), _range(self.ys, yscale)
+        return _point_ranges(self.xs, self.ys, xscale, yscale)
 
     def _fills(self) -> bytes | None:
         return self.fills
@@ -1209,8 +1216,10 @@ class BoxPlot(Artist):
     markersize: float = 4.0
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
-        hw = self.width / 2
-        pos = f64([p + s for p in self.positions for s in (-hw, hw)])
+        # Room for the group, not for the box: its width is not to change the view.
+        apart = [b - a for a, b in pairwise(sorted(set(self.positions)))]
+        half = max(min(apart, default=1.0), self.width) / 2
+        pos = f64([p + s for p in self.positions for s in (-half, half)])
         vals = [st[k] for st in self.stats for k in ("lo", "hi")]
         if self.showfliers:
             vals += [v for st in self.stats for v in st["fliers"]]

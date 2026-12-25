@@ -17,7 +17,7 @@ import html
 import math
 import os
 import textwrap
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload
 
@@ -271,10 +271,13 @@ class Figure(_hints.Strict):
     def _views(self) -> dict[int, tuple[tuple[float, float], tuple[float, float]]]:
         views = {id(ax): ax._data_view() for ax in self.axes if isinstance(ax, Axes)}
         for i, which in enumerate("xy"):
-            for group in self._share_groups(which):
-                spans = [views[id(ax)][i] for ax in group]
-                lo = min(min(r) for r in spans)
-                hi = max(max(r) for r in spans)
+            for group in _alike(self._share_groups(which), i):
+                # Limits set on any of them hold for all, and empty ones have no say.
+                limits = [_ordered((ax.xaxis, ax.yaxis)[i].limits) for ax in group]
+                spans = [sorted(views[id(ax)][i]) for ax in group if ax._drawn()]
+                spans = spans or [sorted(views[id(ax)][i]) for ax in group]
+                lo = min([p for p, _ in limits if p is not None] or [r[0] for r in spans])
+                hi = max([p for _, p in limits if p is not None] or [r[1] for r in spans])
                 for ax in group:
                     own = views[id(ax)]
                     r = (hi, lo) if own[i][0] > own[i][1] else (lo, hi)
@@ -331,9 +334,10 @@ class Figure(_hints.Strict):
 
         inner: dict[int, frozenset[str]] = {}
 
-        def measure(ax: Any, span: Span, room: _frame.Rooms, width: float = 0.0) -> Any:
-            _, _, rs, cs = span
-            size = (width or hint[0] * cs, hint[1] * rs)
+        # About how large each plot is, for deciding how many ticks it can have.
+        sizes = [(hint[0] * cs, hint[1] * rs) for _, (_, _, rs, cs) in self._slots]
+
+        def measure(ax: Any, size: tuple[float, float], room: _frame.Rooms) -> Any:
             if not isinstance(ax, Axes):
                 return ax._measure(canvas, size, room)
             xr, yr = views[id(ax)]
@@ -343,6 +347,12 @@ class Figure(_hints.Strict):
             """Whether a label is longer than the room it has."""
             return any(n > place.room(along_y).limit + 0.01 for _, n, along_y in plan.labels)
 
+        def actual(ax: Any, place: Place) -> tuple[float, float]:
+            """The size of the plot, which an equal aspect can make much smaller."""
+            if isinstance(ax, Axes):
+                return _frame.plot_rect(ax, *views[id(ax)], place.plot)[2:]
+            return place.plot[2:]
+
         def spills(plan: Any, place: Place) -> bool:
             """Whether a tick label leaves the cell, which happens when the
             plot is much narrower than was expected when measuring."""
@@ -351,24 +361,28 @@ class Figure(_hints.Strict):
             left, right = plan.overhang(w)
             return left > before + OUTER / 2 or right > after + OUTER / 2
 
-        plans = [measure(ax, span, _frame.ANY) for ax, span in self._slots]
+        axes = self.axes
+        plans = [measure(ax, size, _frame.ANY) for ax, size in zip(axes, sizes, strict=True)]
         inner = self._inner(plans)
         plans = [
-            measure(ax, span, _frame.ANY) if id(ax) in inner else plan
-            for (ax, span), plan in zip(self._slots, plans, strict=True)
+            measure(ax, size, _frame.ANY) if id(ax) in inner else plan
+            for ax, size, plan in zip(axes, sizes, plans, strict=True)
         ]
         places, more = self._place(area, plans)
         # Wrapping a label takes space from the plots, which can make another
         # one too long; this settles at once in practice.
         for _ in range(3):
-            spilt = list(map(spills, plans, places))
-            if not any(spilt) and not any(map(tight, plans, places)):
+            found = list(map(actual, axes, places))
+            wrong = [
+                spills(plan, place) or w < 0.9 * size[0] or h < 0.9 * size[1]
+                for plan, place, (w, h), size in zip(plans, places, found, sizes, strict=True)
+            ]
+            if not any(wrong) and not any(map(tight, plans, places)):
                 break
+            sizes = [f if bad else s for f, s, bad in zip(found, sizes, wrong, strict=True)]
             plans = [
-                measure(
-                    ax, span, (place.room(), place.room(True)), place.plot[2] if narrow else 0.0
-                )
-                for (ax, span), place, narrow in zip(self._slots, places, spilt, strict=True)
+                measure(ax, size, (place.room(), place.room(True)))
+                for ax, size, place in zip(axes, sizes, places, strict=True)
             ]
             places, more = self._place(area, plans)
         cut = [
@@ -701,6 +715,24 @@ class Figure(_hints.Strict):
         return f"<Figure {w:g}x{h:g} pt, {len(self._slots)} axes>"
 
 
+def _alike(groups: list[list[Axes]], i: int) -> Iterator[list[Axes]]:
+    """Each group, split by the scale of axis ``i``: the limits of one scale mean
+    nothing on another, and may be impossible there."""
+    for group in groups:
+        scales: dict[str, list[Axes]] = {}
+        for ax in group:
+            scales.setdefault((ax.xaxis, ax.yaxis)[i].scale.name, []).append(ax)
+        yield from scales.values()
+
+
+Limits = tuple[float | None, float | None]
+
+
+def _ordered(limits: Limits | None) -> Limits:
+    lo, hi = limits or (None, None)
+    return (hi, lo) if lo is not None and hi is not None and lo > hi else (lo, hi)
+
+
 def _size(fontsize: float | None) -> float | None:
     return None if fontsize is None else _check.positive("fontsize", fontsize)
 
@@ -854,7 +886,8 @@ def subplots(
 
     Returns ``(fig, ax)`` for one axes, ``(fig, [ax, ...])`` for a single row
     or column, and ``(fig, [[ax, ...], ...])`` otherwise. ``sharex``/``sharey``
-    (``True``, ``"row"`` or ``"col"``) give axes the same limits; tick labels
+    (``True``, ``"row"`` or ``"col"``) give axes of the same scale the same limits,
+    which can be set on any of them; tick labels
     they have in common are then only shown at the edge of the grid (see
     ``inner_labels`` in `Figure.set`).
     ``width_ratios``/``height_ratios`` size the plots relative to each other.

@@ -7,6 +7,7 @@ import pytest
 import pyplotrs as pp
 
 from .conftest import known
+from .drawn import RED, red
 
 GRID = [[1.0, 2.0, 3.0], [3.0, 4.0, 5.0]]
 FLIERS = [[1, 2, 3, 4, 5, 6, 7, 8, 9, 40, -20]]
@@ -130,18 +131,16 @@ def test_a_mark_keeps_its_margin_beside_an_image():
     assert ax.get_ylim() == (0, 4)  # the image alone reaches these ends
 
 
-@known("new: a box plot's group axis zooms with the box width")
 def test_box_width_does_not_zoom_the_group_axis():
     views = [view(lambda ax, w=w: ax.boxplot([[1, 2, 3]], width=w), "x") for w in (0.2, 0.9)]
     assert views[0] == pytest.approx(views[1])
 
 
-@known("new: a span near the float limit overflows the margin")
-def test_a_huge_span_stays_finite():
-    assert all(map(math.isfinite, view(lambda ax: ax.line([0, 1], [-1e308, 1e308]))))
+def test_a_span_beyond_the_float_limit_is_refused():
+    with pytest.raises(ValueError, match="too far apart"):
+        view(lambda ax: ax.line([0, 1], [-1e308, 1e308]))
 
 
-@known("new: a point with one missing coordinate still stretches the other axis")
 def test_an_undrawn_point_moves_neither_axis():
     assert view(lambda ax: ax.scatter([1, 2, 100], [1, 2, math.nan]), "x")[1] < 3
 
@@ -171,15 +170,17 @@ def test_sharing_groups(share, want):
     assert [ax.get_ylim()[1] for ax in axes] == pytest.approx([1.05 * v for v in want])
 
 
-@known("AXS-17")
 @pytest.mark.parametrize(
     ("change", "want"),
     [
         (lambda a, b: a.set(xlim=(0, 5)), (0, 5)),
+        (lambda a, b: a.set(xlim=(105, None)), (105, 110.5)),
         (lambda a, b: b._artists.clear(), (99.5, 110.5)),
-        (lambda a, b: a.set(xscale="log"), None),
+        pytest.param(  # the scale itself is not shared
+            lambda a, b: a.set(xscale="log"), None, marks=known("AXS-17")
+        ),
     ],
-    ids=["pinned", "empty", "scale"],
+    ids=["pinned", "half pinned", "empty", "scale"],
 )
 def test_sharing_shares_the_axis_itself(change, want):
     _, (a, b) = pp.subplots(1, 2, sharex=True)
@@ -189,6 +190,15 @@ def test_sharing_shares_the_axis_itself(change, want):
     assert a.get_xlim() == b.get_xlim()
     assert a.get_xscale() == b.get_xscale()
     assert want is None or a.get_xlim() == pytest.approx(want)
+
+
+def test_a_log_axis_shares_no_limits_it_cannot_show():
+    fig, (a, b) = pp.subplots(1, 2, sharey=True)
+    for ax in (a, b):
+        ax.scatter([0, 1], [1, 1000], color=RED)
+    a.set(yscale="log")
+    assert a.get_ylim()[0] > 0 > b.get_ylim()[0]
+    assert len(red(fig)) == 4
 
 
 @pytest.mark.parametrize("scale", ["linear", "log", "symlog", "logit"])

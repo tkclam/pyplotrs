@@ -10,7 +10,7 @@ import pyplotrs as pp
 from pyplotrs import colormaps, colors, norms
 from pyplotrs.colors import to_hex, to_rgba, with_alpha
 
-from .conftest import decode_png, known, pixel
+from .conftest import decode_png, pixel
 from .drawn import RED, marks, shapes
 
 X, Y = [0, 1, 2], [1, 3, 2]
@@ -86,7 +86,6 @@ def test_map_categories_partition_the_names():
     assert set().union(*map(colormaps.names, kinds)) == everything
 
 
-@known("new: an unknown colormap category gives an empty list")
 def test_an_unknown_map_category_is_an_error():
     with pytest.raises(ValueError, match="category"):
         colormaps.names("pretty")
@@ -124,7 +123,6 @@ def test_custom_maps_blend_between_their_stops():
             bad()
 
 
-@known("new: a NaN position in a custom colormap gives a map of one color")
 def test_a_stop_needs_a_finite_position():
     with pytest.raises(ValueError, match="finite"):
         pp.Colormap.from_colors(["k", "w"], positions=[math.nan, 1])

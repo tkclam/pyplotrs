@@ -28,13 +28,6 @@ fn finite_range(values: F64s, scale: &str) -> PyResult<Option<(f64, f64)>> {
     Ok(kernels::scaled_range(&values, scale))
 }
 
-/// `(min, max)` of `values + offsets` (and `values - offsets` if `two_sided`).
-#[pyfunction]
-#[pyo3(signature = (values, offsets, two_sided=true))]
-fn offset_range(values: F64s, offsets: F64s, two_sided: bool) -> Option<(f64, f64)> {
-    kernels::offset_range(&values, &offsets, two_sided)
-}
-
 /// The largest finite `ys[i]` with `xs[i]` in `lo..=hi`, or `None`.
 #[pyfunction]
 fn peak(xs: F64s, ys: F64s, lo: f64, hi: f64) -> Option<f64> {
@@ -108,11 +101,19 @@ fn gaussian_kde(py: Python<'_>, samples: F64s, grid: F64s, bandwidth: f64) -> Ve
     py.detach(|| kernels::gaussian_kde(&samples, &grid, bandwidth))
 }
 
-/// `((xmin, xmax), (ymin, ymax))` of the points with two finite coordinates.
+/// `((xmin, xmax), (ymin, ymax))` of the points that the two scales can place.
 #[pyfunction]
 #[allow(clippy::type_complexity)]
-fn point_ranges(xs: F64s, ys: F64s) -> Option<((f64, f64), (f64, f64))> {
-    kernels::point_ranges(&xs, &ys)
+#[pyo3(signature = (xs, ys, xscale="linear", yscale="linear"))]
+fn point_ranges(
+    xs: F64s,
+    ys: F64s,
+    xscale: &str,
+    yscale: &str,
+) -> PyResult<Option<((f64, f64), (f64, f64))>> {
+    let scale = |code| Scale::parse(code).map_err(value_err);
+    let scales = [scale(xscale)?, scale(yscale)?];
+    Ok(kernels::point_ranges(&xs, &ys, scales))
 }
 
 /// `([(x, y, count), ...], column_pitch, row_pitch)` of the hexagonal bins
@@ -361,7 +362,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Scene>()?;
     m.add_class::<Transform>()?;
     m.add_function(wrap_pyfunction!(finite_range, m)?)?;
-    m.add_function(wrap_pyfunction!(offset_range, m)?)?;
     m.add_function(wrap_pyfunction!(peak, m)?)?;
     m.add_function(wrap_pyfunction!(bin_edges, m)?)?;
     m.add_function(wrap_pyfunction!(histogram, m)?)?;

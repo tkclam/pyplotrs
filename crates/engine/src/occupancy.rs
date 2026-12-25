@@ -288,7 +288,10 @@ mod tests {
 
     #[test]
     fn groups_move_and_clip_what_they_hold() {
-        let mut g = Group::with_transform(Affine::translate((0.0, 10.0)));
+        let mut g = Group {
+            transform: Affine::translate((0.0, 10.0)),
+            ..Default::default()
+        };
         g.push(line(&[(0.0, 5.0), (100.0, 5.0)]));
         assert!((hidden(&[g.clone().into()], &[BOX])[0] - 10.0).abs() < 1e-9);
         g.clip = Some(ClipPath::rect(Rect::new(0.0, 0.0, 14.0, 50.0)));

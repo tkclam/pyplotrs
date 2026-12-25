@@ -186,3 +186,10 @@ def test_palettes_are_visible_and_distinct():
     # Lightness (CIE L*) of the grays: clearly apart, and none too light to see.
     grays = sorted(116 * luminance(c[:3]) ** (1 / 3) - 16 for c in pp.themes.grayscale.palette)
     assert min(b - a for a, b in itertools.pairwise(grays)) > 15 and grays[-1] < 70
+
+
+def test_a_palette_can_be_named():
+    theme = pp.themes.default.replace(palette="tab10")
+    assert theme.palette == pp.colormaps.palette("tab10")
+    with pytest.raises(ValueError, match="unknown palette 'red'"):
+        pp.themes.default.replace(palette="red")
