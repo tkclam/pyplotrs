@@ -16,11 +16,6 @@ def bundled_font():
     pp.set_theme()
 
 
-def known(*findings: str) -> pytest.MarkDecorator:
-    """Marks a test of a known defect. It fails loudly once the defect is fixed."""
-    return pytest.mark.xfail(strict=True, reason=", ".join(findings))
-
-
 def decode_png(data: bytes) -> tuple[int, int, list[bytes]]:
     """``(width, height, rows)`` of an 8-bit RGBA PNG; each row is RGBA bytes."""
     assert data[:8] == b"\x89PNG\r\n\x1a\n"

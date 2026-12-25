@@ -6,11 +6,15 @@ import pytest
 
 import pyplotrs as pp
 
-from .conftest import known
 from .drawn import RED, red
 
 GRID = [[1.0, 2.0, 3.0], [3.0, 4.0, 5.0]]
 FLIERS = [[1, 2, 3, 4, 5, 6, 7, 8, 9, 40, -20]]
+
+
+def middle(shape):
+    x0, y0, x1, y1 = shape.bounds
+    return (x0 + x1) / 2, (y0 + y1) / 2
 
 
 def view(draw, axis="y", **settings):
@@ -176,11 +180,10 @@ def test_sharing_groups(share, want):
         (lambda a, b: a.set(xlim=(0, 5)), (0, 5)),
         (lambda a, b: a.set(xlim=(105, None)), (105, 110.5)),
         (lambda a, b: b._artists.clear(), (99.5, 110.5)),
-        pytest.param(  # the scale itself is not shared
-            lambda a, b: a.set(xscale="log"), None, marks=known("AXS-17")
-        ),
+        (lambda a, b: a.set(xscale="log"), None),
+        (lambda a, b: b.set(xmargin=0), (100, 110)),
     ],
-    ids=["pinned", "half pinned", "empty", "scale"],
+    ids=["pinned", "half pinned", "empty", "scale", "margin"],
 )
 def test_sharing_shares_the_axis_itself(change, want):
     _, (a, b) = pp.subplots(1, 2, sharex=True)
@@ -201,13 +204,43 @@ def test_shared_axes_run_the_same_way(change):
     assert a.get_ylim() == b.get_ylim() and a.get_ylim()[0] > a.get_ylim()[1]
 
 
-def test_a_log_axis_shares_no_limits_it_cannot_show():
+def test_a_scale_set_on_one_shared_axis_draws_all_of_them():
     fig, (a, b) = pp.subplots(1, 2, sharey=True)
     for ax in (a, b):
-        ax.scatter([0, 1], [1, 1000], color=RED)
-    a.set(yscale="log")
-    assert a.get_ylim()[0] > 0 > b.get_ylim()[0]
-    assert len(red(fig)) == 4
+        ax.scatter([0, 1, 2], [1, 10, 100], color=RED)
+    b.set(yscale="log")
+    ys = [middle(s)[1] for s in red(fig)]
+    assert len(ys) == 6
+    assert ys[0] - ys[1] == pytest.approx(ys[1] - ys[2], abs=0.01) and ys[:3] == ys[3:]
+
+
+def test_a_trace_below_an_image_ends_where_the_image_does():
+    _, (image, trace) = pp.subplots(2, 1, sharex=True)
+    image.pcolormesh([0, 1, 2, 3], [0, 1, 2], GRID)
+    trace.line([0, 1, 3], [0, 1, 0])
+    assert trace.get_xlim() == image.get_xlim() == (0, 3)
+    trace.line([3, 5], [0, 1])  # past the image it has its margin
+    assert image.get_xlim() == pytest.approx((0, 5.25))
+
+
+def test_shared_categories_are_one_list():
+    fig, (a, b) = pp.subplots(1, 2, sharex=True)
+    a.bar(["x", "y"], [1, 2], color=RED)
+    b.bar(["z", "x"], [3, 4], color=RED)
+    assert a.xaxis.scale.categories == ["x", "y", "z"]
+    assert a.get_xticklabels() == b.get_xticklabels() == ["x", "y", "z"]
+    x, y, z, x2 = [middle(s)[0] for s in red(fig)]
+    assert x < y < x2 < z
+    assert y - x == pytest.approx((z - x2) / 2)
+
+
+def test_values_past_the_categories_are_shown():
+    assert view(lambda ax: (ax.bar(["a", "b"], [1, 2]), ax.line([0, 1], [1, 2])), "x") == (
+        -0.5,
+        1.5,
+    )
+    lo, hi = view(lambda ax: (ax.bar(["a", "b"], [1, 2]), ax.line([0, 5], [1, 2])), "x")
+    assert lo == -0.5 and 5 < hi < 5.5
 
 
 @pytest.mark.parametrize("scale", ["linear", "log", "symlog", "logit"])

@@ -1,4 +1,5 @@
-"""One axis of a 2D plot: its scale, limits and ticks."""
+"""One axis of a 2D plot: its scale, limits and ticks. Axes that share an axis
+hold the same `Axis`; what each of them says about it is in its `Side`."""
 
 from __future__ import annotations
 
@@ -26,11 +27,23 @@ class Ticks:
     #: Shared offset, multiplier or date lifted out of the labels ("" for none).
     offset: str = ""
 
+    def bare(self) -> Ticks:
+        """The same ticks without labels."""
+        return Ticks(self.values, [""] * len(self.values), self.minor)
+
 
 @dataclass
+class Side:
+    """How one axes shows an axis that others may share with it."""
+
+    label: Label | None = None
+    #: Tick labels are left out here.
+    bare: bool = False
+
+
+@dataclass(eq=False)
 class Axis:
     scale: Scale = field(default_factory=_scales.Linear)
-    label: Label | None = None
     #: Pinned limits; either end may be None to autoscale it.
     limits: tuple[float | None, float | None] | None = None
     margin: float = DEFAULT_MARGIN
@@ -40,7 +53,7 @@ class Axis:
     #: Where unnamed groups (boxes, violins) stand: one tick each, unless
     #: `ticks` says otherwise.
     groups: list[float] = field(default_factory=list)
-    #: One label per tick set by hand, group or category; empty for no labels.
+    #: One label per tick set by hand, group or category.
     ticklabels: list[Label] | None = None
     formatter: Callable[..., str] | None = None
     #: Minor intervals per major interval on a linear axis (0 = none).
@@ -83,7 +96,7 @@ class Axis:
         placed = at if at is not None else self.groups or None
         if texts and not (placed is None and isinstance(self.scale, _scales.Categorical)):
             self.check_ticklabels(placed, texts, name)
-        self.ticks, self.ticklabels = at, texts
+        self.ticks, self.ticklabels = at, texts or None
 
     def pieces(self, view: Range) -> list[Range]:
         """The parts of ``view`` left after cutting out the breaks, in view
@@ -114,12 +127,13 @@ class Axis:
                 lo, hi = min(lo, hi), max(lo, hi)
             return (hi, lo) if self.inverted else (lo, hi)
         fixed = s.fixed_range()
-        if fixed is not None:
-            lo, hi = fixed
-        elif data is None:
-            lo, hi = s.default_range()
+        if data is None:
+            lo, hi = fixed or s.default_range()
         else:
             lo, hi = self._pad(data, sticky)
+            if fixed is not None:  # more than that only if there is something to see
+                lo = lo if data[0] < fixed[0] - 1e-9 else fixed[0]
+                hi = hi if data[1] > fixed[1] + 1e-9 else fixed[1]
         # With all data on the far side of a pinned end, the axis is empty
         # rather than turned around.
         if lo_pin is not None:
@@ -192,8 +206,6 @@ class Axis:
 
     def _given_labels(self, values: list[float]) -> list[Label]:
         assert self.ticklabels is not None
-        if not self.ticklabels:
-            return [""] * len(values)
         at = self.placed
         if at is None and isinstance(self.scale, _scales.Categorical):
             at = [float(i) for i in range(len(self.scale.categories))]

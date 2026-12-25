@@ -20,13 +20,13 @@ from itertools import pairwise
 from numbers import Integral
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack
 
-from . import _check, _core, _hints
+from . import _check, _core, _frame, _hints
 from . import _data as data
 from . import colormaps as _colormaps
 from . import norms as _norms
 from . import scales as _scales
 from . import ticker as _ticker
-from ._axis import Axis, Range, Ticks
+from ._axis import Axis, Range, Side, Ticks
 from ._canvas import HAlign, Style, VAlign, Weight
 from ._frame import ColorbarSpec
 from ._legend import LegendSpec
@@ -321,8 +321,11 @@ class Axes(AxesBase):
 
     def __init__(self, theme: Theme, figure: Figure | None = None) -> None:
         super().__init__(theme, figure)
+        # The axis objects are shared with twins and with other axes of the
+        # figure (sharex, sharey); the sides are shared with twins only.
         self.xaxis = Axis(max_ticks=7)
         self.yaxis = Axis(max_ticks=6)
+        self._xside, self._yside = Side(), Side()
         self._twins: list[tuple[Axes, str]] = []
         self._insets: list[tuple[Axes, tuple[float, float, float, float]]] = []
         self._frame_on = True
@@ -1116,6 +1119,9 @@ class Axes(AxesBase):
                 raise ValueError(f"pie(): sizes must be finite and not negative; sizes[{i}] is {v}")
         if labels is not None and len(labels) != len(vals):
             raise ValueError(f"pie() got {len(labels)} labels for {len(vals)} sizes")
+        for which, scale in (("x", self.xaxis.scale), ("y", self.yaxis.scale)):
+            if scale.code != "linear":
+                raise ValueError(f"pie() needs a linear {which} axis, not a {scale.name} one")
         colors = self._each("pie", color, len(vals), "sizes", alpha)
         total, first = sum(vals) or 1.0, len(self._artists)
         xs, ys, counts, fills = array("d"), array("d"), [], bytearray()
@@ -1237,8 +1243,6 @@ class Axes(AxesBase):
         the way the extent says (row 0 at the top for the default extent)."""
         if _check.choice("aspect", aspect, ("equal", "auto")) == "equal":
             self._aspect = "equal"
-        if not self._artists:
-            self.xaxis.margin = self.yaxis.margin = 0.0
         self.xaxis.inverted = extent[1] < extent[0]
         self.yaxis.inverted = extent[3] < extent[2]
 
@@ -1264,7 +1268,6 @@ class Axes(AxesBase):
         """
         args = self._grid_dates(args)
         xs, ys, values, w, h, curvilinear = _grid_args("pcolormesh", args, cells=True)
-        self.xaxis.margin = self.yaxis.margin = 0.0
         mesh = Mesh(
             values,
             w,
@@ -1343,7 +1346,6 @@ class Axes(AxesBase):
         """
         xs, ys, values, w, h, _ = _grid_args("contourf", self._grid_dates(args), cells=False)
         edges = data.levels(values, levels, filled=True)
-        self.xaxis.margin = self.yaxis.margin = 0.0
         cm, nrm = self._cmap(cmap), _norms.BoundaryNorm(edges)
         bands = FilledContours(values, w, h, xs, ys, edges, cm, nrm)
         return self._add(bands, None, zorder, alpha)
@@ -2165,9 +2167,9 @@ class Axes(AxesBase):
           `pyplotrs.scales.Scale`.
         * ``xticks`` and ``xticklabels`` place and label ticks by hand, one label per
           tick; without ``xticks``, the labels rename the categories of a categorical
-          axis. ``xticklabels=[]`` hides the labels. ``xformatter`` labels the ticks
-          instead (a format string like ``"{x:.0%}"``, a callable, or a
-          `pyplotrs.ticker` formatter). ``None`` makes any of them automatic again.
+          axis. ``xticklabels=[]`` hides the labels, on these axes alone. ``xformatter``
+          labels the ticks instead (a format string like ``"{x:.0%}"``, a callable, or
+          a `pyplotrs.ticker` formatter). ``None`` makes any of them automatic again.
         * ``xminor=n`` draws ``n`` minor intervals per major one.
         * ``xinverted=True`` runs the axis leftward (``yinverted``: downward), also
           between given limits.
@@ -2192,10 +2194,11 @@ class Axes(AxesBase):
         """
         host = self._host or self  # twins share one frame: title, grid, aspect
         host._set_title(title, title_loc, letter)
-        for k, axis, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
+        for k, axis, own, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
             (
                 "x",
                 self.xaxis,
+                self._xside,
                 xlabel,
                 xlim,
                 xscale,
@@ -2209,6 +2212,7 @@ class Axes(AxesBase):
             (
                 "y",
                 self.yaxis,
+                self._yside,
                 ylabel,
                 ylim,
                 yscale,
@@ -2221,18 +2225,21 @@ class Axes(AxesBase):
             ),
         ):
             if lab is not None:
-                axis.label = as_label(lab)
+                own.label = as_label(lab)
             if lim is not _UNSET or scale is not None:
                 given = axis.limits if lim is _UNSET else self._limits(k, lim)
                 axis.set_view(k, given, scale)
             if ticks is not _UNSET or labels is not _UNSET:
-                keep = axis.ticklabels if ticks is _UNSET or not axis.ticklabels else None
+                names = None if labels is _UNSET or labels is None else list(labels)
+                bare = names == []
+                if labels is _UNSET or bare:
+                    names = axis.ticklabels if ticks is _UNSET else None
                 at = axis.ticks if ticks is _UNSET else ticks
                 axis.set_ticks(
-                    k,
-                    None if at is None else [self._at(k, f"{k}ticks", v) for v in at],
-                    keep if labels is _UNSET else labels,
+                    k, None if at is None else [self._at(k, f"{k}ticks", v) for v in at], names
                 )
+                if labels is not _UNSET:
+                    own.bare = bare
             if isinstance(fmt, str):
                 _check.template(f"{k}formatter", fmt, isinstance(axis.scale, _scales.Date))
             if fmt is not _UNSET:
@@ -2258,7 +2265,7 @@ class Axes(AxesBase):
         for k, axis, cut in (("x", self.xaxis, xbreak), ("y", self.yaxis, ybreak)):
             if cut is not _UNSET:
                 breaks = self._breaks(k, cut)
-                if breaks and (self._host or self._twins):
+                if breaks and any(ax._host or ax._twins for ax in self._sharing(axis)):
                     raise ValueError(_NO_BROKEN_TWINS)
                 axis.breaks = breaks
         return self
@@ -2301,47 +2308,32 @@ class Axes(AxesBase):
 
     # -- reading back -------------------------------------------------------------
 
-    def _data_view(self) -> tuple[Range, Range]:
-        """The view ranges from the data on each axis (before figure-wide
-        sharing). Marks on twin axes count towards the axis they share."""
+    def _sharing(self, axis: Axis) -> list[Axes]:
+        """The axes that hold ``axis``, not counting twins of others."""
         host = self._host or self
-        spans: list[Range | None] = [None, None]
-        sticky: tuple[list[float], list[float]] = ([], [])
-        for ax in (host, *(twin for twin, _ in host._twins)):
-            shared = (ax.xaxis is self.xaxis, ax.yaxis is self.yaxis)
-            if not any(shared):
-                continue
-            for a in ax._artists:
-                limits, rests = a.limits(ax.xaxis.scale, ax.yaxis.scale), a.sticky()
-                for k in (0, 1):
-                    if shared[k]:
-                        spans[k] = data.union(spans[k], limits[k])
-                        sticky[k].extend(rests[k])
-        return self.xaxis.view(spans[0], sticky[0]), self.yaxis.view(spans[1], sticky[1])
+        others = host.figure.axes if host.figure else ()
+        return [ax for ax in others if isinstance(ax, Axes) and axis in (ax.xaxis, ax.yaxis)] or [
+            host
+        ]
 
-    def _views(self) -> tuple[Range, Range]:
-        if self._host is not None:  # the shared direction is the host's to decide
-            (x, y), (hx, hy) = self._data_view(), self._host._views()
-            return (hx, y) if self.xaxis is self._host.xaxis else (x, hy)
-        if self.figure is not None:
-            return self.figure._view_of(self)
-        return self._data_view()
+    def _view(self, axis: Axis) -> Range:
+        return _frame.views_of(self._sharing(axis))[axis]
 
     def get_xlim(self) -> Range:
         """The x range that will be shown (autoscaled unless pinned)."""
-        return self._views()[0]
+        return self._view(self.xaxis)
 
     def get_ylim(self) -> Range:
         """The y range that will be shown (autoscaled unless pinned)."""
-        return self._views()[1]
+        return self._view(self.yaxis)
 
     def get_xlabel(self) -> Label | None:
         """The x axis label, or None."""
-        return self.xaxis.label
+        return self._xside.label
 
     def get_ylabel(self) -> Label | None:
         """The y axis label, or None."""
-        return self.yaxis.label
+        return self._yside.label
 
     def get_xscale(self) -> str:
         """The name of the x scale, such as ``"log"``."""
@@ -2360,8 +2352,9 @@ class Axes(AxesBase):
             figure._render()
         if self._last_ticks is not None:
             return self._last_ticks[k]
-        axis = (self.xaxis, self.yaxis)[k]
-        return axis.locate_view(self._views()[k], self.theme.unicode_minus)
+        axis, own = ((self.xaxis, self._xside), (self.yaxis, self._yside))[k]
+        ticks = axis.locate_view(self._view(axis), self.theme.unicode_minus)
+        return ticks.bare() if own.bare else ticks
 
     def get_xticks(self) -> list[float]:
         """The major tick positions that will be drawn.
@@ -2396,6 +2389,7 @@ class Axes(AxesBase):
             )
         twin = Axes(self.theme, None)
         setattr(twin, f"{which}axis", shared)
+        setattr(twin, f"_{which}side", getattr(host, f"_{which}side"))
         twin._host = host
         twin._cycle = host._cycle  # so that no two curves get the same color
         host._twins.append((twin, which))

@@ -9,15 +9,16 @@ needs around the plot area (the figure uses this to place every axes), and
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from . import _core, _legend
 from . import scales as _scales
-from ._axis import Axis, Range, Ticks
+from ._axis import Axis, Range, Side, Ticks
 from ._canvas import Canvas, Extent, HAlign, dash, part
-from ._data import warn
+from ._data import union, warn
 from ._legend import Rect
 from .artists import Artist, ContourSet, Line, Mappable, View, WedgeLabel
 from .norms import BoundaryNorm, LogNorm, Norm, TwoSlopeNorm
@@ -27,7 +28,7 @@ from .ticker import get as get_formatter
 if TYPE_CHECKING:
     from .axes import Axes, AxesBase
 
-Side = Literal["left", "right", "top", "bottom"]
+Edge = Literal["left", "right", "top", "bottom"]
 
 TICK_LABEL_GAP = 2.5
 AXIS_LABEL_GAP = 3.0
@@ -61,7 +62,7 @@ NOTHING = Extent(0.0, 0.0, 0.0)
 class AxisBand:
     """Ticks and a label along one side of a rectangle, already measured."""
 
-    side: Side
+    side: Edge
     ticks: Ticks
     label: Label | None
     rotation: float = 0.0
@@ -683,11 +684,33 @@ def _x_rotation(canvas: Canvas, ax: Axes, cuts: list[Cut], ticks: Ticks) -> floa
     return 45.0 if apart >= 8.0 else 90.0
 
 
+Views = dict[Axis, Range]
+
+
+def views_of(axes: Iterable[Axes]) -> Views:
+    """The view of every axis of ``axes`` and their twins, from the marks of all
+    that hold it."""
+    spans: dict[Axis, Range | None] = {}
+    sticky: dict[Axis, list[float]] = {}
+    for host in axes:
+        for ax in (host, *(twin for twin, _ in host._twins)):
+            both = (ax.xaxis, ax.yaxis)
+            scales = (ax.xaxis.scale, ax.yaxis.scale)
+            for axis in both:
+                spans.setdefault(axis, None)
+                sticky.setdefault(axis, [])
+            for a in ax._artists:
+                limits, rests = a.limits(*scales), a.sticky(*scales)
+                for axis, span, rest in zip(both, limits, rests, strict=True):
+                    spans[axis] = union(spans[axis], span)
+                    sticky[axis] += rest
+    return {axis: axis.view(span, sticky[axis]) for axis, span in spans.items()}
+
+
 def measure(
     ax: Axes,
     canvas: Canvas,
-    xr: Range,
-    yr: Range,
+    views: Views,
     width_hint: float = 200.0,
     height_hint: float = 160.0,
     room: Rooms = ANY,
@@ -704,9 +727,11 @@ def measure(
     if ax._letter:  # it is right above the label of the y axis
         taken = REACH + canvas.measure(ax._letter, th.title_size, "bold").height
 
-    def fitted(axis: Axis, r: Range, horizontal: bool) -> tuple[list[Cut], Ticks]:
-        cuts = _cuts(axis, r, 0.0, width_hint if horizontal else height_hint, horizontal)
-        return cuts, _fit_pieces(canvas, axis, cuts, horizontal)
+    def fitted(axis: Axis, own: Side, horizontal: bool) -> tuple[list[Cut], Ticks]:
+        length = width_hint if horizontal else height_hint
+        cuts = _cuts(axis, views[axis], 0.0, length, horizontal)
+        ticks = _fit_pieces(canvas, axis, cuts, horizontal)
+        return cuts, ticks.bare() if own.bare else ticks
 
     def hangs(axis: Axis, cuts: list[Cut], ticks: Ticks, rot: float = 0.0) -> None:
         """Tick labels near the ends of the axis hang past the plot."""
@@ -717,19 +742,21 @@ def measure(
                 g = hang(*_label_box(canvas, label, size), ascent, rot)
                 plan.hanging.append((f, g.left, g.right))
 
-    xcuts, xticks = fitted(ax.xaxis, xr, True)
-    _, yticks = fitted(ax.yaxis, yr, False)
+    xcuts, xticks = fitted(ax.xaxis, ax._xside, True)
+    _, yticks = fitted(ax.yaxis, ax._yside, False)
     if "x ticks" in inner:
-        xticks = Ticks(xticks.values, [""] * len(xticks.values), xticks.minor)
+        xticks = xticks.bare()
     if "y ticks" in inner:
-        yticks = Ticks(yticks.values, [""] * len(yticks.values), yticks.minor)
-    xlabel = None if "x label" in inner else ax.xaxis.label
-    ylabel = None if "y label" in inner else ax.yaxis.label
+        yticks = yticks.bare()
+    xlabel = None if "x label" in inner else ax._xside.label
+    ylabel = None if "y label" in inner else ax._yside.label
     rot = _x_rotation(canvas, ax, xcuts, xticks) if frame else 0.0
     bottom = measure_band(canvas, AxisBand("bottom", xticks, xlabel, rot), frame, room[0])
     left = measure_band(canvas, AxisBand("left", yticks, ylabel), frame, room[1].less(taken))
     m = Margins(left=left.thickness, bottom=bottom.thickness)
-    plan = Plan(xr=xr, yr=yr, bottom=bottom, left=left, margins=m, inner=inner)
+    plan = Plan(
+        xr=views[ax.xaxis], yr=views[ax.yaxis], bottom=bottom, left=left, margins=m, inner=inner
+    )
     plan.add_label(canvas, bottom)
     plan.add_label(canvas, left, taken)
     above = 0.0  # room for the offset text of the y axes
@@ -738,11 +765,10 @@ def measure(
         above = _offset_height(canvas, left)
     used = {"right": 0.0, "top": 0.0}
     for twin, which in ax._twins:
-        txr, tyr = twin._data_view()
         across = which == "x"  # twinx: shares x, own y axis on the right
-        axis, r = (twin.yaxis, tyr) if across else (twin.xaxis, txr)
-        cuts, ticks = fitted(axis, r, not across)
-        band = AxisBand("right" if across else "top", ticks, axis.label)
+        axis, own = (twin.yaxis, twin._yside) if across else (twin.xaxis, twin._xside)
+        cuts, ticks = fitted(axis, own, not across)
+        band = AxisBand("right" if across else "top", ticks, own.label)
         measure_band(canvas, band, room=room[across])
         plan.add_label(canvas, band)
         if across:
@@ -751,7 +777,7 @@ def measure(
             hangs(axis, cuts, ticks)
         band.outset = used[band.side] + (TWIN_GAP if used[band.side] else 0.0)
         used[band.side] = band.outset + band.thickness
-        plan.twins.append((twin, band, r))
+        plan.twins.append((twin, band, views[axis]))
     over = plan.overhang(width_hint)
     m.left, m.right, m.top = max(m.left, over[0]), max(used["right"], over[1]), used["top"]
     hint = (width_hint, height_hint)
@@ -921,9 +947,10 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
     for inset, bounds in ax._insets:
         bx, by, bw, bh = bounds
         inset_rect = (x + bx * w, y + (1 - by - bh) * h, bw * w, bh * h)
-        ixr, iyr = inset._data_view()
+        views = views_of([inset])
         ix, iy, iw, ih = inset_rect
-        iplan = measure(inset, canvas, ixr, iyr, *plot_rect(inset, ixr, iyr, inset_rect)[2:])
+        actual = plot_rect(inset, views[inset.xaxis], views[inset.yaxis], inset_rect)
+        iplan = measure(inset, canvas, views, *actual[2:])
         im = iplan.margins
         cw, ch = iw + im.left + im.right, ih + im.top + im.bottom
         cx, cy = ix - im.left, iy - im.top
@@ -1058,4 +1085,14 @@ def _draw_spines(canvas: Canvas, spines: set[str], rect: tuple[float, float, flo
         )
 
 
-__all__ = ["Axis", "ColorbarSpec", "Layout", "Margins", "Place", "Plan", "draw", "measure"]
+__all__ = [
+    "Axis",
+    "ColorbarSpec",
+    "Layout",
+    "Margins",
+    "Place",
+    "Plan",
+    "draw",
+    "measure",
+    "views_of",
+]

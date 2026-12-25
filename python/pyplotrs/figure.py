@@ -17,7 +17,7 @@ import html
 import math
 import os
 import textwrap
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload
 
@@ -170,7 +170,10 @@ class Figure(_hints.Strict):
                 f"{self.nrows}x{self.ncols} grid"
             )
         ax = _axes_class(projection)(self.theme, self)
-        self._slots.append((ax, (row, col, rowspan, colspan)))
+        span = (row, col, rowspan, colspan)
+        if isinstance(ax, Axes):
+            self._share(ax, span)
+        self._slots.append((ax, span))
         return ax
 
     def set(self, *, suptitle: Label | None = None, inner_labels: bool | None = None) -> Figure:
@@ -255,35 +258,17 @@ class Figure(_hints.Strict):
 
     # -- layout ----------------------------------------------------------------------
 
-    def _share_groups(self, which: str) -> list[list[Axes]]:
-        mode = self.sharex if which == "x" else self.sharey
-        flat = [(ax, s) for ax, s in self._slots if isinstance(ax, Axes)]
-        if not mode:
-            return []
-        if mode is True:
-            return [[ax for ax, _ in flat]]
-        key = (lambda s: s[1]) if mode == "col" else (lambda s: s[0])
-        groups: dict[int, list[Axes]] = {}
-        for ax, s in flat:
-            groups.setdefault(key(s), []).append(ax)
-        return list(groups.values())
+    def _share(self, new: Axes, span: Span) -> None:
+        """Give ``new`` the axis of the axes that are to share it."""
+        for mode, name in ((self.sharex, "xaxis"), (self.sharey, "yaxis")):
+            for ax, (row, col, _, _) in self._slots:
+                same = mode is True or (mode == "row" and row == span[0])
+                if isinstance(ax, Axes) and (same or (mode == "col" and col == span[1])):
+                    setattr(new, name, getattr(ax, name))
+                    break
 
-    def _views(self) -> dict[int, tuple[tuple[float, float], tuple[float, float]]]:
-        views = {id(ax): ax._data_view() for ax in self.axes if isinstance(ax, Axes)}
-        for i, which in enumerate("xy"):
-            for group in _alike(self._share_groups(which), i):
-                # Limits set on any of them hold for all, and empty ones have no say.
-                limits = [_ordered((ax.xaxis, ax.yaxis)[i].limits) for ax in group]
-                spans = [sorted(views[id(ax)][i]) for ax in group if ax._drawn()]
-                spans = spans or [sorted(views[id(ax)][i]) for ax in group]
-                lo = min([p for p, _ in limits if p is not None] or [r[0] for r in spans])
-                hi = max([p for _, p in limits if p is not None] or [r[1] for r in spans])
-                down = any(views[id(ax)][i][0] > views[id(ax)][i][1] for ax in group)
-                r = (hi, lo) if down else (lo, hi)
-                for ax in group:
-                    own = views[id(ax)]
-                    views[id(ax)] = (r, own[1]) if i == 0 else (own[0], r)
-        return views
+    def _views(self) -> _frame.Views:
+        return _frame.views_of(ax for ax in self.axes if isinstance(ax, Axes))
 
     def _alone(self, ax: Any, size: tuple[float, float]) -> Figure:
         """A figure holding just ``ax`` as it looks in this one."""
@@ -292,9 +277,6 @@ class Figure(_hints.Strict):
         views = self._views()
         fig._views = lambda: views  # type: ignore[method-assign]
         return fig
-
-    def _view_of(self, ax: Axes) -> tuple[tuple[float, float], tuple[float, float]]:
-        return self._views().get(id(ax)) or ax._data_view()
 
     def _tracks(
         self,
@@ -341,8 +323,7 @@ class Figure(_hints.Strict):
         def measure(ax: Any, size: tuple[float, float], room: _frame.Rooms) -> Any:
             if not isinstance(ax, Axes):
                 return ax._measure(canvas, size, room)
-            xr, yr = views[id(ax)]
-            return _frame.measure(ax, canvas, xr, yr, *size, room, inner.get(id(ax), frozenset()))
+            return _frame.measure(ax, canvas, views, *size, room, inner.get(id(ax), frozenset()))
 
         def tight(plan: Any, place: Place) -> bool:
             """Whether a label is longer than the room it has."""
@@ -351,7 +332,7 @@ class Figure(_hints.Strict):
         def actual(ax: Any, place: Place) -> tuple[float, float]:
             """The size of the plot, which an equal aspect can make much smaller."""
             if isinstance(ax, Axes):
-                return _frame.plot_rect(ax, *views[id(ax)], place.plot)[2:]
+                return _frame.plot_rect(ax, views[ax.xaxis], views[ax.yaxis], place.plot)[2:]
             return place.plot[2:]
 
         def spills(plan: Any, place: Place) -> bool:
@@ -408,8 +389,12 @@ class Figure(_hints.Strict):
             return out
         slots = {id(ax): (span, plan) for (ax, span), plan in zip(self._slots, plans, strict=True)}
         for k, which in enumerate("xy"):
-            band, view = (("bottom", "xr"), ("left", "yr"))[k]
-            for group in _alike(self._share_groups(which), k):
+            band = ("bottom", "left")[k]
+            groups: dict[Any, list[Axes]] = {}
+            for ax in self.axes:
+                if isinstance(ax, Axes):
+                    groups.setdefault((ax.xaxis, ax.yaxis)[k], []).append(ax)
+            for group in groups.values():
                 # Axes covering the same columns (for y: rows) form a stack;
                 # the bottom one (for y: the leftmost) keeps its labels.
                 stacks: dict[tuple[int, int], list[Axes]] = {}
@@ -424,8 +409,7 @@ class Figure(_hints.Strict):
                     shown = getattr(plan, band)
                     for ax in stack:
                         own = getattr(slots[id(ax)][1], band)
-                        same_view = getattr(slots[id(ax)][1], view) == getattr(plan, view)
-                        if ax is outer or own.ticks != shown.ticks or not same_view:
+                        if ax is outer or own.ticks not in (shown.ticks, shown.ticks.bare()):
                             continue
                         same = {f"{which} ticks"}
                         if own.label == shown.label:
@@ -598,10 +582,7 @@ class Figure(_hints.Strict):
         for ax in self.axes:
             if ax.title:
                 parts.append(plain(ax.title))
-            xl, yl = (
-                getattr(getattr(ax, "xaxis", None), "label", None),
-                getattr(getattr(ax, "yaxis", None), "label", None),
-            )
+            xl, yl = (ax.get_xlabel(), ax.get_ylabel()) if isinstance(ax, Axes) else (None, None)
             if xl and yl:
                 parts.append(f"{plain(yl)} versus {plain(xl)}")
         return parts[0] if parts else None, "; ".join(parts) or None
@@ -716,24 +697,6 @@ class Figure(_hints.Strict):
     def __repr__(self) -> str:
         w, h = self.size
         return f"<Figure {w:g}x{h:g} pt, {len(self._slots)} axes>"
-
-
-def _alike(groups: list[list[Axes]], i: int) -> Iterator[list[Axes]]:
-    """Each group, split by the scale of axis ``i``: the limits of one scale mean
-    nothing on another, and may be impossible there."""
-    for group in groups:
-        scales: dict[str, list[Axes]] = {}
-        for ax in group:
-            scales.setdefault((ax.xaxis, ax.yaxis)[i].scale.name, []).append(ax)
-        yield from scales.values()
-
-
-Limits = tuple[float | None, float | None]
-
-
-def _ordered(limits: Limits | None) -> Limits:
-    lo, hi = limits or (None, None)
-    return (hi, lo) if lo is not None and hi is not None and lo > hi else (lo, hi)
 
 
 def _size(fontsize: float | None) -> float | None:
@@ -889,9 +852,10 @@ def subplots(
 
     Returns ``(fig, ax)`` for one axes, ``(fig, [ax, ...])`` for a single row
     or column, and ``(fig, [[ax, ...], ...])`` otherwise. ``sharex``/``sharey``
-    (``True``, ``"row"`` or ``"col"``) give axes of the same scale the same limits
-    and direction, which can be set on any of them. Tick labels they have in common
-    are then only shown at the edge of the grid (see ``inner_labels`` in `Figure.set`).
+    (``True``, ``"row"`` or ``"col"``) give the axes one x or y axis: its limits,
+    scale, direction and ticks can be set on any of them, and it covers the data of
+    all. Its labels are then only shown at the edge of the grid (see ``inner_labels``
+    in `Figure.set`).
     ``width_ratios``/``height_ratios`` size the plots relative to each other.
 
     ``figsize=(width, height)`` is in ``units``: ``"pt"``, ``"in"``, ``"cm"`` or ``"mm"``.
@@ -924,6 +888,8 @@ def subplot_mosaic(
     figsize: Size | None = ...,
     units: Units = ...,
     theme: Theme | str | None = ...,
+    sharex: Share = ...,
+    sharey: Share = ...,
     width_ratios: _data.Floats | None = ...,
     height_ratios: _data.Floats | None = ...,
     projection: None = None,
@@ -935,6 +901,8 @@ def subplot_mosaic(
     figsize: Size | None = ...,
     units: Units = ...,
     theme: Theme | str | None = ...,
+    sharex: Share = ...,
+    sharey: Share = ...,
     width_ratios: _data.Floats | None = ...,
     height_ratios: _data.Floats | None = ...,
     projection: dict[str, Projection],
@@ -948,6 +916,8 @@ def subplot_mosaic(
     figsize: Size | None = None,
     units: Units = "pt",
     theme: Theme | str | None = None,
+    sharex: Share = False,
+    sharey: Share = False,
     width_ratios: _data.Floats | None = None,
     height_ratios: _data.Floats | None = None,
     projection: dict[str, Projection] | None = None,
@@ -962,8 +932,9 @@ def subplot_mosaic(
         axd["A"].line(t, v)
 
     ``layout`` may also be a list of rows of names. ``projection={"A": "polar"}``
-    sets it by name. ``figsize``, ``units``, ``theme``, ``width_ratios`` and
-    ``height_ratios`` are those of `subplots`.
+    sets it by name. ``figsize``, ``units``, ``theme``, ``sharex``, ``sharey``,
+    ``width_ratios`` and ``height_ratios`` are those of `subplots`; a ``"row"`` or
+    ``"col"`` is the one an axes starts in.
     """
     if isinstance(layout, str):
         text = textwrap.dedent(layout).strip()
@@ -994,6 +965,8 @@ def subplot_mosaic(
         ncols=len(rows[0]),
         width_ratios=width_ratios,
         height_ratios=height_ratios,
+        sharex=sharex,
+        sharey=sharey,
     )
     proj = projection or {}
     axd = {

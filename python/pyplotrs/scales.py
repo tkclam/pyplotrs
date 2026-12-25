@@ -126,7 +126,7 @@ class Scale:
         return (0.0, 1.0)
 
     def fixed_range(self) -> tuple[float, float] | None:
-        """A view that ignores the data, if the scale has one."""
+        """What the view always covers, whatever the data, if the scale has such a range."""
         return None
 
     def __repr__(self) -> str:

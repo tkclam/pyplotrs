@@ -59,12 +59,50 @@ def test_sharing_across_a_row_hides_nothing_below(share, count):
 
 def test_labels_that_differ_are_kept():
     fig, axs = grid(2, 1, sharex=True)
+    axs[0].set(xlabel="top only", xticks=[0, 1])
+    assert names(fig).count("1") == 1 and "top only" in names(fig)
+    axs[1].set(xlabel="bottom")
+    assert {"top only", "bottom"} <= set(names(fig))
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_ticks_and_their_names_are_shared(first):
+    fig, axs = grid(1, 2, sharey=True)
+    axs[first].set(yticks=[0, 1], yticklabels=["off", "on"])
+    assert names(fig).count("off") == names(fig).count("on") == 1
     for ax in axs:
-        ax.set(xlim=(0, 1), xticks=[0, 1], yticks=[])
-    axs[0].set(xticklabels=["on", "off"])
-    assert {"on", "off", "0", "1"} <= set(names(fig))
-    axs[0].set(xticklabels=["0", "1"], xlabel="top only")
-    assert names(fig).count("0") == 1 and "top only" in names(fig)
+        assert ax.get_yticks() == [0, 1]
+    axs[1 - first].set(yformatter="{x:.2f}", yticklabels=None)
+    assert names(fig).count("1.00") == 1
+
+
+def test_tick_labels_are_hidden_on_one_axes_alone():
+    fig, axs = grid(2, 1, sharex=True)
+    for ax in axs:
+        ax.set(yticks=[])
+    axs[0].set(xticklabels=[])  # as in matplotlib code, where it is the inner one
+    assert names(fig).count("10.0") == 1
+    axs[1].set(xticklabels=[])  # now nothing would show them
+    assert "10.0" not in names(fig)
+    axs[0].set(xticklabels=None)
+    assert names(fig).count("10.0") == 1
+    assert axs[1].get_xticklabels() == [""] * len(axs[1].get_xticks())
+
+
+def test_the_cells_of_a_mosaic_share_axes():
+    _, axd = pp.subplot_mosaic("AAB;CDB", sharex="col", sharey=True)
+    assert axd["A"].xaxis is axd["C"].xaxis is not axd["D"].xaxis
+    assert len({ax.yaxis for ax in axd.values()}) == 1
+    _, axd = pp.subplot_mosaic("AB;CD", sharex=True, projection={"A": "polar", "D": "3d"})
+    assert axd["B"].xaxis is axd["C"].xaxis
+
+
+def test_no_break_on_an_axis_shared_with_one_that_has_twins():
+    _, axs = grid(1, 2, sharex=True)
+    axs[1].twinx()
+    with pytest.raises(ValueError, match="twin"):
+        axs[0].set(xbreak=(2, 4))
+    axs[0].set(ybreak=(0.2, 0.4))
 
 
 def test_labels_stay_when_nothing_below_shows_them():

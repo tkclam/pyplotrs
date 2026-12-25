@@ -50,7 +50,6 @@ from ._data import Array, column, f64, union
 from .colormaps import Colormap
 from .colors import RGBA, ColorLike, with_alpha
 from .norms import Norm
-from .scales import Linear
 from .text import Label, as_label
 
 if TYPE_CHECKING:
@@ -356,7 +355,7 @@ class Artist:
         """The data range covered on each axis (``None`` if it covers none)."""
         return None, None
 
-    def sticky(self) -> tuple[list[float], list[float]]:
+    def sticky(self, xscale: Scale, yscale: Scale) -> tuple[list[float], list[float]]:
         """Values the mark rests on (a bar's base): autoscale margins stop there."""
         return [], []
 
@@ -582,7 +581,7 @@ class Rects(Artist):
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         return _ranges(xscale, self.x0, self.x1), _ranges(yscale, self.y0, self.y1)
 
-    def sticky(self) -> tuple[list[float], list[float]]:
+    def sticky(self, xscale: Scale, yscale: Scale) -> tuple[list[float], list[float]]:
         return self.sticky_x, self.sticky_y
 
     def draw(self, canvas: Canvas, view: View) -> None:
@@ -645,7 +644,7 @@ class Band(Artist):
         across = _ranges(xscale if self.vertical else yscale, self.lo, self.hi)
         return (across, along) if self.vertical else (along, across)
 
-    def sticky(self) -> tuple[list[float], list[float]]:
+    def sticky(self, xscale: Scale, yscale: Scale) -> tuple[list[float], list[float]]:
         return (self.sticky_values, []) if self.vertical else ([], self.sticky_values)
 
     def draw(self, canvas: Canvas, view: View) -> None:
@@ -816,7 +815,7 @@ class RGBImage(Artist):
         xs, ys = self.edges()
         return _range(xs, xscale), _range(ys, yscale)
 
-    def sticky(self) -> tuple[list[float], list[float]]:
+    def sticky(self, xscale: Scale, yscale: Scale) -> tuple[list[float], list[float]]:
         x0, x1, y0, y1 = self.extent
         return [x0, x1], [y0, y1]
 
@@ -860,8 +859,8 @@ class Mesh(Artist, Mappable):
 
         return reach(self.xs, self.width, xscale), reach(self.ys, self.height, yscale)
 
-    def sticky(self) -> tuple[list[float], list[float]]:
-        x, y = self.limits(Linear(), Linear())
+    def sticky(self, xscale: Scale, yscale: Scale) -> tuple[list[float], list[float]]:
+        x, y = self.limits(xscale, yscale)
         return list(x or ()), list(y or ())
 
     def draw(self, canvas: Canvas, view: View) -> None:
@@ -942,8 +941,8 @@ class FilledContours(Artist, Mappable):
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         return _range(self.xs, xscale), _range(self.ys, yscale)
 
-    def sticky(self) -> tuple[list[float], list[float]]:
-        x, y = self.limits(Linear(), Linear())
+    def sticky(self, xscale: Scale, yscale: Scale) -> tuple[list[float], list[float]]:
+        x, y = self.limits(xscale, yscale)
         return list(x or ()), list(y or ())
 
     def draw(self, canvas: Canvas, view: View) -> None:
@@ -1040,11 +1039,11 @@ class Group(Artist):
             xr, yr = union(xr, cx), union(yr, cy)
         return xr, yr
 
-    def sticky(self) -> tuple[list[float], list[float]]:
+    def sticky(self, xscale: Scale, yscale: Scale) -> tuple[list[float], list[float]]:
         sx: list[float] = []
         sy: list[float] = []
         for c in self.children:
-            a, b = c.sticky()
+            a, b = c.sticky(xscale, yscale)
             sx += a
             sy += b
         return sx, sy

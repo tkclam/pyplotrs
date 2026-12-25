@@ -35,10 +35,11 @@ axd["A"].line(t, v)
 Or place axes on a grid yourself with `fig = pp.figure(nrows=2, ncols=3)` and
 `fig.add_axes(row, col, rowspan=1, colspan=2)`.
 
-`sharex`/`sharey` take `True` (all axes), `"row"` or `"col"`. Limits set on one of
-the axes, and its direction, then hold for all of them. Labels that shared
-axes have in common are shown once, at the edge of the grid;
-`fig.set(inner_labels=True)` shows them on every axes.
+`sharex`/`sharey` take `True` (all axes), `"row"` or `"col"`, in `subplot_mosaic`
+too. Shared axes are one axis: its limits, scale, direction, ticks and categories
+can be set on any of them and hold for all, and it covers the data of all. Its
+labels are shown once, at the edge of the grid; `fig.set(inner_labels=True)` shows
+them on every axes.
 
 ## Plotting
 

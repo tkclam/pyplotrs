@@ -128,6 +128,14 @@ def test_sharing_modes(mode):
     assert len(limits) == (1 if mode == "all" else 4)
 
 
+def test_a_pie_needs_linear_axes():
+    _, (a, b) = pp.subplots(1, 2, sharey=True)
+    a.set(yscale="log")
+    with pytest.raises(ValueError, match="a linear y axis, not a log one"):
+        b.pie([1, 2])
+    assert not b.artists
+
+
 @pytest.mark.parametrize("sizes", [[1, -2, 3], [1, math.nan], [math.inf, 1]])
 def test_pies_need_sizes(sizes):
     with pytest.raises(ValueError, match="pie"):
