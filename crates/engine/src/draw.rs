@@ -39,8 +39,16 @@ impl SceneBuilder {
 
     /// Open a group: children are transformed by `transform`, clipped to
     /// `clip` (in the group's own coordinates) and composited at `opacity`.
-    pub fn begin_group(&mut self, transform: Affine, clip: Option<ClipPath>, opacity: f32) {
+    /// `name` says what they are.
+    pub fn begin_group(
+        &mut self,
+        name: Option<String>,
+        transform: Affine,
+        clip: Option<ClipPath>,
+        opacity: f32,
+    ) {
         self.stack.push(Group {
+            name,
             transform,
             clip,
             opacity,

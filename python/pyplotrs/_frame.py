@@ -16,11 +16,11 @@ from typing import TYPE_CHECKING, Any, Literal
 from . import _core, _legend
 from . import scales as _scales
 from ._axis import Axis, Range, Ticks, join
-from ._canvas import Canvas
-from .artists import Mappable, View
+from ._canvas import Canvas, part
+from .artists import Artist, Mappable, View
 from .colormaps import Colormap
 from .norms import BoundaryNorm, Norm
-from .text import Label
+from .text import Label, plain
 
 if TYPE_CHECKING:
     from .axes import Axes
@@ -93,6 +93,7 @@ def measure_band(canvas: Canvas, band: AxisBand, show_ticks: bool = True) -> Axi
     return band
 
 
+@part(lambda canvas, band, *_, **__: f"{'x' if band.side in ('top', 'bottom') else 'y'} axis")
 def draw_band(
     canvas: Canvas,
     band: AxisBand,
@@ -262,6 +263,7 @@ def measure_colorbar(canvas: Canvas, cb: ColorbarSpec) -> float:
     return CBAR_GAP + CBAR_WIDTH + cb.band.thickness
 
 
+@part("colorbar")
 def draw_colorbar(
     canvas: Canvas, cb: ColorbarSpec, plot: tuple[float, float, float, float], outset: float
 ) -> None:
@@ -545,16 +547,14 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
         if grid:
             gx = [p for p in xs if cx - 0.01 <= p <= cx + cw + 0.01]
             gy = [p for p in ys if cy - 0.01 <= p <= cy + ch + 0.01]
-            if gx:
-                n = len(gx)
-                canvas.segments(
-                    gx, [cy] * n, gx, [cy + ch] * n, color=th.grid_color, width=th.grid_width
-                )
-            if gy:
-                n = len(gy)
-                canvas.segments(
-                    [cx] * n, gy, [cx + cw] * n, gy, color=th.grid_color, width=th.grid_width
-                )
+            style = {"color": th.grid_color, "width": th.grid_width}
+            with canvas.group(name="grid"):
+                if gx:
+                    n = len(gx)
+                    canvas.segments(gx, [cy] * n, gx, [cy + ch] * n, **style)
+                if gy:
+                    n = len(gy)
+                    canvas.segments([cx] * n, gy, [cx + cw] * n, gy, **style)
 
     for _, cell_view, region in cells:
         draw_artists(canvas, ax._artists, cell_view, region)
@@ -602,14 +602,15 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
         e = canvas.measure(ax.title, th.title_size, th.title_weight)
         loc = ax._title_loc
         tx = {"left": x, "center": x + w / 2, "right": x + w}[loc]
-        canvas.text(
-            tx,
-            y - top_outset - TITLE_GAP - e.depth,
-            ax.title,
-            th.title_size,
-            weight=th.title_weight,
-            ha=loc,
-        )  # type: ignore[arg-type]
+        with canvas.group(name="title"):
+            canvas.text(
+                tx,
+                y - top_outset - TITLE_GAP - e.depth,
+                ax.title,
+                th.title_size,
+                weight=th.title_weight,
+                ha=loc,
+            )  # type: ignore[arg-type]
     if ax._legend is not None:
         everything = ax._artists + [a for t, _ in ax._twins for a in t._artists]
         items = _legend.entries(everything)
@@ -621,8 +622,9 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
         inset_rect = (x + bx * w, y + (1 - by - bh) * h, bw * w, bh * h)
         ixr, iyr = inset._data_view()
         ix, iy, iw, ih = inset_rect
-        canvas.rects([ix], [iy], [ix + iw], [iy + ih], fill=th.background)
-        draw(inset, canvas, measure(inset, canvas, ixr, iyr, iw, ih), inset_rect)
+        with canvas.group(name="inset"):
+            canvas.rects([ix], [iy], [ix + iw], [iy + ih], fill=th.background)
+            draw(inset, canvas, measure(inset, canvas, ixr, iyr, iw, ih), inset_rect)
     ax._last_view = view
     return view
 
@@ -640,17 +642,26 @@ def draw_artists(
     if clipped:
         with canvas.group(clip=view.clip or (view.x, view.y, view.w, view.h)):
             for a in clipped:
-                a.draw(canvas, view)
+                _draw_artist(canvas, a, view)
     free = [a for a in ordered if not a.clip]
     if free and region is not None:
         with canvas.group(clip=region):
             for a in free:
-                a.draw(canvas, view)
+                _draw_artist(canvas, a, view)
     else:
         for a in free:
-            a.draw(canvas, view)
+            _draw_artist(canvas, a, view)
 
 
+def _draw_artist(canvas: Canvas, a: Artist, view: View) -> None:
+    name = type(a).__name__.lower()
+    # Not `Canvas.group`: there can be thousands of these.
+    canvas.scene.begin_group(name=f"{name} {plain(a.label)}" if a.label else name)
+    a.draw(canvas, view)
+    canvas.scene.end_group()
+
+
+@part("spines")
 def _draw_broken_spines(
     canvas: Canvas, spines: set[str], xcuts: list[Cut], ycuts: list[Cut]
 ) -> None:
@@ -691,6 +702,7 @@ def _draw_broken_spines(
         canvas.segments(*marks, color=th.spine_color, width=th.spine_width)
 
 
+@part("spines")
 def _draw_spines(canvas: Canvas, spines: set[str], rect: tuple[float, float, float, float]) -> None:
     th = canvas.theme
     x, y, w, h = rect

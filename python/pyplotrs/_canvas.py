@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from difflib import get_close_matches
-from typing import Literal, NamedTuple
+from functools import wraps
+from typing import Concatenate, Literal, NamedTuple, ParamSpec, TypeVar
 from unicodedata import category
 
 from . import _core, _data
@@ -313,10 +314,17 @@ class Canvas:
         clip_circle: tuple[float, float, float] | None = None,
         clip_path: tuple[list[float], list[float]] | None = None,
         opacity: float = 1.0,
+        name: str | None = None,
     ) -> Iterator[None]:
-        """Draw inside a transformed, clipped and/or translucent group."""
+        """Draw inside a transformed, clipped and/or translucent group. A
+        ``name`` makes it easy to find in an editor: SVG uses it for the id."""
         self.scene.begin_group(
-            transform, clip=clip, clip_circle=clip_circle, clip_path=clip_path, opacity=opacity
+            transform,
+            clip=clip,
+            clip_circle=clip_circle,
+            clip_path=clip_path,
+            opacity=opacity,
+            name=name,
         )
         try:
             yield
@@ -390,3 +398,27 @@ class Canvas:
         if a:
             with self.group(clip=(x0, y0, x1 - x0, y1 - y0), clip_path=outline):
                 self.segments(a, b, c, d, color=color, width=width)
+
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def part(
+    name: str | Callable[..., str],
+) -> Callable[[Callable[Concatenate[Canvas, P], R]], Callable[Concatenate[Canvas, P], R]]:
+    """Decorate a drawing function so that what it draws is a group called
+    ``name``, which may be a function of the same arguments."""
+
+    def decorate(
+        draw: Callable[Concatenate[Canvas, P], R],
+    ) -> Callable[Concatenate[Canvas, P], R]:
+        @wraps(draw)
+        def grouped(canvas: Canvas, *args: P.args, **kwargs: P.kwargs) -> R:
+            called = name if isinstance(name, str) else name(canvas, *args, **kwargs)
+            with canvas.group(name=called):
+                return draw(canvas, *args, **kwargs)
+
+        return grouped
+
+    return decorate

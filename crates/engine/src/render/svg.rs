@@ -9,6 +9,7 @@ use crate::scene::{
 };
 use base64::Engine;
 use kurbo::{Affine, PathEl};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 fn fmt_num(v: f64) -> String {
@@ -128,6 +129,10 @@ struct SvgWriter {
     defs: String,
     clip_counter: usize,
     marker_counter: usize,
+    /// The id of the named group being written.
+    group: String,
+    /// The ids in use, each with the last number added to it.
+    group_ids: HashMap<String, usize>,
     /// Resolution embedded images are resampled to, in pixels per inch.
     ppi: f64,
     /// Linear part of the transform accumulated down the group stack. Groups
@@ -332,7 +337,30 @@ impl SvgWriter {
         .unwrap();
     }
 
+    /// An unused id for a group called `name`: the id of the named group
+    /// around it, then its own words, and a number if that is taken, like
+    /// `axes_2_line_control`.
+    fn group_id(&mut self, name: &str) -> String {
+        let words = (self.group.split('_')).chain(name.split(|c: char| !c.is_alphanumeric()));
+        let base = words
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join("_");
+        let mut n = self.group_ids.get(&base).copied().unwrap_or(0);
+        let mut id = base.clone();
+        while self.group_ids.contains_key(&id) {
+            n += 1;
+            id = format!("{base}_{n}");
+        }
+        self.group_ids.insert(base, n.max(1));
+        self.group_ids.insert(id.clone(), 1);
+        id
+    }
+
     fn render_group(&mut self, g: &Group) {
+        if g.children.is_empty() {
+            return;
+        }
         let mut attrs = String::new();
         if g.transform != Affine::IDENTITY {
             let [a, b, c, d, e, f] = g.transform.as_coeffs();
@@ -367,6 +395,11 @@ impl SvgWriter {
             .unwrap();
             write!(attrs, r#" clip-path="url(#{id})""#).unwrap();
         }
+        let around = self.group.clone();
+        if let Some(name) = &g.name {
+            self.group = self.group_id(name);
+            write!(attrs, r#" id="{}""#, self.group).unwrap();
+        }
         writeln!(self.body, "<g{attrs}>").unwrap();
         let outer = self.transform;
         self.transform = outer * g.transform;
@@ -374,6 +407,7 @@ impl SvgWriter {
             self.render_node(child);
         }
         self.transform = outer;
+        self.group = around;
         self.body.push_str("</g>\n");
     }
 
@@ -414,6 +448,8 @@ pub fn render_svg(scene: &Scene, title: Option<&str>, alt: Option<&str>, ppi: f6
         defs: String::new(),
         clip_counter: 0,
         marker_counter: 0,
+        group: String::new(),
+        group_ids: HashMap::new(),
         ppi,
         transform: Affine::IDENTITY,
     };

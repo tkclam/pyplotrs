@@ -373,18 +373,19 @@ class Figure:
             y0, _ = rows[r]
             y1 = rows[r + rs - 1][0] + rows[r + rs - 1][1]
             rect = (x0, y0, x1 - x0, y1 - y0)
-            if isinstance(ax, Axes):
-                _frame.draw(ax, canvas, plan, rect)
-            else:
-                ax._draw(canvas, plan, rect)
+            with canvas.group(name="axes"):
+                if isinstance(ax, Axes):
+                    _frame.draw(ax, canvas, plan, rect)
+                else:
+                    ax._draw(canvas, plan, rect)
 
         y = OUTER
-        for line in title_lines:
-            e = canvas.measure(line, th.suptitle_size, th.suptitle_weight)
-            canvas.text(
-                w / 2, y + e.ascent, line, th.suptitle_size, weight=th.suptitle_weight, ha="center"
-            )
-            y += e.height
+        size, weight = th.suptitle_size, th.suptitle_weight
+        with canvas.group(name="suptitle"):
+            for line in title_lines:
+                e = canvas.measure(line, size, weight)
+                canvas.text(w / 2, y + e.ascent, line, size, weight=weight, ha="center")
+                y += e.height
         if legend_box is not None:
             grid_top, grid_bottom = rows[0][0], rows[-1][0] + rows[-1][1]
             grid_left, grid_right = cols[0][0], cols[-1][0] + cols[-1][1]

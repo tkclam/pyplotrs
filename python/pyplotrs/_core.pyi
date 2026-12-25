@@ -184,6 +184,7 @@ class Scene:
         clip_circle: tuple[float, float, float] | None = None,
         clip_path: tuple[_Floats, _Floats] | None = None,
         opacity: float = 1.0,
+        name: str | None = None,
     ) -> None: ...
     def end_group(self) -> None: ...
     def to_pdf(

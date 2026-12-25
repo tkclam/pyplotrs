@@ -22,6 +22,7 @@ from .artists import Artist, Band, Line, Scatter, View
 from .axes import AxesBase, Color
 from .scales import nice_ticks
 from .text import Label, as_label
+from .text import plain as plain_text
 from .ticker import plain
 
 __all__ = ["PolarAxes"]
@@ -270,7 +271,8 @@ class PolarAxes(AxesBase):
         with canvas.group(clip_circle=(cx, cy, radius + th.spine_width)):
             for art in sorted(self._artists, key=lambda a: a.zorder):
                 if isinstance(art, Band):
-                    canvas.path(art.seq, art.lo, tf, fill=art.color, close=True)
+                    with canvas.group(name=f"band {plain_text(art.label or '')}"):
+                        canvas.path(art.seq, art.lo, tf, fill=art.color, close=True)
                 else:
                     draw_artists(canvas, [art], view)
 
@@ -286,14 +288,15 @@ class PolarAxes(AxesBase):
             canvas.text(cx + rr * math.cos(ra) + 2, cy - rr * math.sin(ra), lab, size)
         if self.title:
             e = canvas.measure(self.title, th.title_size, th.title_weight)
-            canvas.text(
-                x + w / 2,
-                y - TITLE_GAP - e.depth,
-                self.title,
-                th.title_size,
-                weight=th.title_weight,
-                ha="center",
-            )
+            with canvas.group(name="title"):
+                canvas.text(
+                    x + w / 2,
+                    y - TITLE_GAP - e.depth,
+                    self.title,
+                    th.title_size,
+                    weight=th.title_weight,
+                    ha="center",
+                )
         if self._legend is not None:
             items = _legend.entries(self._artists)
             if items:

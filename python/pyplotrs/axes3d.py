@@ -767,14 +767,15 @@ class Axes3D(AxesBase):
             place((z_edge[0], z_edge[1], 0.0), self.zlabel, ls, 30.0, lw)
         if self.title:
             e = canvas.measure(self.title, th.title_size, th.title_weight)
-            canvas.text(
-                x + w / 2,
-                y - TITLE_GAP - e.depth,
-                self.title,
-                th.title_size,
-                weight=th.title_weight,
-                ha="center",
-            )
+            with canvas.group(name="title"):
+                canvas.text(
+                    x + w / 2,
+                    y - TITLE_GAP - e.depth,
+                    self.title,
+                    th.title_size,
+                    weight=th.title_weight,
+                    ha="center",
+                )
         if self._legend is not None:
             items = _legend.entries(self._artists)
             if items:

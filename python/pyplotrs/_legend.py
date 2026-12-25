@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from ._canvas import NO_LINE, Canvas, dash
+from ._canvas import NO_LINE, Canvas, dash, part
 from .artists import Artist, Key, View
 from .text import Label
 
@@ -130,6 +130,7 @@ def draw_key(canvas: Canvas, key: Key, x0: float, x1: float, cy: float, size: fl
         canvas.markers([cx], [cy], marker=key.marker, size=key.markersize, fill=key.color)
 
 
+@part("legend")
 def draw(canvas: Canvas, box: Box, x: float, y: float) -> None:
     """Draw ``box`` with its top-left corner at ``(x, y)``."""
     theme = canvas.theme

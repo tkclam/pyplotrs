@@ -459,9 +459,10 @@ impl Scene {
 
     /// Open a group with an affine `(a, b, c, d, e, f)` transform, an optional
     /// clip (`clip=(x, y, w, h)`, `clip_circle=(cx, cy, r)` or a polygon
-    /// `clip_path=(xs, ys)`) and opacity.
+    /// `clip_path=(xs, ys)`) and opacity. `name` says what it holds.
     #[pyo3(signature = (transform=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0), *, clip=None, clip_circle=None,
-                        clip_path=None, opacity=1.0))]
+                        clip_path=None, opacity=1.0, name=None))]
+    #[allow(clippy::too_many_arguments)]
     fn begin_group(
         &mut self,
         transform: (f64, f64, f64, f64, f64, f64),
@@ -469,6 +470,7 @@ impl Scene {
         clip_circle: Option<(f64, f64, f64)>,
         clip_path: Option<(F64s, F64s)>,
         opacity: f32,
+        name: Option<String>,
     ) {
         let (a, b, c, d, e, f) = transform;
         let clip = match (clip_path, clip_circle, clip) {
@@ -478,7 +480,7 @@ impl Scene {
             (None, None, None) => None,
         };
         self.builder
-            .begin_group(Affine::new([a, b, c, d, e, f]), clip, opacity);
+            .begin_group(name, Affine::new([a, b, c, d, e, f]), clip, opacity);
     }
 
     fn end_group(&mut self) {
