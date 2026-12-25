@@ -139,16 +139,33 @@ class AxesBase(_hints.Strict):
         #: The axes this one is a twin of, if any.
         self._host: Any = None
         self._cycle = [0]  # colors used so far; twin axes share the counter
+        self._taken: list[int] = []  # those used here
+        self._turns = {"line": 0, "marker": 0, "band": 0}
 
-    def _color(self, color: Any, alpha: float = 1.0) -> RGBA:
-        """``color`` resolved against the theme, or the next palette color."""
+    def _color(self, color: Any, alpha: float = 1.0, kind: str = "line") -> RGBA:
+        """``color`` resolved against the theme, or the next palette color for
+        this ``kind`` of mark: a line, a marker, a band or an area."""
         if color is None:
             palette = self.theme.palette
-            c = palette[self._cycle[0] % len(palette)]
-            self._cycle[0] += 1
+            c = palette[self._turn(kind) % len(palette)]
         else:
             c = self.theme.color(color)
         return with_alpha(c, alpha)
+
+    def _turn(self, kind: str) -> int:
+        """Lines, markers and bands each go through the palette from its start,
+        so that a line and its band match. A solid area (a bar, a box) takes a
+        color of its own: anything drawn on it in the same one would vanish."""
+        taken, turns = self._taken, self._turns
+        i = turns.get(kind, len(taken))
+        if i == len(taken):
+            taken.append(self._cycle[0])
+            self._cycle[0] += 1
+        if kind in turns:
+            turns[kind] = i + 1
+        else:
+            self._turns = dict.fromkeys(turns, i + 1)
+        return taken[i]
 
     def _ink(self, color: Color, alpha: float) -> RGBA | None:
         """A text color; ``None`` leaves it to the theme."""
@@ -171,7 +188,7 @@ class AxesBase(_hints.Strict):
         they differ, the RGBA bytes of each."""
         each = self._each(name, color, n, "bars", alpha)
         if each is None:
-            return self._color(color, alpha), None
+            return self._color(color, alpha, "area"), None
         return each[0] if each else (0, 0, 0, 255), b"".join(map(bytes, each))
 
     def _add(self, artist: Any, label: Any = None, zorder: float = 0.0, alpha: float = 1.0) -> Any:
@@ -402,9 +419,11 @@ class Axes(AxesBase):
             data.same_length("scatter", x=xs, c=values)
             cm = _colormaps.get(cmap)
             nrm = _norms.get(norm, vmin, vmax).autoscale(values)
-            color = with_alpha(cm(0.5), alpha) if color is None else self._color(color, alpha)
+            color = (
+                with_alpha(cm(0.5), alpha) if color is None else self._color(color, alpha, "marker")
+            )
         else:
-            color = self._color(color, alpha)
+            color = self._color(color, alpha, "marker")
         return self._add(
             Scatter(
                 xs,
@@ -469,7 +488,7 @@ class Axes(AxesBase):
         if bottom is not None:
             px.append(edges[-1])
             py.append(bottom)
-        col = self._color(color, alpha)
+        col = self._color(color, alpha, "area" if fill else "line")
         if fill:
             base = 0.0 if bottom is None else bottom
             art = Rects(
@@ -549,6 +568,7 @@ class Axes(AxesBase):
         a ``(lower, upper)`` pair of columns."""
         xs, ys = self._xy("errorbar", x, y)
         n = len(xs)
+        kind = "marker" if marker and linestyle == "none" else "line"
 
         def err(e: Any, name: str) -> tuple[Any, Any] | None:
             if e is None:
@@ -566,7 +586,7 @@ class Axes(AxesBase):
                 ys,
                 err(xerr, "xerr"),
                 err(yerr, "yerr"),
-                self._color(color, alpha),
+                self._color(color, alpha, kind),
                 linewidth,
                 linestyle,
                 marker,
@@ -705,7 +725,7 @@ class Axes(AxesBase):
             for i, c in enumerate(counts):
                 acc += c * ((edges[i + 1] - edges[i]) if density else 1.0)
                 counts[i] = acc
-        col = self._color(color)
+        col = self._color(color, kind="line" if histtype == "step" else "area")
         if histtype == "step":
             step = self.stairs(counts, edges, color=col, alpha=alpha, label=label, zorder=zorder)
             assert isinstance(step, Line)
@@ -745,7 +765,7 @@ class Axes(AxesBase):
         )
         sticky = [float(v) for v in (y1, y2) if data.is_number(v)]
         return self._add(
-            Band(xs, lo, hi, self._color(color, alpha), False, sticky), label, zorder, alpha
+            Band(xs, lo, hi, self._color(color, alpha, "band"), False, sticky), label, zorder, alpha
         )
 
     def fill_betweenx(
@@ -766,7 +786,7 @@ class Axes(AxesBase):
         )
         sticky = [float(v) for v in (x1, x2) if data.is_number(v)]
         return self._add(
-            Band(ys, lo, hi, self._color(color, alpha), True, sticky), label, zorder, alpha
+            Band(ys, lo, hi, self._color(color, alpha, "band"), True, sticky), label, zorder, alpha
         )
 
     def stackplot(
@@ -787,7 +807,7 @@ class Axes(AxesBase):
         for i, series in enumerate(ys):
             values = data.full(series, len(xs), f"stackplot(): series {i}")
             top = data.f64([b + v for b, v in zip(base, values, strict=True)])
-            col = colors[i] if colors else self._color(color, alpha)
+            col = colors[i] if colors else self._color(color, alpha, "area")
             out.append(
                 self._add(
                     Band(xs, base, top, col, False, [0.0]),
@@ -839,7 +859,7 @@ class Axes(AxesBase):
         pos, sets = self._groups("boxplot", values, positions, "x" if vertical else "y")
         stats = [data.boxstats(s, _check.length("whis", whis)) for s in sets]
         return self._add(
-            BoxPlot(pos, stats, self._color(color, alpha), width, showfliers, vertical),
+            BoxPlot(pos, stats, self._color(color, alpha, "area"), width, showfliers, vertical),
             label,
             zorder,
             alpha,
@@ -866,7 +886,7 @@ class Axes(AxesBase):
         if bandwidth is not None:
             bandwidth = _check.positive("bandwidth", bandwidth)
         pos, sets = self._groups("violinplot", values, positions, "x" if vertical else "y")
-        col = self._color(color)
+        col = self._color(color, kind="area")
         xs, ys, counts = array("d"), array("d"), []
         for p, s in zip(pos, sets, strict=True):
             vals = data.f64([v for v in s if math.isfinite(v)])
@@ -926,7 +946,7 @@ class Axes(AxesBase):
                 xs.append(radius * math.cos(a))
                 ys.append(radius * math.sin(a))
             counts.append(n + 2)
-            col = colors[i] if colors else self._color(color, alpha)
+            col = colors[i] if colors else self._color(color, alpha, "area")
             fills += bytes(col)
             mid = angle + sweep / 2
             if labels:
@@ -1535,7 +1555,7 @@ class Axes(AxesBase):
         label: Any,
         zorder: float,
     ) -> Polygons:
-        fill = None if color == "none" else self._color(color, alpha)
+        fill = None if color == "none" else self._color(color, alpha, "area")
         edge = None if edgecolor in (None, "none") else self.theme.color(edgecolor)
         return self._add(
             Polygons(

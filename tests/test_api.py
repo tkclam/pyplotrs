@@ -456,3 +456,63 @@ def test_marks_hint_at_attributes():
     }.items():
         with pytest.raises(AttributeError, match=message):
             getattr(line, name)
+
+
+# -- automatic colors ------------------------------------------------------------
+
+
+def color_of(mark):
+    return pp.themes.default.palette.index((*mark.color[:3], 255))
+
+
+@pytest.mark.parametrize("band_first", [False, True])
+def test_a_line_and_its_band_and_markers_match(band_first):
+    _, ax = pp.subplots()
+    for i in range(3):
+        parts = [
+            lambda: ax.line(X, X),
+            lambda: ax.fill_between(X, X, 0, alpha=0.3),
+            lambda: ax.scatter(X, X),
+        ]
+        assert [color_of(part()) for part in parts[:: -1 if band_first else 1]] == [i] * 3
+
+
+def test_error_bars_match_what_they_are_drawn_on():
+    _, ax = pp.subplots()
+    line, bars = ax.line(X, X), ax.errorbar(X, X, yerr=1)
+    assert color_of(line) == color_of(bars) == 0
+    joined = ax.errorbar(X, X, yerr=1, linestyle="solid")
+    assert color_of(joined) == 1
+
+
+def test_nothing_drawn_on_a_solid_area_shares_its_color():
+    _, ax = pp.subplots()
+    marks = [
+        ax.bar(X, X),
+        ax.scatter(X, X),
+        ax.line(X, X),
+        ax.errorbar(X, X),
+        ax.hist(X),
+        ax.line(X),
+    ]
+    assert [color_of(m) for m in marks] == [0, 1, 1, 2, 3, 4]
+
+
+def test_marks_of_twins_never_match():
+    _, ax = pp.subplots()
+    twin = ax.twinx()
+    marks = [
+        ax.line(X, X),
+        twin.scatter(X, X),
+        ax.fill_between(X, X),
+        twin.line(X, X),
+        ax.line(X, X),
+    ]
+    assert [color_of(m) for m in marks] == [0, 1, 0, 1, 2]
+
+
+def test_polar_and_3d_marks_match_too():
+    ax = AXES["polar"](pp.themes.default)
+    assert [color_of(m) for m in (ax.line(X, X), ax.fill(X, X), ax.scatter(X, X))] == [0, 0, 0]
+    ax = AXES["3d"](pp.themes.default)
+    assert [color_of(m) for m in (ax.line(*X3), ax.scatter(*X3), ax.scatter(*X3))] == [0, 0, 1]

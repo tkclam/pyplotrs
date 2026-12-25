@@ -61,7 +61,8 @@ line.remove()
 Data can be lists, `array.array`, NumPy arrays, or columns from pandas, polars,
 xarray or PyTorch. They are copied, so changing your data later does not change
 the figure. NaN and `None` leave a gap in a line. Strings make a categorical
-axis and datetimes a date axis. `boxplot` and `violinplot` also take a dict or a
+axis and datetimes a date axis, and both work wherever a position does:
+`ax.axvline(date)`, `ax.text("control", 3, "n = 5")`, `xlim=(start, end)`. `boxplot` and `violinplot` also take a dict or a
 data frame, and name the groups on the axis. Categories and groups stand at
 0, 1, 2, ...
 
@@ -70,6 +71,10 @@ palette entries `"C0"`, `"C1"`, ... from the theme. A tuple of integers is 0-255
 bytes, and any other tuple is 0-1 fractions: write red as `(1.0, 0.0, 0.0)` or
 `(255, 0, 0)`. Line styles are `"solid"`, `"dashed"`, `"dotted"`, `"dashdot"` (or
 `-`, `--`, `:`, `-.`); markers are `o s ^ v D + x | _`.
+
+Without `color=`, lines, markers and bands each go through the palette from its
+start, so a line matches its band and its markers. Bars, boxes and other solid
+areas take a color that nothing else has.
 
 ## Configuring an axes
 

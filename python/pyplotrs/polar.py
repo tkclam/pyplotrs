@@ -116,7 +116,7 @@ class PolarAxes(AxesBase):
         art = Scatter(
             [],
             [],
-            self._color(color, alpha),
+            self._color(color, alpha, "marker"),
             self.theme.marker_size if size is None else size,
             marker,
             None if edgecolor is None else self.theme.color(edgecolor),
@@ -135,7 +135,7 @@ class PolarAxes(AxesBase):
         zorder: float = 0.0,
     ) -> Band:
         """Fill the region enclosed by ``(theta, r)`` (closed back to the start)."""
-        art = Band([], [], [], self._color(color, alpha))
+        art = Band([], [], [], self._color(color, alpha, "band"))
         return self._mark(art, theta, r, label, zorder, alpha)
 
     def _drop(self, marks: builtins.set[Artist]) -> None:

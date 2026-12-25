@@ -391,7 +391,7 @@ class Axes3D(AxesBase):
             xs=x,
             ys=y,
             zs=z,
-            color=self._color(color, alpha),
+            color=self._color(color, alpha, "marker"),
             size=self.theme.marker_size if size is None else size,
             marker=marker,
             edgecolor=None if edgecolor is None else self.theme.color(edgecolor),
@@ -513,7 +513,7 @@ class Axes3D(AxesBase):
             xs=xs,
             ys=y,
             zs=z,
-            color=self._color(color, alpha),
+            color=self._color(color, alpha, "area"),
             extra=sizes,
         )
 
