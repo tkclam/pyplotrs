@@ -196,6 +196,7 @@ class ColorbarSpec:
     ticks: list[float] | None = None
     formatter: object = None
     band: AxisBand | None = None
+    outset: float = 0.0  # from the plot to where this one's space begins
 
     def norm(self) -> Norm:
         return self.mappable.norm
@@ -262,6 +263,18 @@ def measure_colorbar(canvas: Canvas, cb: ColorbarSpec) -> float:
     return CBAR_GAP + CBAR_WIDTH + cb.band.thickness
 
 
+def measure_colorbars(canvas: Canvas, colorbars: list[ColorbarSpec], m: Margins) -> None:
+    """Widen the margins of an axes for its colorbars, side by side."""
+    for cb in colorbars:
+        thickness = measure_colorbar(canvas, cb)
+        if cb.orientation == "vertical":
+            cb.outset = m.right
+            m.right += thickness
+        else:
+            cb.outset = m.bottom
+            m.bottom += thickness
+
+
 def draw_colorbar(
     canvas: Canvas, cb: ColorbarSpec, plot: tuple[float, float, float, float], outset: float
 ) -> None:
@@ -299,7 +312,6 @@ class Plan:
     margins: Margins
     title_h: float = 0.0
     twins: list[tuple[Axes, AxisBand, Range]] = field(default_factory=list)
-    cbar_outset: float = 0.0
 
 
 def _fit(canvas: Canvas, axis: Axis, r: Range, length: float, horizontal: bool) -> Ticks:
@@ -465,14 +477,7 @@ def measure(
             )
             m.top += band.thickness
             plan.twins.append((twin, band, txr))
-    if ax._colorbar is not None:
-        cb_thick = measure_colorbar(canvas, ax._colorbar)
-        if ax._colorbar.orientation == "vertical":
-            plan.cbar_outset = m.right
-            m.right += cb_thick
-        else:
-            plan.cbar_outset = m.bottom
-            m.bottom += cb_thick
+    measure_colorbars(canvas, ax._colorbars, m)
     if ax.title:
         plan.title_h = canvas.measure(ax.title, th.title_size, th.title_weight).height + TITLE_GAP
         m.top += plan.title_h
@@ -596,8 +601,8 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
             pos = [tv.tf.x(v) for v in band.ticks.values]
             draw_band(canvas, band, rect, pos, [tv.tf.x(v) for v in band.ticks.minor], top_outset)
             top_outset += band.thickness
-    if ax._colorbar is not None:
-        draw_colorbar(canvas, ax._colorbar, rect, plan.cbar_outset)
+    for cb in ax._colorbars:
+        draw_colorbar(canvas, cb, rect, cb.outset)
     if ax.title:
         e = canvas.measure(ax.title, th.title_size, th.title_weight)
         loc = ax._title_loc

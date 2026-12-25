@@ -21,10 +21,22 @@ from typing import Any, Literal
 from . import _core, _hints, _legend
 from . import _data as data
 from . import colormaps as _colormaps
+from . import norms as _norms
 from ._canvas import NO_LINE, Canvas, dash
-from ._frame import TITLE_GAP, Margins
-from .artists import BLACK, NONE, Artist, CmapAttr, ColorAttr, Key, OptionalColorAttr, View
-from .axes import AxesBase, Cmap, Color
+from ._frame import TITLE_GAP, Margins, draw_colorbar, measure_colorbars
+from .artists import (
+    BLACK,
+    NONE,
+    Artist,
+    CmapAttr,
+    ColorAttr,
+    Key,
+    Mappable,
+    NormAttr,
+    OptionalColorAttr,
+    View,
+)
+from .axes import AxesBase, Cmap, Color, NormLike
 from .colors import RGBA, with_alpha
 from .scales import nice_ticks
 from .text import Label, as_label
@@ -63,7 +75,7 @@ class Camera:
 
 
 @dataclass(eq=False)
-class Mark3D(Artist):
+class Mark3D(Artist, Mappable):
     """A 3D mark: points in data space and how to draw them."""
 
     kind: str = "scatter"
@@ -78,10 +90,16 @@ class Mark3D(Artist):
     linestyle: str = "solid"
     shape: tuple[int, int] = (0, 0)  # grid rows, cols for surfaces/wireframes
     cmap: CmapAttr = NONE
+    norm: NormAttr = NONE
     #: Bar sizes or arrow vectors.
     extra: Any = field(default=None, repr=False)
 
     _FIXED = frozenset({"extra"})
+
+    @property
+    def values(self) -> Any:
+        """What ``cmap`` colors: the heights."""
+        return self.zs
 
     def legend_key(self) -> Key:
         if self.kind == "scatter":
@@ -97,7 +115,7 @@ class Mark3D(Artist):
         return Key("line", self.color, self.linewidth, self.linestyle)
 
     def _unmap(self) -> None:
-        vars(self)["cmap"] = None
+        vars(self).update(cmap=None, norm=None)
 
     def draw(self, canvas: Canvas, view: View) -> None:  # drawn by Axes3D
         pass
@@ -241,9 +259,9 @@ def _pieces(m: Mark3D, box: Box) -> list[_Pieces]:
         ]
         colors = None
         if m.cmap is not None:
-            lo, hi = _core.finite_range(m.zs) or (0.0, 1.0)
+            lut, code = m.norm.lut(m.cmap, m.alpha)
             mean = data.f64([sum(m.zs[i] for i in f) / 4 for f in faces])
-            rgba = _core.map_colors(mean, m.cmap.lut(m.alpha), lo, hi)
+            rgba = _core.map_colors(mean, lut, *m.norm.limits, code)
             colors = list(zip(*[iter(rgba)] * 4, strict=True))
         out = [_Pieces("poly", cols, faces, m.color, colors)]
     elif m.kind == "bar":
@@ -432,12 +450,16 @@ class Axes3D(AxesBase):
         z: Any,
         *,
         cmap: Cmap = "viridis",
+        norm: NormLike = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
         color: Color = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Mark3D:
-        """A surface over a grid, colored by height through ``cmap`` (or one ``color``)."""
+        """A surface over a grid, colored by height through ``cmap`` (or one ``color``).
+        Pass the result to ``Figure.colorbar`` to show the scale."""
         xs, ys, zs, nr, nc = _grid3(x, y, z)
         cm = None if color is not None else _colormaps.get(cmap)
         col = self.theme.color(color) if color is not None else cm(0.5)  # type: ignore[misc]
@@ -450,6 +472,7 @@ class Axes3D(AxesBase):
                 color=with_alpha(col, alpha),
                 shape=(nr, nc),
                 cmap=cm,
+                norm=None if cm is None else _norms.get(norm, vmin, vmax).autoscale(zs),
             ),
             label,
             zorder,
@@ -629,6 +652,7 @@ class Axes3D(AxesBase):
                 canvas.measure(self.title, self.theme.title_size, self.theme.title_weight).height
                 + TITLE_GAP
             )
+        measure_colorbars(canvas, self._colorbars, m)
         return _Plan(m)
 
     def _ticks(self, lo: float, hi: float) -> list[tuple[float, str]]:
@@ -789,6 +813,8 @@ class Axes3D(AxesBase):
                 weight=th.title_weight,
                 ha="center",
             )
+        for cb in self._colorbars:
+            draw_colorbar(canvas, cb, rect, cb.outset)
         if self._legend is not None:
             items = _legend.entries(self._artists)
             if items:
@@ -834,6 +860,8 @@ class Axes3D(AxesBase):
             for m in sorted(self._artists, key=lambda a: a.zorder)
             for part in _pieces(m, self._box())  # type: ignore[arg-type]
         ]
+        if self._colorbars:
+            data.warn("colorbars of 3D axes are left out of HTML files")
         th = self.theme
         legend = None
         if self._legend is not None:

@@ -287,7 +287,8 @@ class Artist:
                 raise AttributeError(f"this {kind} is not colored by value, so it has no {name}")
             if check is Colormap:
                 return _colormaps.get(value or "viridis")
-            return _norms.get(value).autoscale(vars(self)["values"])
+            colored: Any = self
+            return _norms.get(value).autoscale(colored.values)
         value = check(name, value)
         if check is column_check and len(value) != len(getattr(self, name)):
             raise ValueError(

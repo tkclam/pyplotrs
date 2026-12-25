@@ -186,7 +186,7 @@ class Figure(_hints.Strict):
         """One legend for the labeled marks of every axes, in its own space
         beside (``"right"``) or below (``"bottom"``) the plots."""
         _check.choice("loc", loc, ("right", "bottom"))
-        if not any(ax._labeled() for ax in self.axes):
+        if not any(a.label for ax in self.axes for a in ax._drawn(insets=True)):
             _data.warn("legend(): no mark has a label yet; pass label= when plotting")
         self._legend = _legend.LegendSpec(
             "best",
@@ -208,7 +208,8 @@ class Figure(_hints.Strict):
         formatter: FormatterLike | None = None,
     ) -> None:
         """A colorbar for a colormapped mark (from ``imshow``, ``scatter(c=...)``,
-        ``contourf``, ...), beside or below the axes holding it."""
+        ``contourf``, ...), beside or below the axes holding it. Colorbars of
+        several marks on one axes stand side by side."""
         if getattr(mappable, "cmap", None) is None or getattr(mappable, "norm", None) is None:
             raise TypeError(
                 "colorbar() needs a colormapped mark, e.g. the result of imshow() or scatter(c=...)"
@@ -216,8 +217,10 @@ class Figure(_hints.Strict):
         _check.choice("orientation", orientation, ("vertical", "horizontal"))
         if isinstance(formatter, str):
             _check.template("formatter", formatter)
-        ax = self._owner(mappable)
-        ax._colorbar = ColorbarSpec(
+        ax = next(filter(None, (ax._holder(mappable) for ax in self.axes)), None)
+        if ax is None:
+            raise ValueError("colorbar(): that mark is not in this figure")
+        spec = ColorbarSpec(
             mappable,
             None if label is None else as_label(label),
             orientation,
@@ -225,17 +228,7 @@ class Figure(_hints.Strict):
             None if ticks is None else [float(t) for t in ticks],
             formatter,
         )
-
-    def _owner(self, artist: Any) -> Axes:
-        for ax in self.axes:
-            if not isinstance(ax, Axes):
-                continue
-            if artist in ax._artists:
-                return ax
-            for twin, _ in ax._twins:
-                if artist in twin._artists:
-                    return ax
-        raise ValueError("that mark does not belong to a 2D axes in this figure")
+        ax._colorbars = [cb for cb in ax._colorbars if cb.mappable is not mappable] + [spec]
 
     # -- layout ----------------------------------------------------------------------
 
@@ -321,10 +314,7 @@ class Figure(_hints.Strict):
             seen: set[str] = set()
             items = []
             for ax in self.axes:
-                pool = list(ax._artists) + [
-                    a for t, _ in getattr(ax, "_twins", []) for a in t._artists
-                ]
-                for label, key in _legend.entries(pool):
+                for label, key in _legend.entries(ax._drawn(insets=True)):
                     if plain(label) not in seen:
                         seen.add(plain(label))
                         items.append((label, key))

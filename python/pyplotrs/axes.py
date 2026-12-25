@@ -130,6 +130,10 @@ class AxesBase(_hints.Strict):
 
     _ATTRIBUTES = frozenset({"theme", "figure", "title"})
 
+    #: Axes that share this one's frame, and axes inside it (see `Axes`).
+    _twins: Any = ()
+    _insets: Any = ()
+
     def __init__(self, theme: Theme, figure: Figure | None = None) -> None:
         self.theme = theme
         self.figure = figure
@@ -138,6 +142,7 @@ class AxesBase(_hints.Strict):
         self._legend: LegendSpec | None = None
         #: The axes this one is a twin of, if any.
         self._host: Any = None
+        self._colorbars: list[ColorbarSpec] = []
         self._cycle = [0]  # colors used so far; twin axes share the counter
         self._taken: list[int] = []  # those used here
         self._turns = {"line": 0, "marker": 0, "band": 0}
@@ -202,6 +207,8 @@ class AxesBase(_hints.Strict):
 
     def _drop(self, marks: builtins.set[Artist]) -> None:
         self._artists = [a for a in self._artists if a not in marks]
+        host = self._host or self
+        host._colorbars = [cb for cb in host._colorbars if cb.mappable not in marks]
 
     @property
     def artists(self) -> tuple[Artist, ...]:
@@ -225,15 +232,23 @@ class AxesBase(_hints.Strict):
         with twins lists the marks of all of them.
         """
         host = self._host or self
-        if not host._labeled():
+        if not any(a.label for a in host._drawn()):
             data.warn("legend(): no mark has a label yet; pass label= when plotting")
         size = None if fontsize is None else _check.positive("fontsize", fontsize)
         host._legend = LegendSpec(loc, _check.count("ncols", ncols), title, frameon, size)
 
-    def _labeled(self) -> bool:
-        """Whether any mark here or on a twin has a legend entry."""
-        axes = [self, *(twin for twin, _ in getattr(self, "_twins", ()))]
-        return any(a.label for ax in axes for a in ax._artists)
+    def _drawn(self, insets: bool = False) -> list[Artist]:
+        """The marks here and on twins, and those in insets if asked for."""
+        marks = [*self._artists, *(a for twin, _ in self._twins for a in twin._artists)]
+        if insets:
+            marks += [a for inset, _ in self._insets for a in inset._drawn(True)]
+        return marks
+
+    def _holder(self, artist: Any) -> AxesBase | None:
+        """The axes whose frame ``artist`` is drawn in: this one or an inset."""
+        if artist in self._drawn():
+            return self
+        return next(filter(None, (inset._holder(artist) for inset, _ in self._insets)), None)
 
     def get_title(self) -> Label | None:
         return self.title
@@ -255,7 +270,6 @@ class Axes(AxesBase):
         super().__init__(theme, figure)
         self.xaxis = Axis(max_ticks=7)
         self.yaxis = Axis(max_ticks=6)
-        self._colorbar: ColorbarSpec | None = None
         self._twins: list[tuple[Axes, str]] = []
         self._insets: list[tuple[Axes, tuple[float, float, float, float]]] = []
         self._frame_on = True
