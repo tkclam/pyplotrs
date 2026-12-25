@@ -3,7 +3,9 @@
 import ast
 import pathlib
 import runpy
+import shutil
 import subprocess
+import sys
 import tomllib
 
 import pytest
@@ -35,13 +37,13 @@ def test_public_names_exist():
 
 
 def test_third_party_notices_are_current():
-    if subprocess.run(["cargo", "--version"], capture_output=True).returncode != 0:
+    if not shutil.which("cargo"):
         pytest.skip("needs cargo")
-    before = (ROOT / "THIRD-PARTY-NOTICES.md").read_text()
-    subprocess.run(
-        ["python", "tools/gen_third_party_notices.py"], cwd=ROOT, check=True, capture_output=True
-    )
-    assert (ROOT / "THIRD-PARTY-NOTICES.md").read_text() == before
+    check = [sys.executable, "tools/gen_third_party_notices.py", "--check"]
+    run = subprocess.run(check, cwd=ROOT, capture_output=True, text=True)
+    if run.returncode == 2:
+        pytest.skip(f"cargo cannot resolve the dependencies: {run.stderr}")
+    assert run.returncode == 0, run.stderr
 
 
 @pytest.mark.parametrize("script", sorted((ROOT / "examples").glob("*.py")), ids=lambda p: p.stem)

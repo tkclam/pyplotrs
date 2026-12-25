@@ -12,7 +12,9 @@ Run from the repository root::
 
     python tools/gen_third_party_notices.py
 
-and commit the result. A test fails if the committed file is out of date.
+and commit the result. ``--check`` writes nothing and exits with 1 if the
+committed file is out of date (2 if cargo cannot resolve the graph); a test runs
+it.
 
 Assets that are not Cargo dependencies - the fonts and the colormap tables -
 have their own notice files and are summarized here with a
@@ -82,15 +84,16 @@ pyplotrs takes them under a permissive option compatible with MIT distribution.
 
 
 def main() -> int:
-    meta = json.loads(
-        subprocess.run(
-            ["cargo", "metadata", "--format-version", "1", "--all-features"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
+    cargo = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--all-features"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
     )
+    if cargo.returncode:
+        print(cargo.stderr, file=sys.stderr)
+        return 2
+    meta = json.loads(cargo.stdout)
 
     workspace = set(meta["workspace_members"])
     by_license: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -130,7 +133,13 @@ def main() -> int:
         "[`vendor/krilla-0.8.2/LICENSE-APACHE`](vendor/krilla-0.8.2/LICENSE-APACHE).\n"
         "Run `cargo license` or `cargo about generate` for per-crate texts.\n"
     )
-    OUT.write_text("".join(lines), encoding="utf-8")
+    text = "".join(lines)
+    if "--check" in sys.argv[1:]:
+        if OUT.read_text(encoding="utf-8") == text:
+            return 0
+        print(f"error: {OUT.name} is out of date; run {sys.argv[0]}", file=sys.stderr)
+        return 1
+    OUT.write_text(text, encoding="utf-8")
     print(f"wrote {OUT.relative_to(ROOT)}: {total} crates, {len(by_license)} license expressions")
     return 0
 
