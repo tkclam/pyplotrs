@@ -12,6 +12,38 @@
   becomes stars, and brackets stack above the data automatically.
 - `ax.set(xbreak=(lo, hi))` and `ybreak` draw a broken axis.
 - `bar` and `barh` take a list of colors, one per bar.
+- `pcolormesh`, `contour` and `contourf` take 2D `x` and `y` that describe a
+  curvilinear grid. They used only the first row and column before.
+- `imshow(interpolation="nearest")` for maps of labels, whose averages are
+  other labels. A `BoundaryNorm` does the same by itself.
+- `hist2d(bins=...)` also takes bin edges.
+- A `Norm` subclass with its own `__call__` is applied to every value.
+
+**Changed**
+
+- `contourf` draws shapes instead of a bitmap, so its bands end where the
+  contour lines run, at any size. `upsample` is gone, `pcolormesh` and `hist2d`
+  return a `Mesh` and `contourf` a `FilledContours`.
+- `contour` colors its lines by level unless `colors` is given, and its colorbar
+  shows those lines.
+- Impossible norm limits (`vmin` above `vmax`, a zero on a log norm, a center
+  outside the limits) are errors, as are limits that contradict the norm's own.
+- So are contour coordinates that do not match the values, coordinates that
+  are not in order, and integer RGB images beyond 0 to 255.
+
+**Fixed**
+
+- `hist` and `hist2d` put values that lie on a bin edge into the bin above it,
+  as NumPy does. Rounded data often fell into the bin below.
+- Images, meshes, `hist2d` and `contourf` are placed by their coordinates on
+  uneven grids and on log and other scales, not stretched between their ends.
+- `hexbin` draws its hexagons in their true size. They were several times too
+  large and hid their neighbors.
+- `TwoSlopeNorm` and `BoundaryNorm` are applied exactly. Values near a boundary
+  could get the color of the next bin.
+- Histograms with many bins no longer fade to white.
+- `streamplot` follows the field on uneven and descending grids.
+- `imshow` applies `alpha` to RGB images, and boolean ones are black and white.
 
 ## 0.2.0
 
