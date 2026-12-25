@@ -915,18 +915,23 @@ class AxLine(Artist):
     linestyle: str = "solid"
 
     def draw(self, canvas: Canvas, view: View) -> None:
-        tf = view.tf
-        ax, ay, bx, by = tf.x(self.p1[0]), tf.y(self.p1[1]), tf.x(self.p2[0]), tf.y(self.p2[1])
-        dx, dy = bx - ax, by - ay
-        if not all(math.isfinite(v) for v in (ax, ay, dx, dy)) or (dx == 0 and dy == 0):
+        tf, center = view.tf, (view.fx(0.5), view.fy(0.5))
+        a, b = ((tf.x(x), tf.y(y)) for x, y in (self.p1, self.p2))
+        length = math.dist(a, b)
+        if not math.isfinite(length) or length == 0:
             return
-        # Extend far past the plot; the clip trims it.
-        k = 4.0 * (view.w + view.h) / math.hypot(dx, dy)
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        # Start where the line comes closest to the middle of the plot, however far
+        # away the points are, and reach past the page from there.
+        x, y = min(a, b, key=lambda p: math.dist(p, center))
+        along = (center[0] - x) * ux + (center[1] - y) * uy
+        x, y = x + along * ux, y + along * uy
+        k = canvas.width + canvas.height
         canvas.segments(
-            [ax - k * dx],
-            [ay - k * dy],
-            [ax + k * dx],
-            [ay + k * dy],
+            [x - k * ux],
+            [y - k * uy],
+            [x + k * ux],
+            [y + k * uy],
             color=self.color,
             width=self.linewidth,
             dash=dash(self.linestyle, self.linewidth),
