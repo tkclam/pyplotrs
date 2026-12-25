@@ -80,6 +80,15 @@ ax.set(
 )
 ```
 
+`None` makes limits, ticks, tick labels or a formatter automatic again. Two
+things are errors rather than guesses: limits the scale cannot show, such as 0
+on a log axis, and `xticklabels` without one `xticks` each. On a categorical axis
+`xticklabels` alone renames the categories, and `xticklabels=[]` hides the labels.
+
+Tick labels are exact. When they share an offset or a power of ten, it is written
+once at the end of the axis: a label times the multiplier, plus the offset, is
+the value of the tick. Date axes write the day, the year and the time zone there.
+
 Read values back with `get_xlim()`, `get_xticks()`, `get_xticklabels()`, and
 so on; they report what will be drawn, including autoscaling and sharing.
 
