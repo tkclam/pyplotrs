@@ -12,7 +12,7 @@ use pyplotrs_engine::geometry::Scale;
 use pyplotrs_engine::kernels::ColorMapper;
 use pyplotrs_engine::kurbo::{Affine, Rect};
 use pyplotrs_engine::math::{self, FaceStyle, FontSet};
-use pyplotrs_engine::render::{pdf, raster, svg};
+use pyplotrs_engine::render::{self, pdf, raster, svg};
 use pyplotrs_engine::resample::VECTOR_IMAGE_PPI;
 use pyplotrs_engine::scene::{self as ir, FillRule, Node, PathNode};
 use pyplotrs_engine::text;
@@ -487,48 +487,49 @@ impl Scene {
 
     // -- export ------------------------------------------------------------
 
-    /// PDF bytes. `dpi` sets the resolution of embedded images. `tagged`
-    /// writes an accessible PDF with `title` and `alt` text.
-    #[pyo3(signature = (*, dpi=VECTOR_IMAGE_PPI, tagged=false, title=None, alt=None))]
+    /// PDF bytes. `dpi` sets the resolution of embedded images; `alt` makes it
+    /// an accessible, tagged PDF with that text for the figure.
+    #[pyo3(signature = (*, dpi=VECTOR_IMAGE_PPI, title=None, alt=None))]
     fn to_pdf<'py>(
         &self,
         py: Python<'py>,
         dpi: f64,
-        tagged: bool,
         title: Option<&str>,
         alt: Option<&str>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = py
-            .detach(|| {
-                self.with_scene(|s| {
-                    if tagged {
-                        pdf::render_pdf_tagged_at(s, title, alt.unwrap_or("figure"), dpi)
-                    } else {
-                        pdf::render_pdf_at(s, dpi)
-                    }
-                })
-            })
+            .detach(|| self.with_scene(|s| pdf::render_pdf(s, title, alt, dpi)))
             .map_err(value_err)?;
         Ok(PyBytes::new(py, &bytes))
     }
 
-    /// SVG document text. `dpi` sets the resolution of embedded images.
-    #[pyo3(signature = (*, dpi=VECTOR_IMAGE_PPI))]
-    fn to_svg(&self, py: Python<'_>, dpi: f64) -> String {
-        py.detach(|| self.with_scene(|s| svg::render_svg_at(s, dpi)))
+    /// SVG document text. `dpi` sets the resolution of embedded images; `title`
+    /// and `alt` become the document's title and description.
+    #[pyo3(signature = (*, dpi=VECTOR_IMAGE_PPI, title=None, alt=None))]
+    fn to_svg(&self, py: Python<'_>, dpi: f64, title: Option<&str>, alt: Option<&str>) -> String {
+        py.detach(|| self.with_scene(|s| svg::render_svg(s, title, alt, dpi)))
     }
 
-    /// PNG bytes at `dpi`; white background unless `transparent`.
-    #[pyo3(signature = (*, dpi=200.0, transparent=false))]
+    /// PNG bytes at `dpi`; white background unless `transparent`. `title` and
+    /// `alt` are stored as text beside the pixels.
+    #[pyo3(signature = (*, dpi=200.0, transparent=false, title=None, alt=None))]
     fn to_png<'py>(
         &self,
         py: Python<'py>,
         dpi: f64,
         transparent: bool,
+        title: Option<&str>,
+        alt: Option<&str>,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let bytes = py
+        let mut bytes = py
             .detach(|| self.with_scene(|s| raster::render_png(s, dpi, transparent)))
             .map_err(value_err)?;
+        let labels = [("Title", title), ("Description", alt)];
+        let text: Vec<_> = labels
+            .iter()
+            .filter_map(|(k, v)| Some((*k, (*v)?)))
+            .collect();
+        render::add_text(&mut bytes, &text);
         Ok(PyBytes::new(py, &bytes))
     }
 }

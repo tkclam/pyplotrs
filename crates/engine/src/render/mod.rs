@@ -6,3 +6,5 @@ pub(crate) mod png;
 pub mod raster;
 pub mod svg;
 mod webfont;
+
+pub use png::add_text;

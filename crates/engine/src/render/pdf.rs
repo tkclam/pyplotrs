@@ -283,46 +283,28 @@ fn new_document() -> Document {
     })
 }
 
-/// Render `scene` to PDF bytes.
+/// Render `scene` to PDF bytes, embedding images at `ppi` pixels per inch.
+///
+/// `alt` makes it a **tagged, accessible PDF**: all marks are wrapped in one
+/// `Figure` structure element carrying that text, so a screen reader announces
+/// the chart.
 ///
 /// Fails rather than panics on a degenerate scene (a zero or negative figure
 /// size) or a serialization error, so the Python binding can raise a normal
 /// exception instead of unwinding across the FFI boundary as a `PanicException`
 /// - which derives from `BaseException` and so escapes `except Exception`.
-pub fn render_pdf(scene: &Scene) -> Result<Vec<u8>, String> {
-    render_pdf_at(scene, resample::VECTOR_IMAGE_PPI)
-}
-
-/// [`render_pdf`], embedding images at `ppi` pixels per inch.
-pub fn render_pdf_at(scene: &Scene, ppi: f64) -> Result<Vec<u8>, String> {
-    let mut document = new_document();
-    render_into(&mut document, scene, None, ppi)?;
-    document
-        .finish()
-        .map_err(|e| format!("PDF serialization failed: {e:?}"))
-}
-
-/// Render `scene` as a **tagged, accessible PDF**: all marks are wrapped in one
-/// `Figure` structure element carrying `alt` text (so a screen reader announces
-/// the chart), and the document gets a `/Lang` + title in its metadata and a
-/// marked structure tree. `title` defaults the figure's document title.
-pub fn render_pdf_tagged(scene: &Scene, title: Option<&str>, alt: &str) -> Result<Vec<u8>, String> {
-    render_pdf_tagged_at(scene, title, alt, resample::VECTOR_IMAGE_PPI)
-}
-
-/// [`render_pdf_tagged`], embedding images at `ppi` pixels per inch.
-pub fn render_pdf_tagged_at(
+pub fn render_pdf(
     scene: &Scene,
     title: Option<&str>,
-    alt: &str,
+    alt: Option<&str>,
     ppi: f64,
 ) -> Result<Vec<u8>, String> {
     let mut document = new_document();
-    render_into(&mut document, scene, Some(alt), ppi)?;
-
-    let mut meta = Metadata::new()
-        .language("en".to_string())
-        .producer("pyplotrs".to_string());
+    render_into(&mut document, scene, alt, ppi)?;
+    let mut meta = Metadata::new().producer("pyplotrs".to_string());
+    if alt.is_some() {
+        meta = meta.language("en".to_string());
+    }
     if let Some(t) = title {
         meta = meta.title(t.to_string());
     }

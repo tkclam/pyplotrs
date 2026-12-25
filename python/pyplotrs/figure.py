@@ -433,14 +433,14 @@ class Figure:
             raise TypeError("unexpected axes type")
         scene = self._render(transparent).scene
         if format == "png":
-            return scene.to_png(dpi=dpi, transparent=transparent)
+            return scene.to_png(dpi=dpi, transparent=transparent, title=title, alt=alt)
         if format == "pdf":
             auto_title, auto_alt = self._description()
             return scene.to_pdf(
-                dpi=dpi, tagged=tagged, title=title or auto_title, alt=alt or auto_alt
+                dpi=dpi, title=title or auto_title, alt=alt or (auto_alt if tagged else None)
             )
         if format == "svg":
-            return scene.to_svg(dpi=dpi).encode()
+            return scene.to_svg(dpi=dpi, title=title, alt=alt).encode()
         raise ValueError(f"unknown format {format!r}; expected png, pdf, svg or html")
 
     def save(
@@ -456,14 +456,17 @@ class Figure:
         """Save to ``path``; the extension picks the format.
 
         * ``.pdf``: vector, with real (selectable, editable) embedded text.
-          ``tagged=True`` writes an accessible PDF with ``title`` and ``alt``
-          text (derived from the figure's labels when not given).
         * ``.svg``: vector, with real text and embedded fonts.
         * ``.png``: raster at ``dpi``.
         * ``.html``: a self-contained page; interactive for 3D figures.
 
         ``dpi`` also sets the resolution of images embedded in vector output.
         ``transparent`` drops the page background.
+
+        ``title`` and ``alt``, a description for readers who cannot see the
+        figure, are stored in every format. In a PDF, ``alt`` or ``tagged=True``
+        makes the file accessible to screen readers; ``tagged=True`` alone
+        describes the figure by its labels.
         """
         ext = os.path.splitext(os.fspath(path))[1].lower().lstrip(".")
         fmt = {"htm": "html"}.get(ext, ext)

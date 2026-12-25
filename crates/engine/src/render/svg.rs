@@ -397,8 +397,9 @@ fn opacity_attr_named(name: &str, a: u8) -> String {
 }
 
 /// Render `scene` to an SVG document, embedding images at `ppi` pixels per
-/// inch (see [`resample::VECTOR_IMAGE_PPI`] for the default).
-pub fn render_svg_at(scene: &Scene, ppi: f64) -> String {
+/// inch. `title` and `alt` become its title and description, which screen
+/// readers announce and browsers show as a tooltip.
+pub fn render_svg(scene: &Scene, title: Option<&str>, alt: Option<&str>, ppi: f64) -> String {
     let w = scene.size.width;
     let h = scene.size.height;
 
@@ -421,15 +422,25 @@ pub fn render_svg_at(scene: &Scene, ppi: f64) -> String {
     }
 
     let mut out = String::new();
+    let role = if title.or(alt).is_some() {
+        r#" role="img""#
+    } else {
+        ""
+    };
     // Size in `pt` (scene units are points; bare SVG lengths are CSS pixels).
     // The viewBox keeps user units 1:1 with the scene.
     writeln!(
         out,
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}pt" height="{h}pt" viewBox="0 0 {w} {h}">"#
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}pt" height="{h}pt" viewBox="0 0 {w} {h}"{role}>"#
     )
     .unwrap();
 
+    for (tag, text) in [("title", title), ("desc", alt)] {
+        if let Some(text) = text {
+            writeln!(out, "<{tag}>{}</{tag}>", escape_xml(text)).unwrap();
+        }
+    }
     if !font_face_css.is_empty() || !writer.defs.is_empty() {
         out.push_str("<defs>");
         if !font_face_css.is_empty() {
@@ -442,9 +453,4 @@ pub fn render_svg_at(scene: &Scene, ppi: f64) -> String {
     out.push_str(&writer.body);
     out.push_str("</svg>\n");
     out
-}
-
-/// Render `scene` to an SVG document at the default image resolution.
-pub fn render_svg(scene: &Scene) -> String {
-    render_svg_at(scene, resample::VECTOR_IMAGE_PPI)
 }

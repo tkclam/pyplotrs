@@ -190,12 +190,20 @@ class Scene:
         self,
         *,
         dpi: float = 200.0,
-        tagged: bool = False,
         title: str | None = None,
         alt: str | None = None,
     ) -> bytes: ...
-    def to_svg(self, *, dpi: float = 200.0) -> str: ...
-    def to_png(self, *, dpi: float = 200.0, transparent: bool = False) -> bytes: ...
+    def to_svg(
+        self, *, dpi: float = 200.0, title: str | None = None, alt: str | None = None
+    ) -> str: ...
+    def to_png(
+        self,
+        *,
+        dpi: float = 200.0,
+        transparent: bool = False,
+        title: str | None = None,
+        alt: str | None = None,
+    ) -> bytes: ...
 
 def finite_range(values: _Floats, scale: str = "linear") -> tuple[float, float] | None: ...
 def peak(xs: _Floats, ys: _Floats, lo: float, hi: float) -> float | None: ...
