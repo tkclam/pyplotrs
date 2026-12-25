@@ -43,7 +43,7 @@ SUPTITLE_GAP = 6.0
 LEGEND_GAP = 10.0
 MIN_PLOT = 10.0  # no plot is drawn smaller than this, whatever the page
 SMALL_PLOT = 40.0  # the smallest plot worth suggesting
-INLINE_DPI = 150.0
+INLINE_DPI = 192.0  # in notebooks: twice the 96 pixels per inch of a web page
 
 Projection = Literal["3d", "polar"] | None
 Units = Literal["pt", "in", "cm", "mm"]
@@ -520,8 +520,10 @@ class Figure(_hints.Strict):
             + "\n</body>\n</html>\n"
         )
 
-    def _repr_png_(self) -> bytes:
-        return self.to_bytes("png", dpi=INLINE_DPI)
+    def _repr_png_(self) -> tuple[bytes, dict[str, int]]:
+        """For notebooks: sharp, and shown at the size it has in print."""
+        width, height = (round(v * 96 / 72) for v in self.size)
+        return self.to_bytes("png", dpi=INLINE_DPI), {"width": width, "height": height}
 
     def __repr__(self) -> str:
         w, h = self.size

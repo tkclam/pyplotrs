@@ -146,7 +146,10 @@ def test_save_picks_format_from_extension(tmp_path):
 
 def test_notebook_display():
     fig, _ = pp.subplots()
-    assert fig._repr_png_()[:4] == b"\x89PNG"
+    png, shown = fig._repr_png_()
+    # The size in print, at 96 pixels per inch, with twice the pixels.
+    assert shown == {"width": round(fig.size[0] * 96 / 72), "height": round(fig.size[1] * 96 / 72)}
+    assert decode_png(png)[0] == pytest.approx(2 * shown["width"], abs=1)
 
 
 def test_theme_selection():
@@ -255,3 +258,20 @@ def test_a_figure_legend_lists_the_marks_in_insets():
     ax.inset_axes((0.1, 0.5, 0.3, 0.4)).line([1, 2], label="inner")
     fig.legend()
     assert {"outer", "inner"} <= {t for t, _ in texts(fig)}
+
+
+def test_marks_print_short():
+    _, ax = pp.subplots()
+    grid = [[float((i * j) % 7) for i in range(30)] for j in range(30)]
+    marks = [
+        ax.contour(grid),
+        ax.contourf(grid),
+        ax.streamplot(range(30), range(30), grid, grid),
+        ax.pcolormesh(grid),
+        ax.boxplot(grid),
+        ax.violinplot(grid),
+        ax.hist2d([1, 2], [1, 2], bins=50),
+        *ax.stackplot(range(30), *grid),
+    ]
+    for mark in marks:
+        assert len(repr(mark)) < 300, type(mark)

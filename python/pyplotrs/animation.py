@@ -24,7 +24,7 @@ from .figure import Figure
 
 __all__ = ["Animation", "animate"]
 
-_INLINE_DPI = 100.0
+_INLINE_DPI = 96.0  # the size in print, on a web page
 
 
 class Animation:
