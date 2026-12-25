@@ -28,3 +28,16 @@ def test_axline_is_infinite(lim, linestyle):
         # Through both corners of the plot.
         t = (x - x0) / (x1 - x0)
         assert y == pytest.approx(y1 + t * (y0 - y1), abs=0.05)
+
+
+def test_guides_off_a_log_axis_do_not_change_its_limits():
+    limits = []
+    for guides in (False, True):
+        fig, ax = pp.subplots()
+        ax.line([1, 2, 3], [1, 10, 100])
+        if guides:
+            ax.axhspan(0, 5)
+            ax.axhline(-1)
+        ax.set(yscale="log")
+        limits.append(ax.get_ylim())
+    assert limits[0] == limits[1]

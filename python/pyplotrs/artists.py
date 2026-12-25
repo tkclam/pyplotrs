@@ -277,6 +277,8 @@ class Segments(Artist):
         return _ranges(xscale, self.x0, self.x1), _ranges(yscale, self.y0, self.y1)
 
     def draw(self, canvas: Canvas, view: View) -> None:
+        if self.linestyle in NO_LINE:
+            return
         canvas.segments(
             self.x0,
             self.y0,
@@ -860,10 +862,12 @@ class RefLine(Artist):
     linestyle: str = "solid"
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
-        v = (self.value, self.value)
-        return (v, None) if self.vertical else (None, v)
+        r = _range(f64([self.value]), xscale if self.vertical else yscale)
+        return (r, None) if self.vertical else (None, r)
 
     def draw(self, canvas: Canvas, view: View) -> None:
+        if self.linestyle in NO_LINE:
+            return
         if self.vertical:
             x = view.tf.x(self.value)
             pts = ([x], [view.fy(self.lo)], [x], [view.fy(self.hi)])
@@ -888,7 +892,7 @@ class SpanBand(Artist):
     color: RGBA = (0, 0, 0, 64)
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
-        r = (min(self.lo, self.hi), max(self.lo, self.hi))
+        r = _range(f64([self.lo, self.hi]), xscale if self.vertical else yscale)
         return (r, None) if self.vertical else (None, r)
 
     def draw(self, canvas: Canvas, view: View) -> None:
@@ -918,7 +922,7 @@ class AxLine(Artist):
         tf, center = view.tf, (view.fx(0.5), view.fy(0.5))
         a, b = ((tf.x(x), tf.y(y)) for x, y in (self.p1, self.p2))
         length = math.dist(a, b)
-        if not math.isfinite(length) or length == 0:
+        if not math.isfinite(length) or length == 0 or self.linestyle in NO_LINE:
             return
         ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
         # Start where the line comes closest to the middle of the plot, however far
