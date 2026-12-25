@@ -12,6 +12,7 @@ updates:
         update-types: ["minor", "patch"]
     ignore:
       - dependency-name: krilla  # vendored with a patch; see vendor/krilla-0.8.2
+      - dependency-name: skrifa  # must match the version krilla uses
   - package-ecosystem: uv
     directory: "/"
     schedule: {interval: monthly}

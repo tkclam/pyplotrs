@@ -61,3 +61,17 @@ def test_every_wheel_is_tested_on_the_oldest_and_newest_python():
 def test_sdist_carries_the_tests():
     include = {i["path"] for i in project()["tool"]["maturin"]["include"]}
     assert {"tests/*.py", "examples/*.py", "tools/*", "docs/*.md"} <= include
+
+
+@needs_repository
+def test_dependabot_leaves_the_krilla_pair_alone():
+    ignored = read(".github/dependabot.yml").split("ignore:")[1].split("package-ecosystem")[0]
+    assert set(re.findall(r"dependency-name: (\S+)", ignored)) == {"krilla", "skrifa"}
+    lock = tomllib.loads(read("Cargo.lock"))["package"]
+    assert [p["name"] for p in lock].count("skrifa") == 1  # one font stack in the wheel
+
+
+@needs_repository
+def test_advisories_are_checked_on_a_schedule():
+    audit = read(".github/workflows/advisories.yml")
+    assert "schedule:" in audit and "cargo audit" in audit
