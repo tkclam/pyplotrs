@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import _core, _legend
+from . import _check, _core, _legend
 from . import _data as data
 from ._canvas import Canvas
 from ._frame import TITLE_GAP, Margins, draw_artists
@@ -169,9 +169,9 @@ class PolarAxes(AxesBase):
         if thetagrids is not None:
             self._thetagrids = [float(v) for v in thetagrids]
         if theta_zero is not None:
-            self._zero = (
-                _ZERO[theta_zero.upper()] if isinstance(theta_zero, str) else float(theta_zero)
-            )
+            if isinstance(theta_zero, str):
+                theta_zero = _ZERO[_check.choice("theta_zero", theta_zero.upper(), _ZERO)]
+            self._zero = _check.number("theta_zero", theta_zero)
         if theta_direction is not None:
             if theta_direction not in (1, -1):
                 raise ValueError("theta_direction must be 1 or -1")

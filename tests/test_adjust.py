@@ -220,7 +220,8 @@ def test_remove(make):
 def test_a_removed_pie_takes_its_labels_along():
     fig, ax = pp.subplots()
     ax.pie([1, 2], labels=["a", "b"], autopct="{:.0f}%").remove()
-    ax.legend()
+    with pytest.warns(UserWarning, match="no mark has a label"):
+        ax.legend()
     assert texts(fig) == []
 
 

@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal, get_args, get_origin, get_type_hints
 
+from . import _check, _hints
 from .colors import RGBA, ColorLike, to_rgba
 
 __all__ = ["Theme", "dark", "default", "get_theme", "grayscale", "set_theme"]
@@ -103,26 +104,38 @@ class Theme:
     def __post_init__(self) -> None:
         if isinstance(self.font_family, str):
             object.__setattr__(self, "font_family", (self.font_family,))
-        if self.math_fontset not in ("sans", "stix"):
-            raise ValueError(f"math_fontset must be 'sans' or 'stix', got {self.math_fontset!r}")
-        if self.tick_direction not in ("in", "out"):
-            raise ValueError(f"tick_direction must be 'in' or 'out', got {self.tick_direction!r}")
-        bad = set(self.spines) - {"left", "right", "top", "bottom"}
-        if bad:
-            raise ValueError(f"unknown spines {sorted(bad)}")
-        # Accept any color spelling and store bytes.
-        for f in dataclasses.fields(self):
-            value = getattr(self, f.name)
-            if f.name.endswith("color") and value is not None:
-                object.__setattr__(self, f.name, to_rgba(value))
+        for name, hint in get_type_hints(Theme).items():
+            value = getattr(self, name)
+            if name.endswith("color"):  # any spelling; stored as bytes
+                value = None if value is None else to_rgba(value)
+            elif hint is float:
+                value = _check.length(name, value)
+            elif hint is bool:
+                value = _check.flag(name, value)
+            elif get_origin(hint) is Literal:
+                value = _check.choice(name, value, get_args(hint))
+            object.__setattr__(self, name, value)
+        sides = ("left", "right", "top", "bottom")
+        spines = (self.spines,) if isinstance(self.spines, str) else tuple(self.spines)
+        for side in spines:
+            _check.choice("each of spines", side, sides)
+        object.__setattr__(self, "spines", spines)
+        if not self.palette:
+            raise ValueError("palette needs at least one color")
         object.__setattr__(self, "palette", tuple(to_rgba(c) for c in self.palette))
 
     def color(self, spec: ColorLike) -> RGBA:
         """Resolve a color, with ``"C0"``, ``"C1"``, ... taken from this theme's palette."""
         return to_rgba(spec, self.palette)
 
-    def replace(self, **changes) -> Theme:
+    def replace(self, **changes: Any) -> Theme:
         """A copy of this theme with ``changes`` applied."""
+        known = [f.name for f in dataclasses.fields(self)]
+        for name in changes:
+            if name not in known:
+                meant = _hints.suggest(name, known)
+                hint = f"did you mean {meant!r}?" if meant else f"it has {', '.join(known)}"
+                raise TypeError(f"a theme has no {name!r}; {hint}")
         return dataclasses.replace(self, **changes)
 
     @property
@@ -166,7 +179,7 @@ def resolve(theme: Theme | str | None) -> Theme:
         raise ValueError(f"unknown theme {theme!r}; choose from {sorted(PRESETS)}") from None
 
 
-def set_theme(theme: Theme | str | None = None, **changes) -> Theme:
+def set_theme(theme: Theme | str | None = None, **changes: Any) -> Theme:
     """Set the theme new figures use, optionally with changes. Returns it.
 
     ``set_theme()`` with no arguments restores the built-in default::

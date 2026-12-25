@@ -33,7 +33,17 @@ from typing import (
 from . import _check, _core, _hints
 from . import colormaps as _colormaps
 from . import norms as _norms
-from ._canvas import NO_LINE, Canvas, HAlign, Style, VAlign, Weight, dash
+from ._canvas import (
+    NO_LINE,
+    Canvas,
+    HAlign,
+    Style,
+    VAlign,
+    Weight,
+    check_linestyle,
+    check_marker,
+    dash,
+)
 from ._data import Array, column, f64, union
 from .colormaps import Colormap
 from .colors import RGBA, ColorLike, with_alpha
@@ -125,11 +135,27 @@ def _sample(n: int, k: int = 300) -> range:
 Check = Callable[[str, Any], Any]
 
 
+def _linestyle(name: str, value: Any) -> str:
+    if value is None:
+        raise ValueError(f"{name} must be a line style, or 'none' for no line, got None")
+    return check_linestyle(value)
+
+
+def _marker(name: str, value: Any) -> str:
+    if value in NO_LINE:
+        raise ValueError(f"{name} must be a marker, or None for no marker, got {value!r}")
+    return check_marker(value) or "o"
+
+
+#: The check for an attribute with this name, whatever mark has it.
+_BY_NAME = {**_check.BY_NAME, "linestyle": _linestyle, "marker": _marker}
+
+
 def _check_for(name: str, hint: Any) -> Check | type | None:
     """How a field is checked: a function, or `RGBA`, `Colormap` or `Norm`,
     which take more than the value to resolve. ``None`` if it cannot be set."""
-    if name in _check.BY_NAME and hint is not int:
-        return _check.BY_NAME[name]
+    if name in _BY_NAME and hint is not int:
+        return _BY_NAME[name]
     for kind in (RGBA, Colormap, Norm):
         if hint == kind:
             return kind

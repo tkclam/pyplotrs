@@ -149,6 +149,8 @@ class BoundaryNorm(Norm):
 def get(norm: Norm | str | None, vmin: float | None = None, vmax: float | None = None) -> Norm:
     """A norm from an instance, ``"linear"``, ``"log"`` or ``None``;
     ``vmin``/``vmax`` fill limits the norm leaves unset."""
+    if vmin is not None and vmax is not None and vmin > vmax:
+        raise ValueError(f"vmin must not be above vmax, got vmin={vmin!r} and vmax={vmax!r}")
     if norm is None or norm == "linear":
         return Norm(vmin, vmax)
     if norm == "log":

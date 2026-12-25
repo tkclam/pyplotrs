@@ -7,7 +7,6 @@ import math
 from collections.abc import Iterable
 from typing import Any
 
-from ._canvas import NO_LINE, check_linestyle, check_marker
 from ._data import is_number
 
 HATCHES = "/\\|-+x"
@@ -74,22 +73,23 @@ def pair(name: str, value: Any, size: int = 2) -> tuple[float, ...]:
     return tuple(number(name, v) for v in value)
 
 
-def linestyle(name: str, value: Any) -> str:
-    if value is None:
-        raise ValueError(f"{name} must be a line style, or {NO_LINE[0]!r} for no line, got None")
-    return check_linestyle(value)
-
-
-def marker(name: str, value: Any) -> str:
-    if value in NO_LINE:
-        raise ValueError(f"{name} must be a marker, or None for no marker, got {value!r}")
-    return check_marker(value) or "o"
-
-
 def hatch(name: str, value: Any) -> str:
     if isinstance(value, str) and value and not value.strip(HATCHES):
         return value
     raise ValueError(f"{name} must be made of {' '.join(HATCHES)}, got {value!r}")
+
+
+def template(name: str, value: str, date: bool = False) -> str:
+    """A format string for ticks."""
+    try:
+        used = value.format(1.0, x=1.0) != value.format(22.0, x=22.0)
+    except (ValueError, KeyError, IndexError, AttributeError) as err:
+        raise ValueError(f"{name}={value!r} cannot format a number: {err}") from None
+    if used:
+        return value
+    if "%" in value and date:
+        raise ValueError(f"{name}={value!r} is a date format; pass pp.ticker.Date({value!r})")
+    raise ValueError(f"{name} must have a place for the number, like '{{x:.2f}}', got {value!r}")
 
 
 def corner(name: str, value: Any) -> Any:
@@ -103,8 +103,6 @@ def corner(name: str, value: Any) -> Any:
 #: The check for an option with this name, whatever mark has it.
 BY_NAME = {
     "alpha": alpha,
-    "linestyle": linestyle,
-    "marker": marker,
     "hatch": hatch,
     "loc": corner,
 }

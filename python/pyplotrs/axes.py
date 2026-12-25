@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from numbers import Real
 from typing import TYPE_CHECKING, Any, Literal
 
-from . import _core, _hints
+from . import _check, _core, _hints
 from . import _data as data
 from . import colormaps as _colormaps
 from . import norms as _norms
@@ -155,7 +155,16 @@ class AxesBase(_hints.Strict):
         such as ``"upper left"`` or ``"lower center"``. The legend of an axes
         with twins lists the marks of all of them.
         """
-        (self._host or self)._legend = LegendSpec(loc, ncols, title, frameon, fontsize)
+        host = self._host or self
+        if not host._labeled():
+            data.warn("legend(): no mark has a label yet; pass label= when plotting")
+        size = None if fontsize is None else _check.positive("fontsize", fontsize)
+        host._legend = LegendSpec(loc, _check.count("ncols", ncols), title, frameon, size)
+
+    def _labeled(self) -> bool:
+        """Whether any mark here or on a twin has a legend entry."""
+        axes = [self, *(twin for twin, _ in getattr(self, "_twins", ()))]
+        return any(a.label for ax in axes for a in ax._artists)
 
     def get_title(self) -> Label | None:
         return self.title
@@ -543,7 +552,7 @@ class Axes(AxesBase):
         n = len(xs)
         h = data.full(height, n, "bar(): height")
         b = data.full(bottom, n, "bar(): bottom")
-        hw = float(width) / 2
+        hw = _check.length("width", width) / 2
         fill, fills = self._fills("bar", color, n, alpha)
         return self._add(
             Rects(
@@ -584,7 +593,7 @@ class Axes(AxesBase):
         n = len(ys)
         w = data.full(width, n, "barh(): width")
         lft = data.full(left, n, "barh(): left")
-        hh = float(height) / 2
+        hh = _check.length("height", height) / 2
         fill, fills = self._fills("barh", color, n, alpha)
         return self._add(
             Rects(
@@ -620,10 +629,14 @@ class Axes(AxesBase):
     ) -> Rects | Line:
         """A histogram. ``bins`` is a count or the bin edges."""
         vals = data.f64(values)
-        if isinstance(bins, int):
+        _check.choice("histtype", histtype, ("bar", "step"))
+        if data.is_number(bins):
+            bins = _check.count("bins", bins)
             edges, counts = _core.histogram(vals, bins, range, density)
         else:
-            edges = sorted(float(b) for b in bins)
+            edges = sorted(float(b) for b in bins)  # type: ignore[union-attr]
+            if len(edges) < 2:
+                raise ValueError(f"bins must be a count or at least two edges, got {bins!r}")
             counts = [0.0] * (len(edges) - 1)
             import bisect
 
@@ -771,9 +784,9 @@ class Axes(AxesBase):
         ``positions`` says otherwise. Each gets a tick, so that
         ``set(xticklabels=[...])`` can name them later.
         """
-        vertical = orientation == "vertical"
+        vertical = _vertical(orientation)
         pos, sets = self._groups("boxplot", values, positions, "x" if vertical else "y")
-        stats = [data.boxstats(s, whis) for s in sets]
+        stats = [data.boxstats(s, _check.length("whis", whis)) for s in sets]
         return self._add(
             BoxPlot(pos, stats, self._color(color, alpha), width, showfliers, vertical),
             label,
@@ -797,7 +810,10 @@ class Axes(AxesBase):
     ) -> Polygons:
         """Kernel density outlines, one per dataset, each as wide as ``width``
         at its peak. ``values`` and ``positions`` work as in `boxplot`."""
-        vertical = orientation == "vertical"
+        vertical = _vertical(orientation)
+        width, points = _check.length("width", width), _check.count("points", points, 2)
+        if bandwidth is not None:
+            bandwidth = _check.positive("bandwidth", bandwidth)
         pos, sets = self._groups("violinplot", values, positions, "x" if vertical else "y")
         col = self._color(color)
         xs, ys, counts = array("d"), array("d"), []
@@ -936,14 +952,14 @@ class Axes(AxesBase):
         rgb = _rgb_image(z)
         if rgb is not None:
             buf, w, h = rgb
-            ext = extent or _default_extent(w, h, origin)
+            ext = _extent(extent, w, h, origin)
             self._image_axes(ext, aspect)
             image = self._add(RGBImage(buf, w, h, ext, origin), None, zorder)
             image.alpha = alpha
             return image
         values, w, h = data.grid(z)
         nrm = _norms.get(norm, vmin, vmax).autoscale(values)
-        ext = extent or _default_extent(w, h, origin)
+        ext = _extent(extent, w, h, origin)
         self._image_axes(ext, aspect)
         return self._add(
             Image(values, w, h, ext, _colormaps.get(cmap), nrm, origin), None, zorder, alpha
@@ -952,7 +968,7 @@ class Axes(AxesBase):
     def _image_axes(self, extent: tuple[float, float, float, float], aspect: str) -> None:
         """Fit the view to an image: no margins, equal aspect, and axes running
         the way the extent says (row 0 at the top for the default extent)."""
-        if aspect == "equal":
+        if _check.choice("aspect", aspect, ("equal", "auto")) == "equal":
             self._aspect = "equal"
         if not self._artists:
             self.xaxis.margin = self.yaxis.margin = 0.0
@@ -1081,7 +1097,7 @@ class Axes(AxesBase):
         nb = max(len(edges) - 1, 1)
         band_lut = b"".join(bytes(with_alpha(cm((i + 0.5) / nb), alpha)) for i in range(nb))
         rgba, ow, oh = _core.contourf_image(
-            values, w, h, data.f64(edges), band_lut, max(1, upsample)
+            values, w, h, data.f64(edges), band_lut, _check.count("upsample", upsample)
         )
         self.xaxis.margin = self.yaxis.margin = 0.0
         img = RGBImage(rgba, ow, oh, (xc[0], xc[-1], yc[0], yc[-1]))
@@ -1105,6 +1121,7 @@ class Axes(AxesBase):
         """A 2D histogram shown as an image."""
         xs, ys = self._xy("hist2d", x, y)
         nx, ny = (bins, bins) if isinstance(bins, int) else bins
+        nx, ny = _check.count("bins", nx), _check.count("bins", ny)
         (xlo, xhi), (ylo, yhi) = range or (
             _core.finite_range(xs) or (0, 1),
             _core.finite_range(ys) or (0, 1),
@@ -1136,7 +1153,7 @@ class Axes(AxesBase):
         """Hexagonal binning of points, colored by count."""
         xs, ys = self._xy("hexbin", x, y)
         (xlo, xhi), (ylo, yhi) = _core.finite_range(xs) or (0, 1), _core.finite_range(ys) or (0, 1)
-        cells, sx, sy = _core.hexbin(xs, ys, gridsize, xlo, xhi, ylo, yhi)
+        cells, sx, sy = _core.hexbin(xs, ys, _check.count("gridsize", gridsize), xlo, xhi, ylo, yhi)
         cells = [c for c in cells if c[2] >= mincount]
         counts = data.f64([c[2] for c in cells])
         cm = _colormaps.get(cmap)
@@ -1204,6 +1221,7 @@ class Axes(AxesBase):
         vv, w2, h2 = data.grid(v, "v")
         if (w, h) != (w2, h2) or (len(xc), len(yc)) != (w, h):
             raise ValueError("streamplot() needs u and v of shape (len(y), len(x))")
+        density = _check.positive("density", density)
         col = self._color(color, alpha)
         parts: list[Artist] = []
         heads = ([], [], [], [])
@@ -1322,7 +1340,7 @@ class Axes(AxesBase):
             c = i * lineoffset
             lo.extend(array("d", [c - linelength / 2]) * len(r))
             hi.extend(array("d", [c + linelength / 2]) * len(r))
-        ends = (along, lo, along, hi) if orientation == "horizontal" else (lo, along, hi, along)
+        ends = (along, lo, along, hi) if not _vertical(orientation) else (lo, along, hi, along)
         colors = self._each("eventplot", color, len(sizes), "rows", alpha)
         if not colors:
             one = Segments(*ends, self._color(color if colors is None else None, alpha), linewidth)
@@ -1601,8 +1619,8 @@ class Axes(AxesBase):
 
         return self._add(
             ScaleBar(
-                _opt_float(x),
-                _opt_float(y),
+                None if x is None else _check.positive("x", x),
+                None if y is None else _check.positive("y", y),
                 lab(xlabel, x),
                 lab(ylabel, y),
                 loc if isinstance(loc, str) else (float(loc[0]), float(loc[1])),
@@ -1642,6 +1660,12 @@ class Axes(AxesBase):
         after another stack without overlapping. Add it after the data.
         ``tip`` is the length of the end ticks in points.
         """
+        axis = self.xaxis.scale
+        for v in (x0, x1):
+            known = axis.categories if isinstance(axis, _scales.Categorical) else []
+            if isinstance(v, str) and v not in known:
+                there = f"it has {_check.one_of(known)}" if known else "add brackets after the data"
+                raise ValueError(f"bracket(): {v!r} is not a category on the x axis; {there}")
         a, b = (float(self._coords([v], "x")[0]) for v in (x0, x1))
         label = stars(float(text)) if data.is_number(text) else as_label(text)  # type: ignore[arg-type]
         scale = self.yaxis.scale
@@ -1806,13 +1830,10 @@ class Axes(AxesBase):
         if title is not None:
             host.title = as_label(title)
         if title_loc is not None:
-            if title_loc not in ("left", "center", "right"):
-                raise ValueError(
-                    f"title_loc must be 'left', 'center' or 'right', got {title_loc!r}"
-                )
-            host._title_loc = title_loc
-        for axis, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
+            host._title_loc = _check.choice("title_loc", title_loc, ("left", "center", "right"))
+        for k, axis, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
             (
+                "x",
                 self.xaxis,
                 xlabel,
                 xlim,
@@ -1825,6 +1846,7 @@ class Axes(AxesBase):
                 xinverted,
             ),
             (
+                "y",
                 self.yaxis,
                 ylabel,
                 ylim,
@@ -1840,34 +1862,44 @@ class Axes(AxesBase):
             if lab is not None:
                 axis.label = as_label(lab)
             if lim is not _UNSET:
-                axis.limits = None if lim is None else (_opt_float(lim[0]), _opt_float(lim[1]))
+                axis.limits = None if lim is None else _limits(f"{k}lim", lim)
             if scale is not None:
                 axis.scale = _scales.get(scale)
             if ticks is not None:
                 axis.ticks = [float(v) for v in ticks]
             if labels is not None:
                 axis.ticklabels = [as_label(s) for s in labels]
+            placed = axis.ticks if axis.ticks is not None else axis.groups
+            if axis.ticklabels is not None and placed and len(axis.ticklabels) != len(placed):
+                if labels is None:  # they named the ticks before these
+                    axis.ticklabels = None
+                else:
+                    raise ValueError(
+                        f"{k}ticklabels needs one label for each of the {len(placed)} ticks, "
+                        f"got {len(axis.ticklabels)}"
+                    )
+            if isinstance(fmt, str):
+                _check.template(f"{k}formatter", fmt, isinstance(axis.scale, _scales.Date))
             if fmt is not None:
                 axis.formatter = _ticker.get(fmt)
             if minor is not None:
-                axis.minor = int(minor)
+                axis.minor = _check.count(f"{k}minor", minor, 0)
             if mrg is not None or margin is not None:
                 value = float(mrg if mrg is not None else margin)  # type: ignore[arg-type]
                 if not (-0.5 < value < math.inf):
                     raise ValueError(f"margin must be greater than -0.5, got {value}")
                 axis.margin = value
             if inv is not None:
-                axis.inverted = bool(inv)
+                axis.inverted = _check.flag(f"{k}inverted", inv)
         if xtickrotation is not None:
-            host._xtickrotation = xtickrotation if xtickrotation == "auto" else float(xtickrotation)
+            auto = xtickrotation == "auto"
+            host._xtickrotation = "auto" if auto else _check.number("xtickrotation", xtickrotation)
         if grid is not None:
-            host._grid = bool(grid)
+            host._grid = _check.flag("grid", grid)
         if aspect is not None:
-            if aspect not in ("auto", "equal"):
-                raise ValueError(f"aspect must be 'auto' or 'equal', got {aspect!r}")
-            host._aspect = aspect
+            host._aspect = _check.choice("aspect", aspect, ("auto", "equal"))
         if frame is not None:
-            host._frame_on = bool(frame)
+            host._frame_on = _check.flag("frame", frame)
         for axis, cut in ((self.xaxis, xbreak), (self.yaxis, ybreak)):
             if cut is not _UNSET:
                 axis.breaks = _breaks(cut)
@@ -1875,6 +1907,7 @@ class Axes(AxesBase):
 
     def axis(self, mode: Literal["on", "off", "equal", "auto"]) -> None:
         """``"off"`` hides the frame, ``"equal"`` makes data units equal on both axes."""
+        _check.choice("mode", mode, ("on", "off", "equal", "auto"))
         if mode in ("on", "off"):
             self.set(frame=mode == "on")
         else:
@@ -1998,6 +2031,16 @@ def _one(v: float) -> Any:
     return array("d", [float(v)])
 
 
+def _limits(name: str, value: Any) -> tuple[float | None, float | None]:
+    """``(lo, hi)``, where ``None`` leaves an end automatic."""
+    if isinstance(value, str) or not hasattr(value, "__len__") or len(value) != 2:
+        raise TypeError(f"{name} must be a pair (lo, hi), got {value!r}")
+    lo, hi = (None if v is None else _check.number(name, v) for v in value)
+    if lo == hi is not None or not all(v is None or math.isfinite(v) for v in (lo, hi)):
+        raise ValueError(f"{name} needs two different, finite ends, got {value!r}")
+    return lo, hi
+
+
 def _breaks(value: Any) -> list[tuple[float, float]]:
     """``(lo, hi)``, a list of them, or ``None``, as sorted ranges."""
     if value is None:
@@ -2014,12 +2057,16 @@ def _breaks(value: Any) -> list[tuple[float, float]]:
     return sorted(out)
 
 
-def _opt_float(v: Any) -> float | None:
-    return None if v is None else float(v)
+def _vertical(orientation: str) -> bool:
+    return _check.choice("orientation", orientation, ("vertical", "horizontal")) == "vertical"
 
 
-def _default_extent(w: int, h: int, origin: str) -> tuple[float, float, float, float]:
-    """Pixel centers on integers; for ``"upper"`` the y axis runs downward."""
+def _extent(given: Any, w: int, h: int, origin: str) -> Any:
+    """By default pixel centers are on integers; for ``"upper"`` the y axis runs
+    downward."""
+    _check.choice("origin", origin, ("upper", "lower"))
+    if given is not None:
+        return _check.pair("extent", given, 4)
     if origin == "upper":
         return (-0.5, w - 0.5, h - 0.5, -0.5)
     return (-0.5, w - 0.5, -0.5, h - 0.5)

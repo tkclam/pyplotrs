@@ -17,7 +17,7 @@ import textwrap
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, overload
 
-from . import _data, _frame, _hints, _legend
+from . import _check, _data, _frame, _hints, _legend
 from ._canvas import Canvas
 from ._frame import ColorbarSpec, Margins
 from .artists import Mappable
@@ -43,7 +43,7 @@ SMALL_PLOT = 40.0  # the smallest plot worth suggesting
 INLINE_DPI = 150.0
 
 Projection = Literal["3d", "polar"] | None
-Share = bool | Literal["row", "col"]
+Share = bool | Literal["all", "row", "col", "none"]
 Span = tuple[int, int, int, int]  # row, col, rowspan, colspan
 
 
@@ -84,10 +84,10 @@ class Figure(_hints.Strict):
     ) -> None:
         self.size = _data.figsize_points(figsize, units)
         self.theme = resolve(theme)
-        self.nrows, self.ncols = int(nrows), int(ncols)
+        self.nrows, self.ncols = _check.count("nrows", nrows), _check.count("ncols", ncols)
         self.width_ratios = _ratios(width_ratios, self.ncols, "width_ratios")
         self.height_ratios = _ratios(height_ratios, self.nrows, "height_ratios")
-        self.sharex, self.sharey = sharex, sharey
+        self.sharex, self.sharey = _share("sharex", sharex), _share("sharey", sharey)
         self._suptitle: Label | None = None
         self._slots: list[tuple[Any, Span]] = []
         self._legend: _legend.LegendSpec | None = None
@@ -177,10 +177,15 @@ class Figure(_hints.Strict):
     ) -> None:
         """One legend for the labeled marks of every axes, in its own space
         beside (``"right"``) or below (``"bottom"``) the plots."""
-        if loc not in ("right", "bottom"):
-            raise ValueError(f"figure legend loc must be 'right' or 'bottom', got {loc!r}")
+        _check.choice("loc", loc, ("right", "bottom"))
+        if not any(ax._labeled() for ax in self.axes):
+            _data.warn("legend(): no mark has a label yet; pass label= when plotting")
         self._legend = _legend.LegendSpec(
-            "best", ncols or (1 if loc == "right" else 4), title, frameon, fontsize
+            "best",
+            _check.count("ncols", ncols) if ncols is not None else (1 if loc == "right" else 4),
+            title,
+            frameon,
+            _size(fontsize),
         )
         self._legend_loc = loc
 
@@ -200,14 +205,15 @@ class Figure(_hints.Strict):
             raise TypeError(
                 "colorbar() needs a colormapped mark, e.g. the result of imshow() or scatter(c=...)"
             )
-        if orientation not in ("vertical", "horizontal"):
-            raise ValueError(f"orientation must be 'vertical' or 'horizontal', got {orientation!r}")
+        _check.choice("orientation", orientation, ("vertical", "horizontal"))
+        if isinstance(formatter, str):
+            _check.template("formatter", formatter)
         ax = self._owner(mappable)
         ax._colorbar = ColorbarSpec(
             mappable,
             None if label is None else as_label(label),
             orientation,
-            float(shrink),
+            _check.positive("shrink", shrink),
             None if ticks is None else [float(t) for t in ticks],
             formatter,
         )
@@ -432,8 +438,8 @@ class Figure(_hints.Strict):
         alt: str | None = None,
     ) -> bytes:
         """The figure as a file's bytes. See `save`."""
-        if not (0 < dpi < float("inf")):
-            raise ValueError(f"dpi must be positive and finite, got {dpi!r}")
+        dpi = _check.positive("dpi", dpi)
+        _check.choice("format", format, ("png", "pdf", "svg", "html"))
         if format == "html":
             return self._html(title, alt, transparent, dpi).encode()
         if any(not isinstance(ax, AxesBase) for ax in self.axes):
@@ -446,9 +452,7 @@ class Figure(_hints.Strict):
             return scene.to_pdf(
                 dpi=dpi, tagged=tagged, title=title or auto_title, alt=alt or auto_alt
             )
-        if format == "svg":
-            return scene.to_svg(dpi=dpi).encode()
-        raise ValueError(f"unknown format {format!r}; expected png, pdf, svg or html")
+        return scene.to_svg(dpi=dpi).encode()
 
     def save(
         self,
@@ -534,6 +538,15 @@ class Figure(_hints.Strict):
     def __repr__(self) -> str:
         w, h = self.size
         return f"<Figure {w:g}x{h:g} pt, {len(self._slots)} axes>"
+
+
+def _size(fontsize: float | None) -> float | None:
+    return None if fontsize is None else _check.positive("fontsize", fontsize)
+
+
+def _share(name: str, value: Share) -> bool | Literal["row", "col"]:
+    _check.choice(name, value, (True, False, "all", "row", "col", "none"))
+    return {"all": True, "none": False}.get(value, value)  # type: ignore[call-overload,return-value]
 
 
 def _ratios(ratios: Sequence[float] | None, n: int, name: str) -> list[float]:
