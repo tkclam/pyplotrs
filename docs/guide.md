@@ -35,7 +35,8 @@ axd["A"].line(t, v)
 Or place axes on a grid yourself with `fig = pp.figure(nrows=2, ncols=3)` and
 `fig.add_axes(row, col, rowspan=1, colspan=2)`.
 
-`sharex`/`sharey` take `True` (all axes), `"row"` or `"col"`. Labels that shared
+`sharex`/`sharey` take `True` (all axes), `"row"` or `"col"`. Limits set on one of
+the axes, and its direction, then hold for all of them. Labels that shared
 axes have in common are shown once, at the edge of the grid;
 `fig.set(inner_labels=True)` shows them on every axes.
 

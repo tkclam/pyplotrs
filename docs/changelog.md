@@ -54,6 +54,9 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 - Plots align across rows and columns, and `width_ratios` sizes the plots rather
   than the cells around them. Axes that share an axis show its labels once, at the
   edge of the grid; `fig.set(inner_labels=True)` shows them on every axes.
+- Limits and directions set on one of several shared axes hold for all of them.
+  Axes of different scales share nothing, and empty ones have no say.
+- Dates and categories on the same axis are an error, as one would hide the other.
 - Long titles and labels wrap, and `legend(loc="best")` looks for the spot that
   hides the least of what is drawn.
 - Narrow axes use fewer ticks instead of crowding or rotating labels. An offset or

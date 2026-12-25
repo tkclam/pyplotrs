@@ -552,6 +552,11 @@ def test_dates_work_wherever_positions_do():
         lambda ax: ax.eventplot(np.array(days, "datetime64[s]")),
         lambda ax: ax.hist(days, bins=days),
         lambda ax: ax.hist(np.array(days, "datetime64[us]"), 5, range=(days[0], days[2])),
+        lambda ax: ax.stairs([1, 2], days),
+        lambda ax: ax.pcolormesh(days, [0, 1], [[1, 2], [3, 4]]),
+        lambda ax: ax.contourf(days, [0, 1], [[1, 2, 3], [3, 4, 5]]),
+        lambda ax: ax.contour(np.array(days, "datetime64[D]"), [0, 1], [[1, 2, 3], [3, 4, 5]]),
+        lambda ax: ax.hist2d(days, [1, 2, 3], bins=(days, 3)),
     ):
         _, ax = pp.subplots()
         draw(ax)
@@ -569,3 +574,12 @@ def test_samples_are_not_categories(mark):
     _, ax = pp.subplots()
     with pytest.raises(TypeError, match="must be numbers"):
         getattr(ax, mark)(["a", "b"])
+
+
+def test_dates_and_categories_do_not_share_an_axis():
+    day = dt.datetime(2026, 3, 1)
+    for first, then in (([day], ["a"]), (["a"], [day])):
+        _, ax = pp.subplots()
+        ax.line(first, [1])
+        with pytest.raises(ValueError, match="can't share the x axis with"):
+            ax.line(then, [1])

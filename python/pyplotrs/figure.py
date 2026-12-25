@@ -278,9 +278,10 @@ class Figure(_hints.Strict):
                 spans = spans or [sorted(views[id(ax)][i]) for ax in group]
                 lo = min([p for p, _ in limits if p is not None] or [r[0] for r in spans])
                 hi = max([p for _, p in limits if p is not None] or [r[1] for r in spans])
+                down = any(views[id(ax)][i][0] > views[id(ax)][i][1] for ax in group)
+                r = (hi, lo) if down else (lo, hi)
                 for ax in group:
                     own = views[id(ax)]
-                    r = (hi, lo) if own[i][0] > own[i][1] else (lo, hi)
                     views[id(ax)] = (r, own[1]) if i == 0 else (own[0], r)
         return views
 
@@ -407,8 +408,8 @@ class Figure(_hints.Strict):
             return out
         slots = {id(ax): (span, plan) for (ax, span), plan in zip(self._slots, plans, strict=True)}
         for k, which in enumerate("xy"):
-            band = ("bottom", "left")[k]
-            for group in self._share_groups(which):
+            band, view = (("bottom", "xr"), ("left", "yr"))[k]
+            for group in _alike(self._share_groups(which), k):
                 # Axes covering the same columns (for y: rows) form a stack;
                 # the bottom one (for y: the leftmost) keeps its labels.
                 stacks: dict[tuple[int, int], list[Axes]] = {}
@@ -419,10 +420,12 @@ class Figure(_hints.Strict):
                     outer = max(stack, key=lambda ax: slots[id(ax)][0][k] * (1, -1)[k])
                     if not outer._frame_on:
                         continue
-                    shown = getattr(slots[id(outer)][1], band)
+                    plan = slots[id(outer)][1]
+                    shown = getattr(plan, band)
                     for ax in stack:
                         own = getattr(slots[id(ax)][1], band)
-                        if ax is outer or own.ticks != shown.ticks:
+                        same_view = getattr(slots[id(ax)][1], view) == getattr(plan, view)
+                        if ax is outer or own.ticks != shown.ticks or not same_view:
                             continue
                         same = {f"{which} ticks"}
                         if own.label == shown.label:
@@ -886,10 +889,9 @@ def subplots(
 
     Returns ``(fig, ax)`` for one axes, ``(fig, [ax, ...])`` for a single row
     or column, and ``(fig, [[ax, ...], ...])`` otherwise. ``sharex``/``sharey``
-    (``True``, ``"row"`` or ``"col"``) give axes of the same scale the same limits,
-    which can be set on any of them; tick labels
-    they have in common are then only shown at the edge of the grid (see
-    ``inner_labels`` in `Figure.set`).
+    (``True``, ``"row"`` or ``"col"``) give axes of the same scale the same limits
+    and direction, which can be set on any of them. Tick labels they have in common
+    are then only shown at the edge of the grid (see ``inner_labels`` in `Figure.set`).
     ``width_ratios``/``height_ratios`` size the plots relative to each other.
 
     ``figsize=(width, height)`` is in ``units``: ``"pt"``, ``"in"``, ``"cm"`` or ``"mm"``.

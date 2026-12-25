@@ -146,14 +146,14 @@ def test_an_undrawn_point_moves_neither_axis():
 
 
 @pytest.mark.parametrize("i", [0, 1], ids=["sharex", "sharey"])
-def test_shared_axes_cover_both_panels_and_keep_their_direction(i):
+def test_shared_axes_cover_both_panels_and_their_direction(i):
     _, (a, b) = pp.subplots(1, 2, sharex=i == 0, sharey=i == 1)
     a.line([0, 10], [0, 10])
     b.line([5, 20], [5, 20])
     b.set(xinverted=i == 0, yinverted=i == 1)
-    up, down = ((ax.get_xlim(), ax.get_ylim())[i] for ax in (a, b))
-    assert up == down[::-1]
-    assert -2 < up[0] < 0 and 20 < up[1] < 22
+    one, other = ((ax.get_xlim(), ax.get_ylim())[i] for ax in (a, b))
+    assert one == other
+    assert 20 < one[0] < 22 and -2 < one[1] < 0
     alone = [(ax.get_xlim(), ax.get_ylim())[1 - i] for ax in (a, b)]
     assert alone == [pytest.approx((-0.5, 10.5)), pytest.approx((4.25, 20.75))]
 
@@ -190,6 +190,15 @@ def test_sharing_shares_the_axis_itself(change, want):
     assert a.get_xlim() == b.get_xlim()
     assert a.get_xscale() == b.get_xscale()
     assert want is None or a.get_xlim() == pytest.approx(want)
+
+
+@pytest.mark.parametrize("change", [{"yinverted": True}, {"ylim": (3, 0)}])
+def test_shared_axes_run_the_same_way(change):
+    _, (a, b) = pp.subplots(1, 2, sharey=True)
+    for ax in (a, b):
+        ax.line([0, 1], [0, 3])
+    b.set(**change)
+    assert a.get_ylim() == b.get_ylim() and a.get_ylim()[0] > a.get_ylim()[1]
 
 
 def test_a_log_axis_shares_no_limits_it_cannot_show():

@@ -355,10 +355,17 @@ class Axes(AxesBase):
         axis = self.xaxis if which == "x" else self.yaxis
         first = next((v for v in seq if not data.is_missing(v)), None)
         if kind == "M" or _scales.is_datetime(first):
+            if isinstance(axis.scale, _scales.Categorical) and axis.scale.categories:
+                raise ValueError(f"{what}: dates can't share the {which} axis with categories")
             if not isinstance(axis.scale, _scales.Date):
                 axis.scale = _scales.Date()
             return axis.scale.numbers(values if kind == "M" else seq)
         if any(isinstance(v, str) for v in seq):
+            if isinstance(axis.scale, _scales.Date):
+                raise ValueError(
+                    f"{what}: categories can't share the {which} axis with dates; "
+                    f"turn text such as {first!r} into datetimes if it is dates"
+                )
             if not isinstance(axis.scale, _scales.Categorical):
                 axis.scale = _scales.Categorical()
             cat = axis.scale
@@ -376,6 +383,13 @@ class Axes(AxesBase):
             first = next((v for v in values if not data.is_missing(v)), None)
             kind = "M" if _scales.is_datetime(first) else kind
         return self._coords(values, which, what) if kind == "M" else data.column(values, what)
+
+    def _grid_dates(self, args: tuple[Any, ...]) -> tuple[Any, ...]:
+        """The arguments ``(x, y, Z)`` of a grid with dates in ``x`` and ``y`` as numbers."""
+        if len(args) != 3:
+            return args
+        pairs = zip("xy", args[:2], strict=True)
+        return *(v if data.is_2d(v) else self._numbers(v, k, k) for k, v in pairs), args[2]
 
     def _ends(self, value: Any, n: int, which: str, what: str) -> Any:
         """One coordinate for each of ``n`` lines, or one for all of them."""
@@ -576,7 +590,7 @@ class Axes(AxesBase):
         edges = (
             array("d", range(len(vals) + 1))
             if edges is None
-            else data.column(edges, "stairs(): edges")
+            else self._numbers(edges, "x", "stairs(): edges")
         )
         if len(edges) != len(vals) + 1:
             raise ValueError(
@@ -1248,6 +1262,7 @@ class Axes(AxesBase):
         For ``cmap``, ``norm``, ``vmin``, ``vmax``, ``alpha`` and ``zorder``, see
         `Axes`.
         """
+        args = self._grid_dates(args)
         xs, ys, values, w, h, curvilinear = _grid_args("pcolormesh", args, cells=True)
         self.xaxis.margin = self.yaxis.margin = 0.0
         mesh = Mesh(
@@ -1284,7 +1299,7 @@ class Axes(AxesBase):
         For ``linewidth``, ``linestyle``, ``alpha``, ``label`` and ``zorder``, see
         `Axes`.
         """
-        xs, ys, values, w, h, _ = _grid_args("contour", args, cells=False)
+        xs, ys, values, w, h, _ = _grid_args("contour", self._grid_dates(args), cells=False)
         lv = data.levels(values, levels, filled=False)
         cm = self._cmap(cmap)
         nrm = _norms.Norm().autoscale(data.f64(lv))
@@ -1326,7 +1341,7 @@ class Axes(AxesBase):
 
         For ``cmap``, ``alpha`` and ``zorder``, see `Axes`.
         """
-        xs, ys, values, w, h, _ = _grid_args("contourf", args, cells=False)
+        xs, ys, values, w, h, _ = _grid_args("contourf", self._grid_dates(args), cells=False)
         edges = data.levels(values, levels, filled=True)
         self.xaxis.margin = self.yaxis.margin = 0.0
         cm, nrm = self._cmap(cmap), _norms.BoundaryNorm(edges)
@@ -1358,7 +1373,10 @@ class Axes(AxesBase):
         """
         xs, ys = self._xy("hist2d", x, y)
         pair = bins if isinstance(bins, Sized) and len(bins) == 2 else (bins, bins)
-        nx, ny = _bins(pair[0]), _bins(pair[1])
+        nx, ny = (
+            _bins(self._numbers(b, k, "bins") if isinstance(b, Sized) else b)
+            for k, b in zip("xy", pair, strict=True)
+        )
         xr, yr = range or _core.point_ranges(xs, ys) or ((0.0, 1.0), (0.0, 1.0))
         counts = data.f64(_core.hist2d(xs, ys, nx, ny, *xr, *yr))
         xe, ye = data.f64(_core.bin_edges(nx, *xr)), data.f64(_core.bin_edges(ny, *yr))
