@@ -11,6 +11,7 @@ mod layout;
 mod tables;
 
 use crate::bidi;
+use crate::fonts::LazyFont;
 use crate::scene::{
     Color, FillRule, FontData, LineCap, LineJoin, Node, PathNode, Stroke, TextNode,
 };
@@ -69,7 +70,7 @@ pub struct MathFonts<'a> {
     fallback: Option<&'a FontData>,
     /// Faces tried, in order, for characters of a *plain* span that the body
     /// face cannot draw. See [`Self::with_text_fallbacks`].
-    text_fallbacks: &'a [FontData],
+    text_fallbacks: &'a [LazyFont],
     ambient: FaceStyle,
     fontset: FontSet,
 }
@@ -80,7 +81,7 @@ impl<'a> MathFonts<'a> {
     /// Without them a missing character is shaped to glyph 0 and drawn as the
     /// font's `.notdef` box - so `℃` or a CJK unit in an axis label came out
     /// as an empty rectangle, in a figure that otherwise looked finished.
-    pub fn with_text_fallbacks(mut self, faces: &'a [FontData]) -> Self {
+    pub fn with_text_fallbacks(mut self, faces: &'a [LazyFont]) -> Self {
         self.text_fallbacks = faces;
         self
     }

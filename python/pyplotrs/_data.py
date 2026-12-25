@@ -9,6 +9,7 @@ import sys
 import warnings
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
+from itertools import pairwise
 from typing import Any, Protocol, TypeGuard
 
 from . import _core
@@ -280,25 +281,26 @@ def boxstats(values: Any, whis: float = 1.5) -> dict[str, Any]:
     return {"q1": q1, "med": med, "q3": q3, "lo": lo, "hi": hi, "fliers": fliers}
 
 
-def steps(xs: Sequence[float], ys: Sequence[float], where: str) -> tuple[list[float], list[float]]:
+def steps(xs: Array, ys: Array, where: str) -> tuple[Array, Array]:
     """A staircase through the points: the step happens ``"pre"``, ``"post"``
     or ``"mid"`` between neighbors."""
     if where not in ("pre", "post", "mid"):
         raise ValueError(f"where must be 'pre', 'post' or 'mid', got {where!r}")
-    if not len(xs):
-        return [], []
-    px, py = [xs[0]], [ys[0]]
-    for i in range(1, len(xs)):
-        if where == "pre":
-            px += [xs[i - 1], xs[i]]
-            py += [ys[i], ys[i]]
-        elif where == "post":
-            px += [xs[i], xs[i]]
-            py += [ys[i - 1], ys[i]]
-        else:
-            m = (xs[i - 1] + xs[i]) / 2
-            px += [m, m, xs[i]]
-            py += [ys[i - 1], ys[i], ys[i]]
+    xs, ys = array("d", xs), array("d", ys)
+    if len(xs) < 2:
+        return xs, ys
+    # The corners between two points take the place of one or of both.
+    k = 3 if where == "mid" else 2
+    px = array("d", bytes(8 * (k * (len(xs) - 1) + 1)))
+    py = px[:]
+    px[::k], py[::k] = xs, ys
+    if where == "pre":
+        px[1::k], py[1::k] = xs[:-1], ys[1:]
+    elif where == "post":
+        px[1::k], py[1::k] = xs[1:], ys[:-1]
+    else:
+        px[1::k] = px[2::k] = array("d", [(a + b) / 2 for a, b in pairwise(xs)])
+        py[1::k], py[2::k] = ys[:-1], ys[1:]
     return px, py
 
 

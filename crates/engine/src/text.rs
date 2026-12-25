@@ -2,6 +2,7 @@
 //! backend draws identically.
 
 use crate::bidi;
+use crate::fonts::LazyFont;
 use crate::scene::{FontData, GlyphRun, PositionedGlyph};
 use rustybuzz::{Direction, Face, UnicodeBuffer};
 use std::collections::HashMap;
@@ -93,7 +94,7 @@ fn shape_part(font: &FontData, text: &str, size: f32, rtl: bool, runs: &mut Vec<
 /// first fallback that has it, and to `primary` when none does.
 fn split_by_face<'a>(
     primary: &'a FontData,
-    fallbacks: &'a [FontData],
+    fallbacks: &'a [LazyFont],
     text: &'a str,
 ) -> Vec<(&'a FontData, &'a str)> {
     if covers(primary, text) {
@@ -111,7 +112,8 @@ fn split_by_face<'a>(
         }
         let one = &text[i..i + ch.len_utf8()];
         let has = |f: &&FontData| covers(f, one) || makes_script(f, ch);
-        let face = (std::iter::once(primary).chain(fallbacks))
+        let others = fallbacks.iter().filter_map(|f| f.as_ref());
+        let face = (std::iter::once(primary).chain(others))
             .find(has)
             .unwrap_or(primary);
         match current {
@@ -133,7 +135,7 @@ fn split_by_face<'a>(
 /// says whether the label as a whole reads from right to left.
 pub fn shape_with_fallback(
     primary: &FontData,
-    fallbacks: &[FontData],
+    fallbacks: &[LazyFont],
     text: &str,
     size: f32,
     rtl: bool,
@@ -318,8 +320,8 @@ mod tests {
     fn scripts_the_font_lacks_are_made_from_its_own_digits() {
         let font = FontData::from_bytes(liberation(), 0);
         assert!(makes_script(&font, '⁻') && !makes_script(&font, '²'));
-        let stix = FontData::from_bytes(crate::fonts::STIX_MATH.to_vec(), 0);
-        let runs = shape_with_fallback(&font, &[stix], "H₂O m⁻²", 10.0, false);
+        let stix = || Some(FontData::from_bytes(crate::fonts::STIX_MATH.to_vec(), 0));
+        let runs = shape_with_fallback(&font, &[LazyFont::new(stix)], "H₂O m⁻²", 10.0, false);
         assert!(runs.iter().all(|r| r.font.key() == font.key()));
         let text: Vec<&str> = runs.iter().map(|r| &r.source_text[..]).collect();
         assert_eq!(text, ["H", "2", "O m", "−2"]);

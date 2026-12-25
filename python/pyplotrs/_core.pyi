@@ -83,6 +83,32 @@ class Scene:
         phase: _Floats | None = None,
         cap: _Cap = "butt",
     ) -> None: ...
+    def caps(
+        self,
+        x0: _Floats,
+        y0: _Floats,
+        x1: _Floats,
+        y1: _Floats,
+        tf: Transform | None = None,
+        *,
+        half: float,
+        vertical: bool,
+        color: _RGBA,
+        width: float = 1.0,
+    ) -> None: ...
+    def arrows(
+        self,
+        x0: _Floats,
+        y0: _Floats,
+        x1: _Floats,
+        y1: _Floats,
+        tf: Transform | None = None,
+        *,
+        color: _RGBA,
+        width: float = 1.0,
+        head_length: float = 8.0,
+        head_width: float = 3.2,
+    ) -> None: ...
     def rects(
         self,
         x0: _Floats,

@@ -9,7 +9,7 @@
 //! Resolution is cached per family list, so repeated figures cost one lookup.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use fontdb::{Database, Family, Query, Stretch, Style, Weight};
 
@@ -147,33 +147,30 @@ fn query(family: &str, face: FaceStyle) -> Option<ResolvedFace> {
     })
 }
 
-/// Faces tried, in order, for characters the body font cannot draw.
-fn text_fallbacks() -> &'static [FontData] {
-    static FALLBACKS: OnceLock<Vec<FontData>> = OnceLock::new();
-    FALLBACKS.get_or_init(|| {
-        let mut out = vec![
-            fira_math().clone(),
-            math_symbols().clone(),
-            stix_math().clone(),
-        ];
-        for family in [
-            "DejaVu Sans",
-            "Noto Sans Symbols 2",
-            "Noto Sans Symbols",
-            "Noto Sans Math",
-            "Segoe UI Symbol",
-            "Symbola",
-            "Noto Sans CJK JP",
-            "Noto Sans",
-            "Arial Unicode MS",
-        ] {
-            if let Some(found) = query(family, FaceStyle::default()) {
-                out.push(found.data);
-            }
-        }
-        out
-    })
-}
+/// A font that is loaded when it is first asked for; `None` if it is not installed.
+pub type LazyFont = LazyLock<Option<FontData>>;
+
+/// Faces tried, in order, for characters the body font cannot draw. Some take tens
+/// of megabytes, and few figures need any.
+static TEXT_FALLBACKS: [LazyFont; 12] = {
+    fn installed(family: &str) -> Option<FontData> {
+        query(family, FaceStyle::default()).map(|found| found.data)
+    }
+    [
+        LazyLock::new(|| Some(fira_math().clone())),
+        LazyLock::new(|| Some(math_symbols().clone())),
+        LazyLock::new(|| Some(stix_math().clone())),
+        LazyLock::new(|| installed("DejaVu Sans")),
+        LazyLock::new(|| installed("Noto Sans Symbols 2")),
+        LazyLock::new(|| installed("Noto Sans Symbols")),
+        LazyLock::new(|| installed("Noto Sans Math")),
+        LazyLock::new(|| installed("Segoe UI Symbol")),
+        LazyLock::new(|| installed("Symbola")),
+        LazyLock::new(|| installed("Noto Sans CJK JP")),
+        LazyLock::new(|| installed("Noto Sans")),
+        LazyLock::new(|| installed("Arial Unicode MS")),
+    ]
+};
 
 /// One resolved body face.
 #[derive(Clone, Debug)]
@@ -236,8 +233,8 @@ impl Fonts {
         &self.body[face_index(face)]
     }
 
-    pub fn text_fallbacks(&self) -> &'static [FontData] {
-        text_fallbacks()
+    pub fn text_fallbacks(&self) -> &'static [LazyFont] {
+        &TEXT_FALLBACKS
     }
 
     /// The fonts a `$...$`-aware label is laid out with, `ambient` being the
@@ -258,7 +255,7 @@ impl Fonts {
         .with_symbols(math_symbols())
         .with_ambient(ambient)
         .with_fontset(self.math_set)
-        .with_text_fallbacks(text_fallbacks());
+        .with_text_fallbacks(self.text_fallbacks());
         match self.math_set {
             // STIX backs the sans math font for the alphabets it lacks.
             FontSet::Sans => fonts.with_math_fallback(stix_math()),

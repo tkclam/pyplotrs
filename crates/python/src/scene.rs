@@ -175,6 +175,53 @@ impl Scene {
         Ok(())
     }
 
+    /// The caps of error bars `(x0[i], y0[i]) -> (x1[i], y1[i])`, reaching `half`
+    /// points to either side of their ends.
+    #[pyo3(signature = (x0, y0, x1, y1, tf=None, *, half, vertical, color, width=1.0))]
+    #[allow(clippy::too_many_arguments)]
+    fn caps(
+        &mut self,
+        py: Python<'_>,
+        x0: F64s,
+        y0: F64s,
+        x1: F64s,
+        y1: F64s,
+        tf: Option<&Transform>,
+        half: f64,
+        vertical: bool,
+        color: Rgba,
+        width: f64,
+    ) -> PyResult<()> {
+        if let Some(stroke) = stroke(Some(color), width, None, "butt", "miter")? {
+            let (out, tf) = (&mut self.builder, transform(tf));
+            py.detach(|| draw::caps(out, &x0, &y0, &x1, &y1, &tf, half, vertical, &stroke));
+        }
+        Ok(())
+    }
+
+    /// Arrows `(x0[i], y0[i]) -> (x1[i], y1[i])` with filled heads. A `width` of 0
+    /// leaves out the lines.
+    #[pyo3(signature = (x0, y0, x1, y1, tf=None, *, color, width=1.0, head_length=8.0,
+                        head_width=3.2))]
+    #[allow(clippy::too_many_arguments)]
+    fn arrows(
+        &mut self,
+        py: Python<'_>,
+        x0: F64s,
+        y0: F64s,
+        x1: F64s,
+        y1: F64s,
+        tf: Option<&Transform>,
+        color: Rgba,
+        width: f64,
+        head_length: f64,
+        head_width: f64,
+    ) {
+        let (out, tf) = (&mut self.builder, transform(tf));
+        let (color, head) = (crate::convert::color(color), (head_length, head_width));
+        py.detach(|| draw::arrows(out, &x0, &y0, &x1, &y1, &tf, color, width, head));
+    }
+
     /// Axis-aligned rectangles; `fills` (flat RGBA bytes) colors each one and
     /// `sealed` closes the seams between cells that share edges.
     #[pyo3(signature = (x0, y0, x1, y1, tf=None, *, fill=None, fills=None, stroke=None, width=1.0,
@@ -510,6 +557,7 @@ impl Scene {
                 self.fonts
                     .text_fallbacks()
                     .iter()
+                    .filter_map(|f| f.as_ref())
                     .all(|f| !text::missing_glyphs(f, &one).is_empty())
             })
             .map(String::from)

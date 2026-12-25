@@ -150,6 +150,7 @@ class Canvas:
             self._warn(_missing_font(theme.font_family), "font", UserWarning)
         s = self.scene
         self.path, self.segments, self.rects = s.path, s.segments, s.rects
+        self.arrows, self.caps = s.arrows, s.caps
         self.colored_line = s.colored_line
         self.polygons, self.band, self.markers = s.polygons, s.band, s.markers
         self.image, self.colormapped_image = s.image, s.colormapped_image
@@ -426,30 +427,6 @@ class Canvas:
             yield
         finally:
             self.scene.end_group()
-
-    def arrow(
-        self,
-        x0: float,
-        y0: float,
-        x1: float,
-        y1: float,
-        color: RGBA,
-        width: float,
-        head_length: float = 8.0,
-        head_width: float = 3.2,
-    ) -> None:
-        """A line from ``(x0, y0)`` to ``(x1, y1)`` with a filled head at the end."""
-        length = math.hypot(x1 - x0, y1 - y0)
-        if length == 0.0:
-            return
-        ux, uy = (x1 - x0) / length, (y1 - y0) / length
-        if width > 0:
-            head_length = min(head_length, length)
-        bx, by = x1 - head_length * ux, y1 - head_length * uy
-        if width > 0:
-            self.path([x0, bx], [y0, by], stroke=color, width=width, cap="round")
-        px, py = -uy * head_width, ux * head_width
-        self.path([x1, bx + px, bx - px], [y1, by + py, by - py], fill=color, close=True)
 
     def hatch(
         self,

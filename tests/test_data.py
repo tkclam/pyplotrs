@@ -53,8 +53,22 @@ def test_numpy_datetimes():
     assert ax.get_xscale() == "date"
 
 
+@pytest.mark.parametrize(
+    ("where", "want"),
+    [
+        ("pre", ([0, 0, 1, 1, 2], [1, 2, 2, 3, 3])),
+        ("post", ([0, 1, 1, 2, 2], [1, 1, 2, 2, 3])),
+        ("mid", ([0, 0.5, 0.5, 1, 1.5, 1.5, 2], [1, 1, 2, 2, 2, 3, 3])),
+    ],
+)
+def test_steps(where, want):
+    xs, ys = _data.steps(_data.f64([0, 1, 2]), _data.f64([1, 2, 3]), where)
+    assert (list(xs), list(ys)) == want
+    assert [len(c) for c in _data.steps(_data.f64([5]), _data.f64([1]), where)] == [1, 1]
+    assert [len(c) for c in _data.steps(_data.f64([]), _data.f64([]), where)] == [0, 0]
+
+
 def test_helpers():
-    assert _data.steps([0, 1, 2], [1, 2, 3], "post") == ([0, 1, 1, 2, 2], [1, 1, 2, 2, 3])
     stats = _data.boxstats([1, 2, 3, 4, 100])
     assert stats["med"] == 3 and stats["fliers"] == [100.0]
     lv = _data.levels(_data.f64([0.0, 1.0]), 4, filled=False)

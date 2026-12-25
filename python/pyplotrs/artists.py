@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import functools
 import math
+import operator
+from array import array
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, fields, replace
@@ -135,6 +137,14 @@ def _ranges(scale: Scale, *columns: Array) -> Range | None:
     for c in columns:
         out = union(out, _range(c, scale))
     return out
+
+
+def _plus(a: Array, b: Array) -> Array:
+    return array("d", map(operator.add, a, b))
+
+
+def _minus(a: Array, b: Array) -> Array:
+    return array("d", map(operator.sub, a, b))
 
 
 def _sample(n: int, k: int = 300) -> range:
@@ -1113,9 +1123,7 @@ class ErrorBars(Artist):
         def span(vals: Array, err: tuple[Array, Array] | None, scale: Scale) -> Range | None:
             if err is None:
                 return _range(vals, scale)
-            lo = f64([v - e for v, e in zip(vals, err[0], strict=True)])
-            hi = f64([v + e for v, e in zip(vals, err[1], strict=True)])
-            return _ranges(scale, vals, lo, hi)
+            return _ranges(scale, vals, _minus(vals, err[0]), _plus(vals, err[1]))
 
         return span(self.xs, self.xerr, xscale), span(self.ys, self.yerr, yscale)
 
@@ -1132,27 +1140,21 @@ class ErrorBars(Artist):
                 cap="round",
                 join="round",
             )
-        caps: tuple[list[float], ...] = ([], [], [], [])
-        c = self.capsize
         for err, vals, vertical in ((self.yerr, self.ys, True), (self.xerr, self.xs, False)):
             if err is None:
                 continue
-            lo = f64([v - e for v, e in zip(vals, err[0], strict=True)])
-            hi = f64([v + e for v, e in zip(vals, err[1], strict=True)])
+            lo, hi = _minus(vals, err[0]), _plus(vals, err[1])
             bars = (self.xs, lo, self.xs, hi) if vertical else (lo, self.ys, hi, self.ys)
             canvas.segments(*bars, tf, color=self.color, width=self.linewidth)
-            if c <= 0:
-                continue
-            for x0, y0, x1, y1 in zip(*bars, strict=True):
-                if any(math.isnan(v) for v in (x0, y0, x1, y1)):
-                    continue  # no bar, so no caps
-                # An end outside a log axis is NaN here: that bar runs off the plot.
-                for x, y in ((tf.x(x0), tf.y(y0)), (tf.x(x1), tf.y(y1))):
-                    cap = (x - c, y, x + c, y) if vertical else (x, y - c, x, y + c)
-                    for col, v in zip(caps, cap, strict=True):
-                        col.append(v)
-        if caps[0]:
-            canvas.segments(*caps, color=self.color, width=self.linewidth)
+            if self.capsize > 0:
+                canvas.caps(
+                    *bars,
+                    tf,
+                    half=self.capsize,
+                    vertical=vertical,
+                    color=self.color,
+                    width=self.linewidth,
+                )
         if self.marker:
             canvas.markers(
                 self.xs, self.ys, tf, marker=self.marker, size=self.markersize, fill=self.color
@@ -1168,7 +1170,7 @@ class ErrorBars(Artist):
     def peak(self, lo: float, hi: float) -> float | None:
         if self.yerr is None:
             return _peak(self.xs, self.ys, lo, hi)
-        tops = f64([v + e for v, e in zip(self.ys, self.yerr[1], strict=True)])
+        tops = _plus(self.ys, self.yerr[1])
         return _highest(_peak(self.xs, tops, lo, hi), _peak(self.xs, self.ys, lo, hi))
 
 
@@ -1186,24 +1188,23 @@ class Arrows(Artist):
     head_width: float = 2.2
 
     def _ends(self) -> tuple[Array, Array]:
-        return (
-            f64([x + u for x, u in zip(self.xs, self.us, strict=True)]),
-            f64([y + v for y, v in zip(self.ys, self.vs, strict=True)]),
-        )
+        return _plus(self.xs, self.us), _plus(self.ys, self.vs)
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         x1, y1 = self._ends()
         return _ranges(xscale, self.xs, x1), _ranges(yscale, self.ys, y1)
 
     def draw(self, canvas: Canvas, view: View) -> None:
-        tf = view.tf
-        x1, y1 = self._ends()
-        for i in range(len(self.xs)):
-            a, b, c, d = tf.x(self.xs[i]), tf.y(self.ys[i]), tf.x(x1[i]), tf.y(y1[i])
-            if all(math.isfinite(v) for v in (a, b, c, d)):
-                canvas.arrow(
-                    a, b, c, d, self.color, self.linewidth, self.head_length, self.head_width
-                )
+        canvas.arrows(
+            self.xs,
+            self.ys,
+            *self._ends(),
+            view.tf,
+            color=self.color,
+            width=self.linewidth,
+            head_length=self.head_length,
+            head_width=self.head_width,
+        )
 
     def legend_key(self) -> Key:
         return Key("line", self.color, self.linewidth)
@@ -1579,15 +1580,15 @@ class Annotation(Text):
                 t = min(hw / abs(dx) if dx else math.inf, hh / abs(dy) if dy else math.inf)
                 if t < 1:
                     color = self.arrowcolor or canvas.theme.spine_color
-                    canvas.arrow(
-                        cx + dx * t,
-                        cy + dy * t,
-                        x1,
-                        y1,
-                        color,
-                        max(canvas.theme.spine_width, 0.8),
-                        6.0,
-                        2.5,
+                    canvas.arrows(
+                        [cx + dx * t],
+                        [cy + dy * t],
+                        [x1],
+                        [y1],
+                        color=color,
+                        width=max(canvas.theme.spine_width, 0.8),
+                        head_length=6.0,
+                        head_width=2.5,
                     )
         super().draw(canvas, view)
 

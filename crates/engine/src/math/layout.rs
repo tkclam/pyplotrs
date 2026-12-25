@@ -8,6 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use crate::fonts::LazyFont;
 use crate::scene::{Color, FontData, GlyphRun, PositionedGlyph};
 use kurbo::{BezPath, PathEl, Point};
 
@@ -2091,7 +2092,7 @@ fn kern_layout(w: f32) -> Layout {
 /// direction of the label the span is part of.
 pub(crate) fn shaped_text_layout(
     font: &FontData,
-    fallbacks: &[FontData],
+    fallbacks: &[LazyFont],
     s: &str,
     size: f32,
     rtl: bool,

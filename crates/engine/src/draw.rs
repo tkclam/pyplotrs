@@ -9,7 +9,7 @@
 //! Geometry is cut to the transform's bounds before it is stored, so no
 //! coordinate, however large, reaches a renderer.
 
-use kurbo::{Affine, BezPath, Circle, Point, Rect, Shape};
+use kurbo::{Affine, BezPath, Circle, Point, Rect, Shape, Vec2};
 
 use crate::geometry::{
     MARGIN, Transform, clip_polygon, clip_polyline, clip_segment, dashes, marker_is_stroked,
@@ -421,6 +421,87 @@ pub fn segments(
     }
     if !geometry.elements().is_empty() {
         out.push(Paint::stroke(stroke).node(geometry));
+    }
+}
+
+/// The caps of error bars from `(x0, y0)` to `(x1, y1)`: at each end a line across
+/// that is `half` points long either way. An end outside a scale's domain has none.
+#[allow(clippy::too_many_arguments)]
+pub fn caps(
+    out: &mut SceneBuilder,
+    x0: &[f64],
+    y0: &[f64],
+    x1: &[f64],
+    y1: &[f64],
+    tf: &Transform,
+    half: f64,
+    vertical: bool,
+    stroke: &Stroke,
+) {
+    let cut = tf.cut(half + reach(Some(stroke)));
+    let across = if vertical {
+        Vec2::new(half, 0.0)
+    } else {
+        Vec2::new(0.0, half)
+    };
+    let mut geometry = BezPath::new();
+    for i in 0..x0.len().min(y0.len()).min(x1.len()).min(y1.len()) {
+        let ends = [(x0[i], y0[i]), (x1[i], y1[i])];
+        if ends.iter().any(|(x, y)| x.is_nan() || y.is_nan()) {
+            continue; // no bar
+        }
+        for p in ends.iter().filter_map(|&(x, y)| tf.point(x, y)) {
+            if cut.contains(p) {
+                geometry.move_to(p - across);
+                geometry.line_to(p + across);
+            }
+        }
+    }
+    if !geometry.elements().is_empty() {
+        out.push(Paint::stroke(stroke.clone()).node(geometry));
+    }
+}
+
+/// Arrows from `(x0, y0)` to `(x1, y1)`, each a line and a filled head, or with a
+/// `width` of 0 the head alone. `head` is its length and half its width in points.
+#[allow(clippy::too_many_arguments)]
+pub fn arrows(
+    out: &mut SceneBuilder,
+    x0: &[f64],
+    y0: &[f64],
+    x1: &[f64],
+    y1: &[f64],
+    tf: &Transform,
+    color: Color,
+    width: f64,
+    head: (f64, f64),
+) {
+    let stroke = Stroke {
+        cap: LineCap::Round,
+        ..Stroke::new(color, width)
+    };
+    let fill = Paint {
+        fill: Some(color),
+        stroke: None,
+    };
+    for i in 0..x0.len().min(y0.len()).min(x1.len()).min(y1.len()) {
+        let ends = tf.point(x0[i], y0[i]).zip(tf.point(x1[i], y1[i]));
+        let Some((from, to)) = ends.filter(|(a, b)| a != b) else {
+            continue;
+        };
+        let along = (to - from).normalize();
+        let shaft = width > 0.0;
+        let long = if shaft {
+            head.0.min((to - from).hypot())
+        } else {
+            head.0
+        };
+        let base = to - along * long;
+        if shaft {
+            stroke_runs(out, [vec![from, base]], tf, &stroke);
+        }
+        let side = Vec2::new(-along.y, along.x) * head.1;
+        closed(out, vec![to, base + side, base - side], tf, fill.clone());
     }
 }
 
