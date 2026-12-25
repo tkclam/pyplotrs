@@ -9,6 +9,7 @@ Angles are radians, counter-clockwise from east unless set otherwise.
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -196,6 +197,17 @@ class PolarAxes(AxesBase):
     def _angle(self, theta: float) -> float:
         return self._zero + self._direction * theta
 
+    def _unit(self, m: _PolarMark, rmin: float) -> tuple[Any, Any]:
+        """The points of a mark in the unit frame."""
+        xs, ys = [], []
+        for t, r in zip(m.theta, m.r, strict=True):
+            a, rr = self._angle(t), r - rmin
+            if rr < 0.0:  # inside the center: never on the opposite side
+                rr = 0.0 if isinstance(m.artist, Band) else math.nan
+            xs.append(rr * math.cos(a))
+            ys.append(rr * math.sin(a))
+        return data.f64(xs), data.f64(ys)
+
     def _draw(self, canvas: Canvas, plan: _Plan, place: Place) -> None:
         th = canvas.theme
         x, y, w, h = rect = place.plot
@@ -252,24 +264,14 @@ class PolarAxes(AxesBase):
         )
 
         since = canvas.scene.count()  # what the legend must keep clear of
-        for m in self._marks:
-            xs, ys = [], []
-            art = m.artist
-            for t, r in zip(m.theta, m.r, strict=True):
-                a, rr = self._angle(t), r - rmin
-                if rr < 0.0:  # inside the center: never on the opposite side
-                    rr = 0.0 if isinstance(art, Band) else math.nan
-                xs.append(rr * math.cos(a))
-                ys.append(rr * math.sin(a))
-            if isinstance(art, Band):  # filled as a closed polygon below
-                art.seq, art.lo = data.f64(xs), data.f64(ys)
-            else:
-                art.xs, art.ys = data.f64(xs), data.f64(ys)  # type: ignore[attr-defined]
         with canvas.group(clip_circle=(cx, cy, radius + th.spine_width)):
-            for art in sorted(self._artists, key=lambda a: a.zorder):
-                if isinstance(art, Band):
-                    canvas.path(art.seq, art.lo, tf, fill=art.color, close=True)
+            for m in sorted(self._marks, key=lambda m: m.artist.zorder):
+                xs, ys = self._unit(m, rmin)
+                if isinstance(m.artist, Band):  # filled as a closed polygon
+                    canvas.path(xs, ys, tf, fill=m.artist.color, close=True)
                 else:
+                    art: Any = copy.copy(m.artist)  # the mark itself stays as it is
+                    art.xs, art.ys = xs, ys
                     draw_artists(canvas, [art], view)
 
         for a, lab in labels:
