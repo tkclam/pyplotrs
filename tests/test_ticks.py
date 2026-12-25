@@ -348,6 +348,18 @@ def shown(fig: pp.Figure, ax: pp.Axes) -> list[tuple[str, float]]:
     return sorted(((s, x) for s, (x, y) in everything if y > bottom), key=lambda t: t[1])
 
 
+def test_getters_report_what_is_drawn():
+    fig, ax = pp.subplots(figsize=(140, 110))
+    ax.line([0, 100], [0, 1])
+    inset = ax.inset_axes((0.5, 0.5, 0.3, 0.3))
+    inset.line([0, 1000], [0, 1])
+    labels = [s for s, _ in shown(fig, ax)]
+    assert ax.get_xticklabels() == labels == ["0", "25", "50", "75", "100"]
+    drawn = [s for s, _ in texts(fig)]
+    assert len(inset.get_xticks()) < 5
+    assert all(s in drawn for s in inset.get_xticklabels())
+
+
 def test_labels_do_not_overlap_and_are_never_down_to_one():
     for width in range(90, 300, 15):
         fig, ax = pp.subplots(figsize=(width, 120))
@@ -385,6 +397,13 @@ def test_broken_axis_pieces_with_different_offsets_are_labeled_in_full():
     got = dict(zip(ax.get_yticks(), ax.get_yticklabels(), strict=True))
     assert len(got) >= 4 and got[0.0] == "0"
     assert all(float(number(str(s))) == v for v, s in got.items())
+
+
+def test_a_short_piece_of_a_broken_axis_keeps_one_label():
+    _, ax = pp.subplots()
+    ax.line([0, 1, 2], [0, 40, 1.2e7])
+    ax.set(ybreak=(50, 9e6))
+    assert [v for v in ax.get_yticks() if v < 50] == [0]
 
 
 # -- colorbars ---------------------------------------------------------------------

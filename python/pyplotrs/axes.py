@@ -22,7 +22,7 @@ from . import colormaps as _colormaps
 from . import norms as _norms
 from . import scales as _scales
 from . import ticker as _ticker
-from ._axis import Axis, Range
+from ._axis import Axis, Range, Ticks
 from ._canvas import HAlign, VAlign, check_linestyle, check_marker
 from ._frame import ColorbarSpec
 from ._legend import LegendSpec
@@ -1778,17 +1778,29 @@ class Axes(AxesBase):
     def get_yscale(self) -> str:
         return self.yaxis.scale.name
 
+    def _drawn_ticks(self, which: str) -> Ticks:
+        """The ticks of one axis as the figure shows them. How many fit depends
+        on the layout, so this lays the figure out."""
+        axis = self.xaxis if which == "x" else self.yaxis
+        figure = self.figure or (self._host.figure if self._host else None)
+        axis.drawn = None
+        if figure is not None:
+            figure._render()
+        view = self.get_xlim() if which == "x" else self.get_ylim()
+        return axis.drawn or axis.locate_view(view, self.theme.unicode_minus)
+
     def get_xticks(self) -> list[float]:
-        return self.xaxis.locate_view(self.get_xlim(), self.theme.unicode_minus).values
+        """The major tick positions that will be drawn."""
+        return self._drawn_ticks("x").values
 
     def get_yticks(self) -> list[float]:
-        return self.yaxis.locate_view(self.get_ylim(), self.theme.unicode_minus).values
+        return self._drawn_ticks("y").values
 
     def get_xticklabels(self) -> list[Label]:
-        return self.xaxis.locate_view(self.get_xlim(), self.theme.unicode_minus).labels
+        return self._drawn_ticks("x").labels
 
     def get_yticklabels(self) -> list[Label]:
-        return self.yaxis.locate_view(self.get_ylim(), self.theme.unicode_minus).labels
+        return self._drawn_ticks("y").labels
 
     # -- related axes -------------------------------------------------------------
 
@@ -1810,7 +1822,7 @@ class Axes(AxesBase):
     def inset_axes(self, bounds: tuple[float, float, float, float]) -> Axes:
         """A small axes inside this one; ``bounds`` is ``(x, y, width, height)``
         as fractions of the plot area, from the lower left."""
-        inset = Axes(self.theme, None)
+        inset = Axes(self.theme, self.figure)
         self._insets.append((inset, tuple(float(b) for b in bounds)))  # type: ignore[arg-type]
         return inset
 
