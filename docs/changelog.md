@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+Below 1.0 the API may change in a minor release. Every such change is listed here
+with its replacement.
+
+## 0.2.0 (not released yet)
+
+A rewrite for a smaller, clearer codebase. Output and speed are equal or better,
+and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 
 **Added**
 
@@ -11,124 +17,165 @@
 - `ax.bracket(x0, x1, text)` marks a comparison between groups; a p-value
   becomes stars, and brackets stack above the data automatically.
 - `ax.set(xbreak=(lo, hi))` and `ybreak` draw a broken axis.
-- `bar` and `barh` take a list of colors, one per bar.
+- `ax.set(letter="a")` for panel letters, which line up across a row, and
+  `title_loc`.
+- `bar` and `barh` take a list of colors, one per bar, and a `hatch`.
+- `boxplot` and `violinplot` take a dict or a data frame and name the groups.
 - `pcolormesh`, `contour` and `contourf` take 2D `x` and `y` that describe a
-  curvilinear grid. They used only the first row and column before.
+  curvilinear grid, and `hist2d(bins=...)` takes bin edges.
 - `imshow(interpolation="nearest")` for maps of labels, whose averages are
   other labels. A `BoundaryNorm` does the same by itself.
-- `hist2d(bins=...)` also takes bin edges.
-- A `Norm` subclass with its own `__call__` is applied to every value.
-
-**Changed**
-
-- `contourf` draws shapes instead of a bitmap, so its bands end where the
-  contour lines run, at any size. `upsample` is gone, `pcolormesh` and `hist2d`
-  return a `Mesh` and `contourf` a `FilledContours`.
-- `contour` colors its lines by level unless `colors` is given, and its colorbar
-  shows those lines.
-- Impossible norm limits (`vmin` above `vmax`, a zero on a log norm, a center
-  outside the limits) are errors, as are limits that contradict the norm's own.
-- So are contour coordinates that do not match the values, coordinates that
-  are not in order, and integer RGB images beyond 0 to 255.
-
-**Fixed**
-
-- `hist` and `hist2d` put values that lie on a bin edge into the bin above it,
-  as NumPy does. Rounded data often fell into the bin below.
-- Images, meshes, `hist2d` and `contourf` are placed by their coordinates on
-  uneven grids and on log and other scales, not stretched between their ends.
-- `hexbin` draws its hexagons in their true size. They were several times too
-  large and hid their neighbors.
-- `TwoSlopeNorm` and `BoundaryNorm` are applied exactly. Values near a boundary
-  could get the color of the next bin.
-- Histograms with many bins no longer fade to white.
-- `streamplot` follows the field on uneven and descending grids.
-- `imshow` applies `alpha` to RGB images, and boolean ones are black and white.
-
-**Changed**
-
-- Limits that a scale cannot show (0 on a log axis) are an error, and so are
-  `xticklabels` without matching `xticks`. New `xticks` drop the old labels.
-- `None` makes ticks, tick labels and formatters automatic again.
-- `xinverted` and `yinverted` also apply between given limits.
-- Format strings write negative numbers with a minus sign, not a hyphen.
-- A `Scale` subclass with its own `transform` is refused: the engine cannot draw
-  with it.
-
-**Fixed**
-
-- Tick labels are exact, distinct, and have the same number of decimals; offsets
-  are written in full. Twin axes and colorbars show their offset or multiplier.
-- Log, symlog and logit axes label at least two ticks in every view, and minor
-  ticks no longer merge into a bar.
-- Date axes place ticks on round times from microseconds to centuries, say which
-  day and year they show, and leave a gap for NaT.
-- A limit on one side no longer turns the axis around when the data lie beyond it.
-- `get_xticks()` and `get_xticklabels()` return the ticks that are drawn.
-
-**Changed**
-
-- Dash patterns grow with the line above 1.2 pt, so thick dashed lines keep
-  their gaps.
-- SVG text names the real font with its weight and style, which Inkscape and
-  Illustrator need to show it. Ids are different in every file, so several
-  figures can be inlined in one web page.
-- `linewidth=0` draws no line; a width that is negative or not finite is an error.
-
-**Fixed**
-
-- Lines keep every peak. Simplification dropped spikes, and could move a line
-  by many points where it doubled back.
-- Bars, histograms, bands, spans, stems and error bars that reach 0 on a log
-  axis end at the edge of the plot. They were missing or had the wrong shape.
-- `fill_between` and `stackplot` leave a gap at NaN.
-- Values far outside the limits no longer hide a line or end the process.
-- `axline` shows up however far the view is from its points.
-- Dashed `c=` and 3D lines have gaps, and translucent `c=` lines no stripes.
-- Bars given a color each are as large as bars given one.
-- A `multiprocessing` pool works after its parent has saved a figure.
-- Labels with control characters give valid SVG files, and math that nests too
-  deeply is an error instead of a crash.
-
-## 0.2.0
-
-A rewrite for a smaller, clearer codebase. Output and speed are equal or
-better; a few APIs changed.
-
-**Changed**
-
-- Plotting methods return the artist they create instead of the axes.
-- Fonts live on the theme: `pp.set_theme(font_family=(...), math_fontset=...,
-  unicode_minus=...)` replaces `set_font_family`, `set_mathtext_fontset` and
-  `set_unicode_minus`.
-- `Theme.with_` is now `Theme.replace`; `pp.set_theme` sets the default theme.
-- `scatter(markersize=...)` is `scatter(size=...)`, a diameter in points.
-- `legend(ncol=...)` is `legend(ncols=...)`; tick direction and length are
-  theme settings.
-- Figure grids: `fig.add_axes(row, col, rowspan, colspan)` replaces
-  `add_gridspec` and `add_subplot`; `subplot_mosaic` also accepts `"AB;CD"`.
-- Scales are `pp.scales.Log`, `Symlog`, ...; formatters are `pp.ticker.Percent`,
-  `Eng`, `Scientific`, `Date`, or any format string or function.
-- Norms are `pp.norms.Norm`, `LogNorm`, `TwoSlopeNorm`, `BoundaryNorm`.
-- 3D: `plot` is `line`, `plot_wireframe` is `wireframe`, `quiver3d` is `quiver`.
-- Python 3.11 or newer; one wheel per platform (abi3).
-
-**Added**
-
-- Plots align across rows and columns, and `width_ratios` sizes the plots.
-- Narrow axes use fewer ticks instead of crowding or rotating labels.
-- `title_loc="left"` for panel letters; partial limits such as `xlim=(0, None)`.
-- `ax.line(y)` plots against 0, 1, 2, ...
+- Several colorbars per axes, and colorbars for 3D surfaces.
+- Partial limits such as `xlim=(0, None)`, `ax.line(y)` to plot against
+  0, 1, 2, ..., and dates and categories wherever a position is expected.
 - `fig.legend(loc="bottom")`, `hist(cumulative=True, histtype="step")`,
-  `pie(autopct=...)`, polar `fill`.
+  `pie(autopct=...)`, polar `fill`, `fig.to_bytes(format)`, `mark.remove()`, and
+  `ax.text(..., coords="axes")`.
+- Line breaks in every kind of label, right-to-left text, and more TeX math, such as
+  `\overset`, `\underbrace` and `\dfrac`.
+- `title=` and `alt=` describe a figure to screen readers in every format, and
+  the parts of an SVG have names such as `axes_line_control` in an editor.
+- Themes also set the colormap, the page size and the resolution, and
+  `theme.resolved_font` tells which font is used.
+- Documentation: [recipes](recipes.md) for paper panels, a page for [matplotlib
+  users](migrating-from-matplotlib.md), and every argument explained.
+
+**Changed**
+
+- Plotting methods return the mark they create, not the axes, so calls no
+  longer chain. The mark goes to `fig.colorbar`, and its attributes can be changed.
+- Unknown options and attributes, and values that make no sense, are errors that
+  say what to use instead. That includes limits a scale cannot show, such as 0 on
+  a log axis, and `xticklabels` without matching `xticks`.
+- Lines, markers and bands each go through the palette from its start, so a line
+  matches its band. Yellow is the last color of the palette.
+- `contour` colors its lines by level unless `color` is given, and its colorbar
+  shows those lines. `contourf` draws shapes rather than a bitmap.
+- Plots align across rows and columns, and `width_ratios` sizes the plots rather
+  than the cells around them. Axes that share an axis show its labels once, at the
+  edge of the grid; `fig.set(inner_labels=True)` shows them on every axes.
+- Long titles and labels wrap, and `legend(loc="best")` looks for the spot that
+  hides the least of what is drawn.
+- Narrow axes use fewer ticks instead of crowding or rotating labels. An offset or
+  multiplier is written once, in full, at the end of the axis, and date axes write
+  the day and year there.
+- Unnamed boxes and violins stand at 0, 1, 2, ..., as named ones and bars do.
+- `None` makes limits, ticks, tick labels and formatters automatic again.
+- Dash patterns grow with lines wider than 1.2 pt, and `linewidth=0` draws no line.
+- SVG files embed only the characters they use, and name the real font for editors
+  such as Inkscape and Illustrator.
+- Fonts, tick marks and the minus sign are part of the [theme](guide.md#themes).
+- Python 3.11 or newer, with one wheel per platform for all versions. There are
+  no more wheels for 32-bit ARM, s390x and ppc64le; those build from source.
+
+**Drawn as the data say**
+
+A review of every mark, scale and norm, with a test for each of these:
+
+- Lines keep every peak, however many points they have, and leave a gap at NaN, as
+  do bands. Values far outside the limits do no harm.
+- Bars, histograms, bands and error bars that reach 0 on a log axis end at the edge
+  of the plot.
+- `hist` and `hist2d` put values that lie on a bin edge into the bin above it, as
+  NumPy does.
+- Images, meshes, `hist2d` and `contourf` are placed by their coordinates, also on
+  uneven grids and on log and other scales. Hexagons have their true size.
+- Norms are applied exactly to every value, also those you define yourself, and
+  impossible limits are errors.
+- Tick labels are exact and distinct, also on log, date and broken axes, and
+  `get_xticks()` returns the ticks that are drawn.
 
 **Removed**
 
-- MathJax in HTML export (math is still rendered, as text and paths).
-- Color-science helpers (`pyplotrs.color`), `semilogx`/`semilogy`/`loglog`
-  (use `set(xscale="log")`), `broken_barh`, `spy`, `matshow`, `pcolor`,
-  secondary axes, and 3D `contour3d`, `plot_trisurf`, `voxels`.
+- MathJax in HTML files; math is drawn as text and paths there too.
+- Color science (`pyplotrs.color`), and `resolved_font_name` and
+  `resolved_font_variants`.
+- Secondary axes, and the 3D marks `contour3d`, `plot_trisurf` and `voxels`.
+- `norm`, `vmin`, `vmax` and `upsample` of `contourf`, `weight`, `style` and
+  `rotation` of `annotate`, `closed` and `fill` of shapes (`color="none"` leaves
+  them empty), and `label` of `hexbin`, `hist2d`, `imshow` and `pcolormesh`.
+- `xmin`/`xmax` of `axhspan` and `ymin`/`ymax` of `axvspan`, `baseline` of
+  `stackplot`, `maxlength` of `streamplot`, and `get_aspect`, `get_view`,
+  `get_rticks`, `get_thetagrids` and `get_theta_direction`.
+
+### Moving from 0.1
+
+!!! warning "One name changed its meaning"
+    `size=` in `scatter` was an **area** in square points and is now a **diameter**
+    in points, on every kind of axes. `size=36` becomes `size=6`.
+
+Everything in the right column runs as written, given a figure `fig`, an axes `ax`
+(`axp` polar, `ax3` 3D) and your data.
+
+**Figures**
+
+| 0.1 | 0.2 |
+|---|---|
+| `fig.add_gridspec(2, 3)` and `fig.add_subplot(gs[0, :2])` | `pp.figure(nrows=2, ncols=3).add_axes(0, 0, colspan=2)` |
+| `fig.legend(ncol=2)`, `ax.legend(ncol=2)` | `fig.legend(ncols=2)`, `ax.legend(ncols=2)` |
+| `ax.line(x, y).scatter(x, y)` | `ax.line(x, y)` and `ax.scatter(x, y)` |
+| `fig.colorbar(im, format="{x:.1f}")` | `fig.colorbar(im, formatter="{x:.1f}")` |
+| `pp.animate(f, 10).save("m.gif", fps=30)` | `pp.animate(f, 10, fps=30).save("m.gif")` |
+
+**Marks**
+
+| 0.1 | 0.2 |
+|---|---|
+| `ax.scatter(x, y, markersize=6)` or `size=36` | `ax.scatter(x, y, size=6)` |
+| `ax.semilogx(x, y)` | `ax.line(x, y)` and `ax.set(xscale="log")` |
+| `ax.semilogy(x, y)` | `ax.line(x, y)` and `ax.set(yscale="log")` |
+| `ax.loglog(x, y)` | `ax.line(x, y)` and `ax.set(xscale="log", yscale="log")` |
+| `ax.fill(x, y)` | `ax.polygon(list(zip(x, y)))` |
+| `ax.broken_barh([(1, 2), (5, 1)], (0, 1))` | `ax.barh([0.5, 0.5], [2, 1], left=[1, 5], height=1)` |
+| `ax.boxplot([a, b], widths=0.3)`, and `violinplot` | `ax.boxplot([a, b], width=0.3)` |
+| `ax.contour(z, colors="k")`, and `pie`, `stackplot` | `ax.contour(z, color="k")` |
+| `ax.eventplot(t, lineoffsets=2, linelengths=1)` | `ax.eventplot(t, lineoffset=2, linelength=1)` |
+| `ax.rectangle((0, 0), 1, 2, facecolor="r", linewidth=1)`, and other shapes | `ax.rectangle((0, 0), 1, 2, color="r", edgewidth=1)` |
+| `ax.stairs(h, baseline=1)` | `ax.stairs(h, bottom=1)` |
+| `ax.matshow(z)`, `ax.spy(z)` | `ax.imshow(z)`, `ax.imshow(z != 0, cmap="Greys")` |
+| `ax.pcolor(x, x, z)` | `ax.pcolormesh(x, x, z)` |
+
+**Axes, scales and tick labels**
+
+| 0.1 | 0.2 |
+|---|---|
+| `ax.set(minor=4)` | `ax.set(xminor=4, yminor=4)` |
+| `ax.set(tick_direction="in", tick_length=4)` | `pp.set_theme(tick_direction="in", tick_length=4)` |
+| `ax.set(yscale=pp.scales.SymlogScale(0.1))` | `ax.set(yscale=pp.scales.Symlog(linthresh=0.1))` |
+| `LogScale`, `LogitScale`, `DateScale`, `CategoricalScale` | `pp.scales.Log`, `pp.scales.Logit`, `pp.scales.Date`, `pp.scales.Categorical` |
+| `pp.ticker.PercentFormatter(1)` | `pp.ticker.Percent()` |
+| `pp.ticker.EngFormatter("Hz")` | `pp.ticker.Eng("Hz")` |
+| `pp.ticker.DateFormatter("%b")` | `pp.ticker.Date("%b")` |
+| `pp.ticker.ScalarFormatter(scientific=True)` | `pp.ticker.Scientific()` |
+| `pp.ticker.StrMethodFormatter("{x:.1f}")` | `ax.set(xformatter="{x:.1f}")` |
+| `pp.ticker.FuncFormatter(f)` | `ax.set(xformatter=str)`, any function |
+| `pp.ticker.FixedFormatter(["a", "b"])` | `ax.set(xticks=[1, 2], xticklabels=["a", "b"])` |
+
+**Colors, norms and themes**
+
+| 0.1 | 0.2 |
+|---|---|
+| `pp.get_cmap("magma")` | `pp.colormaps.get("magma")` |
+| `pp.colormaps.available()` | `pp.colormaps.names()` |
+| `pp.palettes.get("tab10")`, `pp.palettes.available()` | `pp.colormaps.palette("tab10")`, `pp.colormaps.palette_names()` |
+| `pp.Colormap("mine", [(0, "navy"), (1, "white")])` | `pp.Colormap.from_colors(["navy", "white"], "mine")` |
+| `pp.norms.Normalize(0, 1)` | `pp.norms.Norm(0, 1)` |
+| `theme.with_(grid=True)` | `pp.themes.default.replace(grid=True)` |
+| `pp.set_font_family("Arial")` | `pp.set_theme(font_family="Arial")` |
+| `pp.set_mathtext_fontset("stix")` | `pp.set_theme(math_fontset="stix")` |
+| `pp.set_unicode_minus(False)` | `pp.set_theme(unicode_minus=False)` |
+
+**Polar and 3D axes**
+
+| 0.1 | 0.2 |
+|---|---|
+| `ax.plot(theta, r)` | `axp.line(theta, r)` |
+| `ax.set(theta_zero_location="N", rlabel_position=30)` | `axp.set(theta_zero="N", rlabel_angle=30)` |
+| `ax.plot(x, y, v)` | `ax3.line(x, y, v)` |
+| `ax.plot_wireframe(X, Y, Z)` | `ax3.wireframe(X, Y, Z)` |
+| `ax.plot_surface(X=X, Y=Y, Z=Z)` | `ax3.surface(x=X, y=Y, z=Z)` |
+| `ax.quiver3d(x, y, v, x, y, v, length=2)` | `ax3.quiver(x, y, v, x, y, v, scale=2)` |
 
 ## 0.1.0
 
-First release.
+2026-08-20. First release.

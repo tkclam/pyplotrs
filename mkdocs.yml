@@ -20,9 +20,15 @@ theme:
 nav:
   - Home: index.md
   - Guide: guide.md
+  - Recipes: recipes.md
   - Gallery: gallery.md
+  - Coming from matplotlib: migrating-from-matplotlib.md
   - API reference: api.md
   - Changelog: changelog.md
+
+validation: {anchors: warn, unrecognized_links: warn}  # errors under --strict
+
+hooks: [tools/mkdocs_hooks.py]  # redirects from the 0.1 addresses
 
 plugins:
   - search
@@ -33,9 +39,16 @@ plugins:
           options:
             show_source: false
             show_root_heading: true
+            show_root_full_path: false
+            heading_level: 3
+            separate_signature: true
+            show_signature_annotations: false
+            show_overloads: false
+            show_bases: false
             members_order: source
             docstring_style: sphinx
-            filters: ["!^_"]
+            inherited_members: true
+            filters: public
 
 markdown_extensions:
   - admonition

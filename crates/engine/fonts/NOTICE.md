@@ -51,7 +51,7 @@ double-struck digits, and 37 of the symbols in pyplotrs' command table are
 missing. So the chain continues past it — to the DejaVu symbol subset, which has
 33 of those 37, and then to **STIX Two Math** for the rest and for the alphabets
 nothing else has. STIX also serves the whole span under
-`set_mathtext_fontset("stix")`.
+`pyplotrs.set_theme(math_fontset="stix")`.
 
 Positioning constants always come from whichever font is *primary* for the
 active set, so a span is laid out to one font's metrics even when several supply
@@ -96,7 +96,7 @@ changes to the Vera originals are in the public domain.
 
 For body text, pyplotrs prefers the host's **Arial**, then **Helvetica**, before
 falling back to the bundled Liberation Sans (matplotlib's `font.sans-serif`
-behavior; configurable via `pyplotrs.set_font_family([...])`). **Arial and
+behavior; configurable via `pyplotrs.set_theme(font_family=(...))`). **Arial and
 Helvetica are proprietary** typefaces (Monotype / Linotype) and are *not*
 bundled or redistributed by pyplotrs — they are only ever used when already
 present on the user's machine.
@@ -134,7 +134,7 @@ copy of it. pyplotrs does not redistribute those fonts (see above), but a
 figure you publish would, and a desktop font license frequently permits subset
 embedding for viewing while prohibiting exactly this. If that matters for how
 you intend to distribute a figure, pin the bundled, freely redistributable
-fallback with `pyplotrs.set_font_family(["Liberation Sans"])`, or export `.pdf`,
+fallback with `pyplotrs.set_theme(font_family=("Liberation Sans",))`, or export `.pdf`,
 which subsets.
 
 STIX Fonts™ is a trademark of the Institute of Electrical and Electronics

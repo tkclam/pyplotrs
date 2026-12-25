@@ -73,23 +73,31 @@ def _span(parts: tuple[Any, ...], style: dict[str, Any]) -> Span:
 
 
 def rich(*parts: Any, **style: Any) -> Span:
-    """A span of strings and nested spans, all in ``style``."""
+    """A span of strings and nested spans, all in ``style``.
+
+    Styles are ``color``, ``size`` (points), ``weight``, ``style``, ``underline``,
+    ``strike`` and ``bgcolor``.
+    """
     return _span(tuple(parts), dict(style))
 
 
 def bold(*parts: Any, **style: Any) -> Span:
+    """`rich` text in bold."""
     return rich(*parts, **{"weight": "bold", **style})
 
 
 def italic(*parts: Any, **style: Any) -> Span:
+    """`rich` text in italics."""
     return rich(*parts, **{"style": "italic", **style})
 
 
 def underline(*parts: Any, **style: Any) -> Span:
+    """`rich` text with a line under it."""
     return rich(*parts, **{"underline": True, **style})
 
 
 def strike(*parts: Any, **style: Any) -> Span:
+    """`rich` text with a line through it."""
     return rich(*parts, **{"strike": True, **style})
 
 

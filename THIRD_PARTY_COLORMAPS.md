@@ -4,7 +4,7 @@ pyplotrs embeds a curated set of colormap/palette tables directly into the
 compiled extension (`crates/engine/src/color`, via Rust `include_bytes!`), so
 using a built-in colormap by name has no runtime dependency on the packages
 that originated its data. The tables were pulled once by
-`tools/extract_colormaps.py` (a dev-only tool, not shipped) and are committed
+`tools/extract_colormaps.py` (a dev-only tool, not in the wheels) and are committed
 as ordinary source (`crates/engine/src/color/data/continuous.bin` +
 `crates/engine/src/color/data/*_gen.rs`); see
 `tools/colormap_manifest.json` for the exact name -> source mapping.

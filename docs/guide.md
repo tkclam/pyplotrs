@@ -1,5 +1,8 @@
 # Guide
 
+The examples assume `import pyplotrs as pp`, an axes `ax` and data of your own.
+For complete panels to copy, see the [recipes](recipes.md).
+
 ## Figures and axes
 
 A **figure** is the page; an **axes** is one plot on it. Make both with
@@ -32,7 +35,9 @@ axd["A"].line(t, v)
 Or place axes on a grid yourself with `fig = pp.figure(nrows=2, ncols=3)` and
 `fig.add_axes(row, col, rowspan=1, colspan=2)`.
 
-`sharex`/`sharey` take `True` (all axes), `"row"` or `"col"`.
+`sharex`/`sharey` take `True` (all axes), `"row"` or `"col"`. Labels that shared
+axes have in common are shown once, at the edge of the grid;
+`fig.set(inner_labels=True)` shows them on every axes.
 
 ## Plotting
 
@@ -55,7 +60,7 @@ line.remove()
 | Events | `eventplot`, `hlines`, `vlines` |
 | Guides | `axhline`, `axvline`, `axhspan`, `axvspan`, `axline` |
 | Shapes | `rectangle`, `circle`, `ellipse`, `polygon`, `arrow` |
-| Text | `text`, `annotate` |
+| Text | `text`, `annotate`; `coords="axes"` places text by fractions of the plot |
 | Figure marks | `scalebar`, `bracket` |
 
 Data can be lists, `array.array`, NumPy arrays, or columns from pandas, polars,
@@ -122,7 +127,8 @@ ax.set(ybreak=(40, 390))  # a list of pairs makes several breaks
 
 Other axes features: `ax.legend(loc="best", ncols=2)`, `ax.twinx()`,
 `ax.twiny()`, `ax.inset_axes((x, y, w, h))`, and `ax.set(frame=False)`.
-For panel letters, `ax.set(title=pp.bold("a"), title_loc="left")`.
+For panel letters, use `ax.set(letter="a")`: they line up with those of the other
+panels.
 
 ## Colormaps and colorbars
 
@@ -187,7 +193,12 @@ Any label can contain `$...$` TeX math, and any label can be rich text:
 ax.set(title=pp.rich("Growth ", pp.bold("+42%", color="C3"), " over ", pp.italic("6 months")))
 ```
 
-Unknown TeX commands and characters no font can draw raise a
+A line break in a label (`"\n"`) starts a new line, and titles and axis labels that
+are too long for the plot wrap by themselves. Math covers what papers need, from
+`\frac` and `\sqrt` to `\overset`, `\underbrace` and matrices. A dollar sign
+without a partner is a dollar sign. Arabic and Hebrew are set right to left.
+
+Unknown TeX commands and characters no font can draw give a
 `pp.MathTextWarning`.
 
 ## Themes
@@ -207,7 +218,8 @@ than a line, such as error bars and contours, keep their proportion.
 
 Built in: `default`, `dark` and `grayscale`. Fonts are looked up on your
 system in the order given; the bundled Liberation Sans (metric-compatible with
-Arial) is the fallback, and the chosen font is embedded in every saved file.
+Arial) is the fallback, and the chosen font is embedded in every saved file. You are warned
+when none of yours is installed; `theme.resolved_font` tells which one is used.
 
 ## Saving
 
@@ -215,14 +227,31 @@ Arial) is the fallback, and the chosen font is embedded in every saved file.
 
 | | |
 |---|---|
-| `.pdf` | vector; real embedded text; `tagged=True` for accessible PDF |
-| `.svg` | vector; real text and embedded fonts |
+| `.pdf` | vector; real embedded text |
+| `.svg` | vector; real text and embedded fonts; parts are named for editing |
 | `.png` | raster at `dpi` (default 200) |
 | `.html` | self-contained page; interactive for 3D figures |
 
+`title=` and `alt=` describe the figure to screen readers in every format. With
+`alt=`, a PDF is also tagged, as publishers ask of accessible files;
+`tagged=True` does that with a description made from the labels.
+
 `dpi` also sets the resolution of images inside vector files, and
 `transparent=True` drops the background. `fig.to_bytes("png")` returns the
-data instead of writing a file. In a notebook a figure displays itself.
+data instead of writing a file. In a notebook a figure displays itself;
+[in a script](recipes.md#look-at-a-figure-without-a-notebook), save it and open
+the file.
+
+## Large data
+
+Lines with millions of points save quickly in every format, because points that
+would not change the drawing are left out (`simplify=False` keeps them all). A
+scatter plot has to keep every marker, so above roughly 100,000 points a PDF or
+SVG becomes large and slow to open: save a PNG, or show the density with
+`hist2d` or `hexbin`.
+
+Rendering does not hold Python's global lock, so a thread pool
+[saves many figures at once](recipes.md#save-many-figures-at-once).
 
 ## Polar, 3D and animation
 
@@ -234,13 +263,26 @@ fig, ax = pp.subplots(projection="3d")
 ax.surface(X, Y, Z)  # also scatter, line, wireframe, bar3d, quiver
 ax.set(elev=25, azim=-60)
 fig.save("surface.html")  # drag to rotate in the browser
+```
 
-pp.animate(lambda i: make_figure(i), frames=60, fps=24).save("movie.gif")
+An animation is a function that returns the figure for a frame:
+
+```python
+def frame(i):
+    fig, ax = pp.subplots()
+    ax.line(x, np.sin(x + i / 10))
+    ax.set(ylim=(-1.1, 1.1))
+    return fig
+
+
+pp.animate(frame, frames=60, fps=24).save("movie.gif")  # or .png, an animated PNG
 ```
 
 ## Coming from matplotlib
 
-The names are mostly the same. The main differences:
+The names are mostly the same; [Coming from
+matplotlib](migrating-from-matplotlib.md) has a full translation table. The main
+differences:
 
 - `plot` is `line` (lines) and `scatter` (markers).
 - `set_xlabel(...)`, `set_xlim(...)` and friends are one call: `ax.set(xlabel=..., xlim=...)`.

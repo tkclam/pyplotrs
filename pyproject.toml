@@ -16,6 +16,7 @@ license-files = [
     "crates/engine/fonts/*.txt",
     "crates/engine/fonts/NOTICE.md",
     "vendor/krilla-0.8.2/LICENSE-*",
+    "vendor/krilla-0.8.2/icc/LICENSE",
     "vendor/krilla-0.8.2/PYPLOTRS_PATCH.md",
 ]
 authors = [{ name = "tkclam" }]
@@ -59,6 +60,13 @@ features = ["pyo3/extension-module"]
 include = [
     { path = "crates/engine/fonts/*", format = "sdist" },
     { path = "vendor/krilla-0.8.2/**/*", format = "sdist" },
+    # What the tests read, so that a packager can check a build from the sdist.
+    { path = "tests/*.py", format = "sdist" },
+    { path = "examples/*.py", format = "sdist" },
+    { path = "tools/*", format = "sdist" },
+    { path = "docs/**/*", format = "sdist" },
+    { path = "mkdocs.yml", format = "sdist" },
+    { path = ".gitattributes", format = "sdist" },
 ]
 
 [tool.pytest.ini_options]

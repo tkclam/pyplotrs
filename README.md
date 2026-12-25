@@ -7,7 +7,7 @@
 Fast, publication-quality figures for Python, with a Rust rendering core.
 
 <p align="center">
-  <img src="docs/gallery/subplots.png" alt="A four-panel figure" width="600">
+  <img src="https://raw.githubusercontent.com/tkclam/pyplotrs/main/docs/gallery/subplots.png" alt="A four-panel figure" width="600">
 </p>
 
 ```python
@@ -66,9 +66,9 @@ The code is in three parts:
 | `crates/python` | Rust: the `pyplotrs._core` extension, a thin layer over the engine |
 | `python/pyplotrs` | Python: figures, axes, artists, layout, styling |
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
+See [CONTRIBUTING.md](https://github.com/tkclam/pyplotrs/blob/main/CONTRIBUTING.md) for more.
 
 ## License
 
 MIT. Bundled fonts and colormap data carry their own permissive licenses;
-see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+see [THIRD-PARTY-NOTICES.md](https://github.com/tkclam/pyplotrs/blob/main/THIRD-PARTY-NOTICES.md).

@@ -35,7 +35,7 @@ pip install pyplotrs
 ```
 
 Wheels are built for Linux, macOS and Windows on Python 3.11 and newer. There
-are no runtime dependencies; NumPy arrays and pandas or polars columns work when given.
+are no runtime dependencies; NumPy arrays and pandas or polars columns work as input.
 
 To build from source you need a Rust toolchain (1.92+) and
 [uv](https://docs.astral.sh/uv/):
@@ -46,5 +46,10 @@ uv sync        # builds the extension and installs dev tools
 uv run pytest
 ```
 
-Next: the [guide](guide.md), the [gallery](gallery.md), or the
-[API reference](api.md).
+## Next
+
+- [Guide](guide.md): every feature, briefly.
+- [Recipes](recipes.md): complete panels for papers, ready to copy.
+- [Coming from matplotlib](migrating-from-matplotlib.md): what differs, with a
+  translation table.
+- [Gallery](gallery.md) and [API reference](api.md).

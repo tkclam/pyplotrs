@@ -58,6 +58,7 @@ class Colormap:
         return (self.table[i], self.table[i + 1], self.table[i + 2], 255)
 
     def reversed(self) -> Colormap:
+        """The same colors from the other end, as with an ``_r`` name."""
         rows = [self.table[i : i + 3] for i in range(0, 768, 3)]
         name = self.name[:-2] if self.name.endswith("_r") else self.name + "_r"
         return Colormap(name, b"".join(reversed(rows)))
@@ -114,4 +115,5 @@ def palette(name: str) -> tuple[RGBA, ...]:
 
 
 def palette_names() -> list[str]:
+    """The names that `palette` takes."""
     return list(_core.palette_names())

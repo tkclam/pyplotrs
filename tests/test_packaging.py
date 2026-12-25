@@ -10,8 +10,6 @@ import pytest
 
 import pyplotrs as pp
 
-from .conftest import known
-
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())
 CARGO = tomllib.loads((ROOT / "Cargo.toml").read_text())
@@ -113,7 +111,6 @@ def test_the_gallery_shows_every_example():
         assert any(pathlib.Path(image).stem.startswith(stem) for image in images), path.name
 
 
-@known("QLT-20")
 @pytest.mark.parametrize("name", [".gitattributes", "vendor/krilla-0.8.2/PYPLOTRS_PATCH.md"])
 def test_paths_in_repository_files_exist(name):
     text = (ROOT / name).read_text(encoding="utf-8")

@@ -22,16 +22,6 @@ pub enum Category {
 }
 
 impl Category {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Category::PerceptuallyUniform => "perceptually_uniform",
-            Category::Sequential => "sequential",
-            Category::Diverging => "diverging",
-            Category::Cyclic => "cyclic",
-            Category::Miscellaneous => "miscellaneous",
-        }
-    }
-
     fn parse(s: &str) -> Option<Category> {
         Some(match s {
             "perceptually_uniform" => Category::PerceptuallyUniform,
@@ -48,12 +38,14 @@ pub struct ContinuousEntry {
     pub name: &'static str,
     pub offset: usize,
     pub category: Category,
+    #[expect(dead_code, reason = "says where the table came from")]
     pub source: Source,
 }
 
 pub struct CategoricalEntry {
     pub name: &'static str,
     pub colors: &'static [[u8; 3]],
+    #[expect(dead_code, reason = "says where the table came from")]
     pub source: Source,
 }
 
@@ -82,13 +74,6 @@ fn read_table(offset: usize) -> [[u8; 3]; 256] {
         table[i] = [chunk[0], chunk[1], chunk[2]];
     }
     table
-}
-
-/// `(category, source)` for a continuous colormap name (ignoring any `_r`
-/// suffix - a reversed map has the same category/source as its base).
-pub fn continuous_meta(name: &str) -> Option<(Category, Source)> {
-    let base = name.strip_suffix("_r").unwrap_or(name);
-    find_continuous(base).map(|e| (e.category, e.source))
 }
 
 /// Names of every built-in continuous colormap (no `_r` variants listed -
