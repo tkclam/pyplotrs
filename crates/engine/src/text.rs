@@ -50,6 +50,62 @@ fn covers(font: &FontData, text: &str) -> bool {
     missing_glyphs(font, text).is_empty()
 }
 
+/// The plain character a superscript or subscript one is a small copy of, and
+/// how far it is lowered, in em.
+fn script_base(c: char) -> Option<(char, f32)> {
+    const RAISED: (&str, &str) = ("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ", "0123456789+−=()ni");
+    const LOWERED: (&str, &str) = (
+        "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜᵢⱼᵣᵤᵥ",
+        "0123456789+−=()aeoxhklmnpstijruv",
+    );
+    [(RAISED, -0.29), (LOWERED, 0.12)]
+        .iter()
+        .find_map(|((from, to), shift)| {
+            let i = from.chars().position(|f| f == c)?;
+            Some((to.chars().nth(i)?, *shift))
+        })
+}
+
+/// Size of a synthesized superscript or subscript, in em.
+const SCRIPT_SIZE: f32 = 0.6;
+
+/// Whether `c` is a superscript or subscript `font` lacks but has the plain
+/// character for.
+pub fn makes_script(font: &FontData, c: char) -> bool {
+    script_base(c).is_some_and(|(base, _)| {
+        !covers(font, c.encode_utf8(&mut [0; 4])) && covers(font, base.encode_utf8(&mut [0; 4]))
+    })
+}
+
+/// Shape a stretch of `text` in `font`. Where the font lacks a superscript or
+/// subscript (Arial has no `₂`), all of them are small copies of its plain
+/// characters: those of another font would stand out.
+fn shape_part(font: &FontData, text: &str, size: f32, rtl: bool, runs: &mut Vec<GlyphRun>) {
+    if text.is_ascii() || !text.chars().any(|c| makes_script(font, c)) {
+        runs.push(shape_text(font, text, size, rtl));
+        return;
+    }
+    let shift = |c: char| script_base(c).map(|(_, shift)| shift);
+    let chars: Vec<char> = text.chars().collect();
+    let mut parts: Vec<GlyphRun> = (chars.chunk_by(|a, b| shift(*a) == shift(*b)))
+        .map(|part| {
+            let Some(shift) = shift(part[0]) else {
+                return shape_text(font, &String::from_iter(part), size, rtl);
+            };
+            let plain: String = (part.iter().filter_map(|c| script_base(*c)))
+                .map(|(base, _)| base)
+                .collect();
+            let mut run = shape_text(font, &plain, SCRIPT_SIZE * size, false);
+            run.glyphs.iter_mut().for_each(|g| g.y += shift * size);
+            run
+        })
+        .collect();
+    if rtl {
+        parts.reverse();
+    }
+    runs.append(&mut parts);
+}
+
 /// Cut `text` where the face changes: each character goes to `primary` or the
 /// first fallback that has it, and to `primary` when none does.
 fn split_by_face<'a>(
@@ -71,7 +127,7 @@ fn split_by_face<'a>(
             continue;
         }
         let one = &text[i..i + ch.len_utf8()];
-        let has = |f: &&FontData| covers(f, one);
+        let has = |f: &&FontData| covers(f, one) || makes_script(f, ch);
         let face = (std::iter::once(primary).chain(fallbacks))
             .find(has)
             .unwrap_or(primary);
@@ -107,14 +163,16 @@ pub fn shape_with_fallback(
             parts.reverse();
         }
         for (font, part) in parts {
-            let mut run = shape_text(font, part, size, rtl);
+            let first = runs.len();
+            shape_part(font, part, size, rtl, &mut runs);
             // Positions are global, but `source_text` and clusters stay per run: PDF
             // and SVG map each run's glyphs back to its own text.
-            for g in &mut run.glyphs {
-                g.x += cursor;
+            for run in &mut runs[first..] {
+                for g in &mut run.glyphs {
+                    g.x += cursor;
+                }
+                cursor += run_width(run);
             }
-            cursor += run_width(&run);
-            runs.push(run);
         }
     }
     runs
@@ -284,6 +342,21 @@ pub fn font_vmetrics(font: &FontData, size: f32) -> VMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_the_font_lacks_are_made_from_its_own_digits() {
+        let font = FontData::from_bytes(liberation(), 0);
+        assert!(makes_script(&font, '⁻') && !makes_script(&font, '²'));
+        let stix = FontData::from_bytes(crate::fonts::STIX_MATH.to_vec(), 0);
+        let runs = shape_with_fallback(&font, &[stix], "H₂O m⁻²", 10.0, false);
+        assert!(runs.iter().all(|r| r.font.key() == font.key()));
+        let text: Vec<&str> = runs.iter().map(|r| &r.source_text[..]).collect();
+        assert_eq!(text, ["H", "2", "O m", "−2"]);
+        assert!(runs[1].glyphs[0].y > 0.0 && runs[3].glyphs[0].y < 0.0);
+        assert!(runs[1].size < runs[0].size);
+        let xs: Vec<f32> = runs.iter().map(|r| r.glyphs[0].x).collect();
+        assert!(xs.is_sorted(), "{xs:?}");
+    }
 
     /// The bundled Liberation Sans, so the parse in `font_vmetrics` succeeds.
     fn liberation() -> Vec<u8> {

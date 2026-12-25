@@ -415,6 +415,7 @@ impl Scene {
         let body = &self.fonts.face(FaceStyle::default()).data;
         text::missing_glyphs(body, s)
             .into_iter()
+            .filter(|c| !text::makes_script(body, *c))
             .filter(|c| {
                 let one = c.to_string();
                 self.fonts
