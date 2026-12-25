@@ -17,6 +17,9 @@ from dataclasses import dataclass
 from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 from . import _check, _hints
+from ._data import figsize_points
+from .colormaps import Colormap
+from .colormaps import get as get_colormap
 from .colors import RGBA, ColorLike, to_rgba
 
 __all__ = ["Theme", "dark", "default", "get_theme", "grayscale", "set_theme"]
@@ -88,12 +91,19 @@ class Theme:
     tick_length: float = 2.5
     tick_direction: Literal["out", "in"] = "out"
 
+    # Lines and markers. Marks that are usually thinner than a line (error
+    # bars, contours, the edges of bars) or smaller keep their proportion.
     line_width: float = 1.2
     marker_size: float = 5.0
+    cmap: str | Colormap = "viridis"
 
     grid: bool = False
     grid_color: RGBA = (221, 221, 221, 255)
     grid_width: float = 0.6
+
+    # The page, in points, and the pixels per inch of saved images.
+    figsize: tuple[float, float] = (250.0, 200.0)
+    dpi: float = 200.0
 
     # `None` paints nothing: PDF/SVG stay transparent and PNG is white.
     figure_facecolor: RGBA | None = None
@@ -120,6 +130,9 @@ class Theme:
         for side in spines:
             _check.choice("each of spines", side, sides)
         object.__setattr__(self, "spines", spines)
+        get_colormap(self.cmap)
+        object.__setattr__(self, "figsize", figsize_points(self.figsize, "pt"))
+        _check.positive("dpi", self.dpi)
         if not self.palette:
             raise ValueError("palette needs at least one color")
         object.__setattr__(self, "palette", tuple(to_rgba(c) for c in self.palette))

@@ -59,6 +59,7 @@ from .artists import (
 from .colors import RGBA, ColorLike, is_number_color, with_alpha
 from .text import Label, as_label
 from .theme import Theme
+from .theme import default as DEFAULT
 
 if TYPE_CHECKING:
     from .figure import Figure
@@ -101,7 +102,7 @@ class LineOptions(TypedDict, total=False):
     linestyle: str
     marker: str | None
     markersize: float | None
-    cmap: Cmap
+    cmap: Cmap | None
     norm: NormLike
     vmin: float | None
     vmax: float | None
@@ -116,7 +117,7 @@ class ShapeOptions(TypedDict, total=False):
 
     color: Color
     edgecolor: Color
-    edgewidth: float
+    edgewidth: float | None
     linestyle: str
     hatch: str | None
     alpha: float
@@ -171,6 +172,18 @@ class AxesBase(_hints.Strict):
         else:
             self._turns = dict.fromkeys(turns, i + 1)
         return taken[i]
+
+    def _width(self, given: float | None, usual: float) -> float:
+        """A line width: as given, or ``usual`` for the default theme, wider
+        and narrower with the theme's ``line_width``."""
+        return usual * (self.theme.line_width / DEFAULT.line_width) if given is None else given
+
+    def _msize(self, given: float | None, usual: float) -> float:
+        """Likewise for the size of a marker."""
+        return usual * (self.theme.marker_size / DEFAULT.marker_size) if given is None else given
+
+    def _cmap(self, given: Cmap | None) -> _colormaps.Colormap:
+        return _colormaps.get(self.theme.cmap if given is None else given)
 
     def _ink(self, color: Color, alpha: float) -> RGBA | None:
         """A text color; ``None`` leaves it to the theme."""
@@ -353,7 +366,7 @@ class Axes(AxesBase):
         linestyle: str = "solid",
         marker: str | None = None,
         markersize: float | None = None,
-        cmap: Cmap = "viridis",
+        cmap: Cmap | None = None,
         norm: NormLike = None,
         vmin: float | None = None,
         vmax: float | None = None,
@@ -378,7 +391,7 @@ class Axes(AxesBase):
         if c is not None:
             values = data.column(c, "line(): c")
             data.same_length("line", x=xs, c=values)
-            cm = _colormaps.get(cmap)
+            cm = self._cmap(cmap)
             nrm = _norms.get(norm, vmin, vmax).autoscale(values)
             rgba = with_alpha(cm(0.5), alpha) if color is None else self._color(color, alpha)
         else:
@@ -411,12 +424,12 @@ class Axes(AxesBase):
         color: Color = None,
         size: float | None = None,
         marker: str = "o",
-        cmap: Cmap = "viridis",
+        cmap: Cmap | None = None,
         norm: NormLike = None,
         vmin: float | None = None,
         vmax: float | None = None,
         edgecolor: Color = None,
-        edgewidth: float = 1.0,
+        edgewidth: float | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -431,7 +444,7 @@ class Axes(AxesBase):
         if c is not None:
             values = data.column(c, "scatter(): c")
             data.same_length("scatter", x=xs, c=values)
-            cm = _colormaps.get(cmap)
+            cm = self._cmap(cmap)
             nrm = _norms.get(norm, vmin, vmax).autoscale(values)
             color = (
                 with_alpha(cm(0.5), alpha) if color is None else self._color(color, alpha, "marker")
@@ -446,7 +459,7 @@ class Axes(AxesBase):
                 self.theme.marker_size if size is None else size,
                 marker,
                 None if edgecolor is None else self.theme.color(edgecolor),
-                edgewidth,
+                self._width(edgewidth, 1.0),
                 values,
                 cm,
                 nrm,
@@ -532,7 +545,7 @@ class Axes(AxesBase):
         color: Color = None,
         marker: str | None = "o",
         markersize: float | None = None,
-        linewidth: float = 1.0,
+        linewidth: float | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -541,6 +554,7 @@ class Axes(AxesBase):
         xs, ys = self._xy("stem", x, y)
         col = self._color(color, alpha)
         n = len(xs)
+        linewidth = self._width(linewidth, 1.0)
         stems = Segments(xs, array("d", [bottom]) * n, xs, ys, col, linewidth)
         parts: list[Artist] = [stems]
         if n:
@@ -570,9 +584,9 @@ class Axes(AxesBase):
         xerr: Any = None,
         color: Color = None,
         marker: str | None = "o",
-        markersize: float = 4.0,
+        markersize: float | None = None,
         linestyle: str = "none",
-        linewidth: float = 1.0,
+        linewidth: float | None = None,
         capsize: float = 2.0,
         alpha: float = 1.0,
         label: Label | None = None,
@@ -601,10 +615,10 @@ class Axes(AxesBase):
                 err(xerr, "xerr"),
                 err(yerr, "yerr"),
                 self._color(color, alpha, kind),
-                linewidth,
+                self._width(linewidth, 1.0),
                 linestyle,
                 marker,
-                markersize,
+                self._msize(markersize, 4.0),
                 capsize,
             ),
             label,
@@ -623,7 +637,7 @@ class Axes(AxesBase):
         bottom: Any = 0.0,
         color: Colors = None,
         edgecolor: Color = None,
-        edgewidth: float = 0.75,
+        edgewidth: float | None = None,
         hatch: str | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
@@ -647,7 +661,7 @@ class Axes(AxesBase):
                 data.f64([p + q for p, q in zip(b, h, strict=True)]),
                 fill,
                 None if edgecolor is None else self.theme.color(edgecolor),
-                edgewidth,
+                self._width(edgewidth, 0.75),
                 hatch,
                 fills,
                 sticky_y=sorted(set(b)) if data.is_number(bottom) else [],
@@ -666,7 +680,7 @@ class Axes(AxesBase):
         left: Any = 0.0,
         color: Colors = None,
         edgecolor: Color = None,
-        edgewidth: float = 0.75,
+        edgewidth: float | None = None,
         hatch: str | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
@@ -688,7 +702,7 @@ class Axes(AxesBase):
                 data.f64([v + hh for v in ys]),
                 fill,
                 None if edgecolor is None else self.theme.color(edgecolor),
-                edgewidth,
+                self._width(edgewidth, 0.75),
                 hatch,
                 fills,
                 sticky_x=sorted(set(lft)) if data.is_number(left) else [],
@@ -854,6 +868,8 @@ class Axes(AxesBase):
         positions: data.Coords | None = None,
         width: float = 0.5,
         color: Color = None,
+        linewidth: float | None = None,
+        markersize: float | None = None,
         whis: float = 1.5,
         showfliers: bool = True,
         orientation: Literal["vertical", "horizontal"] = "vertical",
@@ -863,7 +879,8 @@ class Axes(AxesBase):
     ) -> BoxPlot:
         """Box-and-whisker plots, one per dataset. ``values`` is a list of
         samples, a dict or data frame (its keys become categories on the axis),
-        a 2-D array (one box per column) or one flat sample.
+        a 2-D array (one box per column) or one flat sample. ``markersize`` is
+        that of the outliers.
 
         Unnamed boxes stand at 0, 1, 2, ..., as named ones do, unless
         ``positions`` says otherwise. Each gets a tick, so that
@@ -873,7 +890,16 @@ class Axes(AxesBase):
         pos, sets = self._groups("boxplot", values, positions, "x" if vertical else "y")
         stats = [data.boxstats(s, _check.length("whis", whis)) for s in sets]
         return self._add(
-            BoxPlot(pos, stats, self._color(color, alpha, "area"), width, showfliers, vertical),
+            BoxPlot(
+                pos,
+                stats,
+                self._color(color, alpha, "area"),
+                width,
+                showfliers,
+                vertical,
+                self._width(linewidth, 1.0),
+                self._msize(markersize, 4.0),
+            ),
             label,
             zorder,
             alpha,
@@ -919,7 +945,7 @@ class Axes(AxesBase):
             counts.append(2 * len(grid))
         if not vertical:
             xs, ys = ys, xs
-        violins = Polygons(xs, ys, counts, with_alpha(col, alpha), col, 1.0)
+        violins = Polygons(xs, ys, counts, with_alpha(col, alpha), col, self._width(None, 1.0))
         self._add(violins, label, zorder, alpha)._edge_follows = True
         return violins
 
@@ -1019,7 +1045,7 @@ class Axes(AxesBase):
         self,
         z: Any,
         *,
-        cmap: Cmap = "viridis",
+        cmap: Cmap | None = None,
         norm: NormLike = None,
         vmin: float | None = None,
         vmax: float | None = None,
@@ -1048,7 +1074,7 @@ class Axes(AxesBase):
         ext = _extent(extent, w, h, origin)
         self._image_axes(ext, aspect)
         return self._add(
-            Image(values, w, h, ext, _colormaps.get(cmap), nrm, origin), None, zorder, alpha
+            Image(values, w, h, ext, self._cmap(cmap), nrm, origin), None, zorder, alpha
         )
 
     def _image_axes(self, extent: tuple[float, float, float, float], aspect: str) -> None:
@@ -1064,7 +1090,7 @@ class Axes(AxesBase):
     def pcolormesh(
         self,
         *args: Any,
-        cmap: Cmap = "viridis",
+        cmap: Cmap | None = None,
         norm: NormLike = None,
         vmin: float | None = None,
         vmax: float | None = None,
@@ -1077,7 +1103,7 @@ class Axes(AxesBase):
         xc, yc, values, w, h = _mesh_args(args)
         xe = xc if len(xc) == w + 1 else data.edges_from_centers(xc)
         ye = yc if len(yc) == h + 1 else data.edges_from_centers(yc)
-        cm = _colormaps.get(cmap)
+        cm = self._cmap(cmap)
         nrm = _norms.get(norm, vmin, vmax).autoscale(values)
         lin = isinstance(self.xaxis.scale, _scales.Linear) and isinstance(
             self.yaxis.scale, _scales.Linear
@@ -1119,7 +1145,7 @@ class Axes(AxesBase):
         levels: int | data.Floats | None = None,
         color: Colors = None,
         cmap: Cmap | None = None,
-        linewidth: float = 0.8,
+        linewidth: float | None = None,
         linestyle: str = "solid",
         alpha: float = 1.0,
         label: Label | None = None,
@@ -1130,7 +1156,7 @@ class Axes(AxesBase):
         ``color`` is one color, or a list to go through level by level."""
         xc, yc, values, w, h = _mesh_args(args)
         lv = data.levels(values, levels, filled=False)
-        cm = _colormaps.get(cmap or "viridis")
+        cm = self._cmap(cmap)
         nrm = _norms.Norm(min(lv), max(lv)) if lv else _norms.Norm(0.0, 1.0)
         if color is None and cmap is None:
             line_colors = [self._color(None, alpha)] * len(lv)
@@ -1140,6 +1166,7 @@ class Axes(AxesBase):
             line_colors = [self._color(next(cycle), alpha) for _ in lv]
         else:
             line_colors = [with_alpha(cm(nrm(v)), alpha) for v in lv]
+        linewidth = self._width(linewidth, 0.8)
         children: list[Artist] = []
         for li, closed, pts in _core.contour_lines(values, w, h, data.f64(lv)):
             px = [data.interp(xc, p[0]) for p in pts]
@@ -1170,7 +1197,7 @@ class Axes(AxesBase):
         self,
         *args: Any,
         levels: int | data.Floats | None = None,
-        cmap: Cmap = "viridis",
+        cmap: Cmap | None = None,
         alpha: float = 1.0,
         upsample: int = 8,
         zorder: float = 0.0,
@@ -1178,7 +1205,7 @@ class Axes(AxesBase):
         """Filled contours of ``Z``, one color per band between levels."""
         xc, yc, values, w, h = _mesh_args(args)
         edges = data.levels(values, levels, filled=True)
-        cm = _colormaps.get(cmap)
+        cm = self._cmap(cmap)
         nrm = _norms.BoundaryNorm(edges) if len(edges) >= 2 else _norms.Norm(0.0, 1.0)
         nb = max(len(edges) - 1, 1)
         band_lut = b"".join(bytes(with_alpha(cm((i + 0.5) / nb), alpha)) for i in range(nb))
@@ -1197,7 +1224,7 @@ class Axes(AxesBase):
         *,
         bins: int | tuple[int, int] = 20,
         range: tuple[Range, Range] | None = None,
-        cmap: Cmap = "viridis",
+        cmap: Cmap | None = None,
         norm: NormLike = None,
         vmin: float | None = None,
         vmax: float | None = None,
@@ -1216,7 +1243,7 @@ class Axes(AxesBase):
         self.xaxis.margin = self.yaxis.margin = 0.0
         nrm = _norms.get(norm, vmin, vmax).autoscale(counts)
         return self._add(
-            Image(counts, nx, ny, (xlo, xhi, ylo, yhi), _colormaps.get(cmap), nrm, "lower"),
+            Image(counts, nx, ny, (xlo, xhi, ylo, yhi), self._cmap(cmap), nrm, "lower"),
             None,
             zorder,
             alpha,
@@ -1228,7 +1255,7 @@ class Axes(AxesBase):
         y: Any,
         *,
         gridsize: int = 30,
-        cmap: Cmap = "viridis",
+        cmap: Cmap | None = None,
         norm: NormLike = None,
         vmin: float | None = None,
         vmax: float | None = None,
@@ -1242,7 +1269,7 @@ class Axes(AxesBase):
         cells, sx, sy = _core.hexbin(xs, ys, _check.count("gridsize", gridsize), xlo, xhi, ylo, yhi)
         cells = [c for c in cells if c[2] >= mincount]
         counts = data.f64([c[2] for c in cells])
-        cm = _colormaps.get(cmap)
+        cm = self._cmap(cmap)
         nrm = _norms.get(norm, vmin, vmax).autoscale(counts)
         lut, code = nrm.lut(cm, alpha)
         fills = _core.map_colors(counts, lut, *nrm.limits, code)
@@ -1268,7 +1295,7 @@ class Axes(AxesBase):
         *,
         scale: float = 1.0,
         color: Color = None,
-        linewidth: float = 1.0,
+        linewidth: float | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -1282,7 +1309,10 @@ class Axes(AxesBase):
         vs = data.f64([s * scale for s in data.column(flat[3], "quiver(): v")])
         data.same_length("quiver", x=xs, y=ys, u=us, v=vs)
         return self._add(
-            Arrows(xs, ys, us, vs, self._color(color, alpha), linewidth), label, zorder, alpha
+            Arrows(xs, ys, us, vs, self._color(color, alpha), self._width(linewidth, 1.0)),
+            label,
+            zorder,
+            alpha,
         )
 
     def streamplot(
@@ -1294,7 +1324,7 @@ class Axes(AxesBase):
         *,
         density: float = 1.0,
         color: Color = None,
-        linewidth: float = 1.0,
+        linewidth: float | None = None,
         arrows: bool = True,
         alpha: float = 1.0,
         label: Label | None = None,
@@ -1308,6 +1338,7 @@ class Axes(AxesBase):
         if (w, h) != (w2, h2) or (len(xc), len(yc)) != (w, h):
             raise ValueError("streamplot() needs u and v of shape (len(y), len(x))")
         density = _check.positive("density", density)
+        linewidth = self._width(linewidth, 1.0)
         col = self._color(color, alpha)
         parts: list[Artist] = []
         heads = ([], [], [], [])
@@ -1347,7 +1378,7 @@ class Axes(AxesBase):
         xmax: Any,
         *,
         color: Color = None,
-        linewidth: float = 1.0,
+        linewidth: float | None = None,
         linestyle: str = "solid",
         alpha: float = 1.0,
         label: Label | None = None,
@@ -1363,7 +1394,7 @@ class Axes(AxesBase):
                 data.full(xmax, n, "hlines(): xmax"),
                 ys,
                 self._color(color, alpha),
-                linewidth,
+                self._width(linewidth, 1.0),
                 linestyle,
             ),
             label,
@@ -1378,7 +1409,7 @@ class Axes(AxesBase):
         ymax: Any,
         *,
         color: Color = None,
-        linewidth: float = 1.0,
+        linewidth: float | None = None,
         linestyle: str = "solid",
         alpha: float = 1.0,
         label: Label | None = None,
@@ -1394,7 +1425,7 @@ class Axes(AxesBase):
                 xs,
                 data.full(ymax, n, "vlines(): ymax"),
                 self._color(color, alpha),
-                linewidth,
+                self._width(linewidth, 1.0),
                 linestyle,
             ),
             label,
@@ -1410,7 +1441,7 @@ class Axes(AxesBase):
         lineoffset: float = 1.0,
         linelength: float = 0.8,
         color: Colors = None,
-        linewidth: float = 1.0,
+        linewidth: float | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -1427,6 +1458,7 @@ class Axes(AxesBase):
             lo.extend(array("d", [c - linelength / 2]) * len(r))
             hi.extend(array("d", [c + linelength / 2]) * len(r))
         ends = (along, lo, along, hi) if not _vertical(orientation) else (lo, along, hi, along)
+        linewidth = self._width(linewidth, 1.0)
         colors = self._each("eventplot", color, len(sizes), "rows", alpha)
         if not colors:
             one = Segments(*ends, self._color(color if colors is None else None, alpha), linewidth)
@@ -1592,7 +1624,7 @@ class Axes(AxesBase):
         *,
         color: Color = None,
         edgecolor: Color = None,
-        edgewidth: float = 1.0,
+        edgewidth: float | None = None,
         linestyle: str = "solid",
         hatch: str | None = None,
         alpha: float = 1.0,
@@ -1605,7 +1637,7 @@ class Axes(AxesBase):
             self._coords([y for _, y in points], "y", "polygon(): y"),
             color,
             edgecolor,
-            edgewidth,
+            self._width(edgewidth, 1.0),
             linestyle,
             hatch,
             alpha,
@@ -1663,7 +1695,7 @@ class Axes(AxesBase):
         dy: float,
         *,
         color: Color = None,
-        linewidth: float = 1.0,
+        linewidth: float | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -1672,7 +1704,9 @@ class Axes(AxesBase):
         col = self._color(self.theme.text_color if color is None else color, alpha)
         x, y = self._point("arrow", (x, y))
         return self._add(
-            Arrows(_one(x), _one(y), _one(dx), _one(dy), col, linewidth, 7.0, 3.0),
+            Arrows(
+                _one(x), _one(y), _one(dx), _one(dy), col, self._width(linewidth, 1.0), 7.0, 3.0
+            ),
             label,
             zorder,
             alpha,
@@ -1689,7 +1723,7 @@ class Axes(AxesBase):
         ylabel: Label | None = None,
         loc: Corner | tuple[float, float] = "lower right",
         color: Color = None,
-        linewidth: float = 1.5,
+        linewidth: float | None = None,
         fontsize: float | None = None,
         pad: float = 4.0,
         zorder: float = 3.0,
@@ -1723,7 +1757,7 @@ class Axes(AxesBase):
                 lab(ylabel, y),
                 loc if isinstance(loc, str) else (float(loc[0]), float(loc[1])),
                 None if color is None else self.theme.color(color),
-                linewidth,
+                self._width(linewidth, 1.5),
                 fontsize,
                 pad,
             ),

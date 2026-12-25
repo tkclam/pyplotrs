@@ -286,7 +286,7 @@ class Artist:
             if getattr(self, "cmap", None) is None:
                 raise AttributeError(f"this {kind} is not colored by value, so it has no {name}")
             if check is Colormap:
-                return _colormaps.get(value or "viridis")
+                return _colormaps.get(self._axes.theme.cmap if value is None else value)
             colored: Any = self
             return _norms.get(value).autoscale(colored.values)
         value = check(name, value)
@@ -1121,6 +1121,8 @@ class BoxPlot(Artist):
     width: float = 0.5
     showfliers: bool = True
     vertical: bool = True
+    linewidth: float = 1.0
+    markersize: float = 4.0
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         hw = self.width / 2
@@ -1135,7 +1137,7 @@ class BoxPlot(Artist):
         return (pr, vr) if self.vertical else (vr, pr)
 
     def draw(self, canvas: Canvas, view: View) -> None:
-        hw, c = self.width / 2, self.color
+        hw, c, lw = self.width / 2, self.color, self.linewidth
 
         def xy(p: list[float], v: list[float]) -> tuple[Array, Array]:
             return (f64(p), f64(v)) if self.vertical else (f64(v), f64(p))
@@ -1145,8 +1147,8 @@ class BoxPlot(Artist):
         q3 = [s["q3"] for s in self.stats]
         x0, y0 = xy([p - hw for p in pos], q1)
         x1, y1 = xy([p + hw for p in pos], q3)
-        canvas.rects(x0, y0, x1, y1, view.tf, fill=with_alpha(c, 0.25), stroke=c, width=1.0)
-        for key, width in (("med", 1.6),):
+        canvas.rects(x0, y0, x1, y1, view.tf, fill=with_alpha(c, 0.25), stroke=c, width=lw)
+        for key, width in (("med", 1.6 * lw),):
             med = [s[key] for s in self.stats]
             a, b = xy([p - hw for p in pos], med)
             e, f = xy([p + hw for p in pos], med)
@@ -1154,17 +1156,18 @@ class BoxPlot(Artist):
         for edge, end in (("q1", "lo"), ("q3", "hi")):
             a, b = xy(pos, [s[edge] for s in self.stats])
             e, f = xy(pos, [s[end] for s in self.stats])
-            canvas.segments(a, b, e, f, view.tf, color=c, width=1.0)
+            canvas.segments(a, b, e, f, view.tf, color=c, width=lw)
             a, b = xy([p - hw / 2 for p in pos], [s[end] for s in self.stats])
             e, f = xy([p + hw / 2 for p in pos], [s[end] for s in self.stats])
-            canvas.segments(a, b, e, f, view.tf, color=c, width=1.0)
+            canvas.segments(a, b, e, f, view.tf, color=c, width=lw)
         if self.showfliers:
             fp = [p for p, s in zip(pos, self.stats, strict=True) for _ in s["fliers"]]
             fv = [v for s in self.stats for v in s["fliers"]]
             if fv:
                 a, b = xy(fp, fv)
+                size = self.markersize
                 canvas.markers(
-                    a, b, view.tf, marker="o", size=4.0, fill=None, edge=c, edge_width=0.8
+                    a, b, view.tf, marker="o", size=size, fill=None, edge=c, edge_width=0.8 * lw
                 )
 
     def legend_key(self) -> Key:

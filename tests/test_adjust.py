@@ -27,7 +27,7 @@ MARKS = {
     "barh": lambda ax, **kw: ax.barh(X, [1, 2, 3], **kw),
     "hist": lambda ax, **kw: ax.hist([1, 2, 2, 3], **kw),
     "fill_between": lambda ax, **kw: ax.fill_between(X, X, **kw),
-    "boxplot": lambda ax, **kw: ax.boxplot([X], **kw),
+    "boxplot": lambda ax, **kw: ax.boxplot([[*X, 99.0]], **kw),
     "violinplot": lambda ax, **kw: ax.violinplot([X], **kw),
     "quiver": lambda ax, **kw: ax.quiver(X, X, X, X, **kw),
     "streamplot": lambda ax, **kw: ax.streamplot(X, X, np.ones((3, 3)), np.ones((3, 3)), **kw),

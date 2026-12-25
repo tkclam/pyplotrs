@@ -166,14 +166,18 @@ Unknown TeX commands and characters no font can draw raise a
 
 ## Themes
 
-A theme holds every style default: fonts, sizes, colors, spines, ticks and
-grid. Pass one per figure, or set the default:
+A theme holds every style default: fonts, sizes, colors, spines, ticks, grid,
+line widths, marker sizes, the colormap, the page size and the resolution. Pass
+one per figure, or set the default:
 
 ```python
 fig, ax = pp.subplots(theme="dark")
 pp.set_theme(font_family=("Helvetica", "Arial"), tick_direction="in")
 mine = pp.themes.default.replace(grid=True, title_weight="bold")
 ```
+
+`line_width` and `marker_size` scale every mark: those that are usually thinner
+than a line, such as error bars and contours, keep their proportion.
 
 Built in: `default`, `dark` and `grayscale`. Fonts are looked up on your
 system in the order given; the bundled Liberation Sans (metric-compatible with

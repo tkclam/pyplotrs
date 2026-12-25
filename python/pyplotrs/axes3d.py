@@ -20,7 +20,6 @@ from typing import Any, Literal
 
 from . import _core, _hints, _legend
 from . import _data as data
-from . import colormaps as _colormaps
 from . import norms as _norms
 from ._canvas import NO_LINE, Canvas, dash
 from ._frame import TITLE_GAP, Margins, draw_colorbar, measure_colorbars
@@ -40,13 +39,13 @@ from .axes import AxesBase, Cmap, Color, NormLike
 from .colors import RGBA, with_alpha
 from .scales import nice_ticks
 from .text import Label, as_label
+from .theme import Theme
 
 __all__ = ["Axes3D"]
 
 Vec3 = tuple[float, float, float]
-PANE_FILL: RGBA = (242, 242, 242, 255)
-PANE_EDGE: RGBA = (170, 170, 170, 255)
-GRID: RGBA = (214, 214, 214, 255)
+# How much of the text color the panes, their edges and grid lines take.
+PANE_FILL, PANE_EDGE, GRID = 0.05, 1 / 3, 0.16
 CUBE_FILL = 0.86  # fraction of the plot area the projected cube fills
 
 
@@ -360,6 +359,19 @@ def _place(v: float, lo: float, span: float) -> float:
     return round((v - lo) / span - 0.5, 5) if math.isfinite(v) else 0.0
 
 
+def _pane_colors(th: Theme) -> tuple[RGBA, RGBA, RGBA]:
+    """The fill, edges and grid lines of the panes, for a light or dark page."""
+
+    def tint(k: float) -> RGBA:
+        r, g, b = (
+            round(a + (t - a) * k)
+            for a, t in zip(th.background[:3], th.text_color[:3], strict=True)
+        )
+        return r, g, b, 255
+
+    return tint(PANE_FILL), tint(PANE_EDGE), tint(GRID)
+
+
 def _darker(c: RGBA, k: float = 0.65) -> RGBA:
     return (round(c[0] * k), round(c[1] * k), round(c[2] * k), c[3])
 
@@ -449,7 +461,7 @@ class Axes3D(AxesBase):
         y: Any,
         z: Any,
         *,
-        cmap: Cmap = "viridis",
+        cmap: Cmap | None = None,
         norm: NormLike = None,
         vmin: float | None = None,
         vmax: float | None = None,
@@ -461,7 +473,7 @@ class Axes3D(AxesBase):
         """A surface over a grid, colored by height through ``cmap`` (or one ``color``).
         Pass the result to ``Figure.colorbar`` to show the scale."""
         xs, ys, zs, nr, nc = _grid3(x, y, z)
-        cm = None if color is not None else _colormaps.get(cmap)
+        cm = None if color is not None else self._cmap(cmap)
         col = self.theme.color(color) if color is not None else cm(0.5)  # type: ignore[misc]
         return self._add(
             Mark3D(
@@ -486,7 +498,7 @@ class Axes3D(AxesBase):
         z: Any,
         *,
         color: Color = None,
-        linewidth: float = 0.8,
+        linewidth: float | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -500,7 +512,7 @@ class Axes3D(AxesBase):
                 ys=ys,
                 zs=zs,
                 color=self._color(color, alpha),
-                linewidth=linewidth,
+                linewidth=self._width(linewidth, 0.8),
                 shape=(nr, nc),
             ),
             label,
@@ -551,7 +563,7 @@ class Axes3D(AxesBase):
         *,
         scale: float = 1.0,
         color: Color = None,
-        linewidth: float = 1.2,
+        linewidth: float | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -572,7 +584,7 @@ class Axes3D(AxesBase):
             ys=y,
             zs=z,
             color=self._color(color, alpha),
-            linewidth=linewidth,
+            linewidth=self._width(linewidth, 1.2),
             extra=vec,
         )
 
@@ -701,14 +713,16 @@ class Axes3D(AxesBase):
         xb, yb, zb = back(0), back(1), back(2)
         xt, yt, zt = self._ticks(x0, x1), self._ticks(y0, y1), self._ticks(z0, z1)
 
+        pane_fill, pane_edge, grid = _pane_colors(th)
+
         def pane(corners: list[Vec3], lines: list[tuple[Vec3, Vec3]]) -> None:
             pts = [unit(p) for p in corners]
             canvas.path(
                 [p[0] for p in pts],
                 [p[1] for p in pts],
-                fill=PANE_FILL,
+                fill=pane_fill,
                 close=True,
-                stroke=PANE_EDGE,
+                stroke=pane_edge,
                 width=0.8,
             )
             if lines:
@@ -718,7 +732,7 @@ class Axes3D(AxesBase):
                     [a[1] for a, _ in ends],
                     [b[0] for _, b in ends],
                     [b[1] for _, b in ends],
-                    color=GRID,
+                    color=grid,
                     width=0.6,
                 )
 
@@ -892,9 +906,7 @@ class Axes3D(AxesBase):
             "marks": marks,
             "legend": legend,
             "theme": {
-                "grid": list(GRID),
-                "pane_fill": list(PANE_FILL),
-                "pane_edge": list(PANE_EDGE),
+                **dict(zip(("pane_fill", "pane_edge", "grid"), _pane_colors(th), strict=True)),
                 "text": list(th.text_color),
                 "tick_size": th.tick_label_size,
                 "axis_size": th.axis_label_size,

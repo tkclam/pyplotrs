@@ -36,7 +36,6 @@ if TYPE_CHECKING:
 
 __all__ = ["Figure", "figure", "subplot_mosaic", "subplots"]
 
-DEFAULT_FIGSIZE = (250.0, 200.0)
 OUTER = 6.0  # page margin
 WSPACE = 16.0  # between one plot's frame and the next one's
 HSPACE = 14.0
@@ -79,7 +78,7 @@ class Figure(_hints.Strict):
 
     def __init__(
         self,
-        figsize: Size = DEFAULT_FIGSIZE,
+        figsize: Size | None = None,
         *,
         units: Units = "pt",
         theme: Theme | str | None = None,
@@ -90,8 +89,9 @@ class Figure(_hints.Strict):
         sharex: Share = False,
         sharey: Share = False,
     ) -> None:
-        self.size = _data.figsize_points(figsize, units)
         self.theme = resolve(theme)
+        _check.choice("units", units, _data.UNIT_TO_PT)
+        self.size = self.theme.figsize if figsize is None else _data.figsize_points(figsize, units)
         self.nrows, self.ncols = _check.count("nrows", nrows), _check.count("ncols", ncols)
         self.width_ratios = _ratios(width_ratios, self.ncols, "width_ratios")
         self.height_ratios = _ratios(height_ratios, self.nrows, "height_ratios")
@@ -429,14 +429,14 @@ class Figure(_hints.Strict):
         self,
         format: Literal["png", "pdf", "svg", "html"] = "png",
         *,
-        dpi: float = 200.0,
+        dpi: float | None = None,
         transparent: bool = False,
         tagged: bool = False,
         title: str | None = None,
         alt: str | None = None,
     ) -> bytes:
         """The figure as a file's bytes. See `save`."""
-        dpi = _check.positive("dpi", dpi)
+        dpi = _check.positive("dpi", self.theme.dpi if dpi is None else dpi)
         _check.choice("format", format, ("png", "pdf", "svg", "html"))
         if format == "html":
             return self._html(title, alt, transparent, dpi).encode()
@@ -456,7 +456,7 @@ class Figure(_hints.Strict):
         self,
         path: str | os.PathLike[str],
         *,
-        dpi: float = 200.0,
+        dpi: float | None = None,
         transparent: bool = False,
         tagged: bool = False,
         title: str | None = None,
@@ -566,7 +566,7 @@ def _wrap(canvas: Canvas, s: Label, width: float, size: float, weight: str) -> l
 
 @_hints.explain
 def figure(
-    figsize: Size = DEFAULT_FIGSIZE,
+    figsize: Size | None = None,
     *,
     nrows: int = 1,
     ncols: int = 1,
@@ -594,7 +594,7 @@ def figure(
 class _Options(TypedDict, total=False):
     """The options of `subplots` that do not change what it returns."""
 
-    figsize: Size
+    figsize: Size | None
     units: Units
     theme: Theme | str | None
     sharex: Share
@@ -678,7 +678,7 @@ def subplots(
     nrows: int = 1,
     ncols: int = 1,
     *,
-    figsize: Size = DEFAULT_FIGSIZE,
+    figsize: Size | None = None,
     units: Units = "pt",
     theme: Theme | str | None = None,
     projection: Projection = None,
@@ -717,7 +717,7 @@ def subplots(
 def subplot_mosaic(
     layout: str | Sequence[Sequence[str]],
     *,
-    figsize: Size = ...,
+    figsize: Size | None = ...,
     units: Units = ...,
     theme: Theme | str | None = ...,
     width_ratios: _data.Floats | None = ...,
@@ -728,7 +728,7 @@ def subplot_mosaic(
 def subplot_mosaic(
     layout: str | Sequence[Sequence[str]],
     *,
-    figsize: Size = ...,
+    figsize: Size | None = ...,
     units: Units = ...,
     theme: Theme | str | None = ...,
     width_ratios: _data.Floats | None = ...,
@@ -741,7 +741,7 @@ def subplot_mosaic(
 def subplot_mosaic(
     layout: str | Sequence[Sequence[str]],
     *,
-    figsize: Size = DEFAULT_FIGSIZE,
+    figsize: Size | None = None,
     units: Units = "pt",
     theme: Theme | str | None = None,
     width_ratios: _data.Floats | None = None,
