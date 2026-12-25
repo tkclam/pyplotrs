@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import pyplotrs as pp
+from pyplotrs import _core
 
 from .drawn import box, data, frame, marks, page, shapes
 
@@ -244,3 +245,25 @@ def test_guides_off_a_log_axis_do_not_change_its_limits():
         ax.set(yscale="log")
         limits.append(ax.get_ylim())
     assert limits[0] == limits[1]
+
+
+@pytest.mark.parametrize(
+    "clip",
+    [
+        {"clip": (20.0, 0.0, 0.0, 50.0)},
+        {"clip": (0.0, 20.5, 50.0, 0.0)},
+        {"clip_circle": (20.0, 20.0, 0.0)},
+        {"clip_path": ([], [])},
+        {"clip_path": ([1.0, 9.0], [1.0, 9.0])},
+    ],
+)
+def test_a_clip_without_an_area_hides_everything(clip):
+    def files(**kw):
+        s = _core.Scene(60.0, 50.0)
+        if kw:
+            s.begin_group(**kw)
+            s.rects([0.0], [0.0], [60.0], [50.0], fill=(255, 0, 0, 255))
+            s.end_group()
+        return s.to_png(), s.to_pdf(), s.to_svg()
+
+    assert files(**clip) == files()

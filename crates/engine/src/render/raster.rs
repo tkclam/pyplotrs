@@ -1376,24 +1376,10 @@ mod tests {
         assert!(render_pixmap(&scene, 1.0, false).is_ok());
     }
 
-    /// An empty clip region hides everything rather than nothing, and a line
-    /// with more dashes than tiny-skia can count still shows.
+    /// tiny-skia draws nothing for a line with over a million dashes.
     #[test]
-    fn degenerate_clips_and_dashes() {
+    fn lines_with_too_many_dashes_are_solid() {
         let ink = |pm: &Pixmap| pm.data().chunks_exact(4).filter(|p| p[0] != 255).count();
-        let fill = PathNode {
-            geometry: Rect::new(0.0, 0.0, 40.0, 30.0).to_path(0.1),
-            fill: Some(Color::BLACK),
-            fill_rule: FillRule::NonZero,
-            stroke: None,
-        };
-        let mut g = Group::new();
-        g.clip = Some(crate::draw::clip_path(&[1.0, 2.0], &[1.0, 2.0]));
-        g.children = vec![Node::Path(fill)];
-        let mut scene = Scene::new(Size::new(40.0, 30.0));
-        scene.push(g);
-        assert_eq!(ink(&render_pixmap(&scene, 1.0, false).unwrap()), 0);
-
         let zigzag = (0..200_000).map(|i| Point::new(20.0, if i % 2 == 0 { 0.0 } else { 30.0 }));
         let mut stroke = crate::scene::Stroke::new(Color::BLACK, 2.0);
         stroke.dash = Some(vec![1.0, 1.0]);
