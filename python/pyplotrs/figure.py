@@ -285,13 +285,12 @@ class Figure:
             canvas.rects([0.0], [0.0], [w], [h], fill=th.figure_facecolor)
         top, bottom, left, right = OUTER, h - OUTER, OUTER, w - OUTER
 
-        title_lines: list[Label] = []
+        suptitle: Label | None = None
         if self.suptitle:
-            title_lines = _wrap(
-                canvas, self.suptitle, w - 2 * OUTER, th.suptitle_size, th.suptitle_weight
+            suptitle = canvas.wrap(
+                self.suptitle, w - 2 * OUTER, th.suptitle_size, th.suptitle_weight
             )
-            for line in title_lines:
-                top += canvas.measure(line, th.suptitle_size, th.suptitle_weight).height
+            top += canvas.measure(suptitle, th.suptitle_size, th.suptitle_weight).height
             top += SUPTITLE_GAP
 
         legend_box = None
@@ -377,13 +376,16 @@ class Figure:
             else:
                 ax._draw(canvas, plan, rect)
 
-        y = OUTER
-        for line in title_lines:
-            e = canvas.measure(line, th.suptitle_size, th.suptitle_weight)
+        if suptitle is not None:
             canvas.text(
-                w / 2, y + e.ascent, line, th.suptitle_size, weight=th.suptitle_weight, ha="center"
+                w / 2,
+                OUTER,
+                suptitle,
+                th.suptitle_size,
+                weight=th.suptitle_weight,
+                ha="center",
+                va="top",
             )
-            y += e.height
         if legend_box is not None:
             grid_top, grid_bottom = rows[0][0], rows[-1][0] + rows[-1][1]
             grid_left, grid_right = cols[0][0], cols[-1][0] + cols[-1][1]
@@ -536,21 +538,6 @@ def _ratios(ratios: Sequence[float] | None, n: int, name: str) -> list[float]:
     if len(out) != n or not all(r > 0 for r in out):
         raise ValueError(f"{name} needs {n} positive values, got {list(ratios)!r}")
     return out
-
-
-def _wrap(canvas: Canvas, s: Label, width: float, size: float, weight: str) -> list[Label]:
-    """Break a plain-text title onto lines no wider than ``width``."""
-    if not isinstance(s, str) or canvas.measure(s, size, weight).width <= width:
-        return [s]
-    lines, current = [], ""
-    for word in s.split():
-        trial = f"{current} {word}".strip()
-        if current and canvas.measure(trial, size, weight).width > width:
-            lines.append(current)
-            current = word
-        else:
-            current = trial
-    return [*lines, current] if current else lines
 
 
 # -- constructors --------------------------------------------------------------------

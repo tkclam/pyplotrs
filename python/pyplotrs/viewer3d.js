@@ -11,7 +11,15 @@ const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
 const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
 function rgba(c){ return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + ((c.length > 3 ? c[3] : 255)/255) + ")"; }
-function plainText(s){ return typeof s === "string" ? s.replace(/\$/g, "") : s; }
+const LINE = 1.15;  // line height, relative to the font size
+
+function lines(s){ return String(s).replace(/\$/g, "").split(/\r\n|\r|\n/); }
+
+// Draw a label line by line; `y` is where the middle of the first line goes.
+function drawLines(ctx, text, x, y, size, align){
+  ctx.textAlign = align; ctx.textBaseline = "middle";
+  lines(text).forEach((s, i) => ctx.fillText(s, x, y + i*size*LINE));
+}
 
 function camera(elev, azim){
   const e = elev*Math.PI/180, a = azim*Math.PI/180;
@@ -148,8 +156,7 @@ class Plot3D {
       const vl = Math.hypot(vx, vy) || 1;
       const px = p[0] + vx/vl*outward, py = p[1] + vy/vl*outward;
       ctx.fillStyle = rgba(d.theme.text); ctx.font = size + "px " + FONT;
-      ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.fillText(plainText(text), px, py);
+      drawLines(ctx, text, px, py - (lines(text).length - 1)*size*LINE/2, size, "center");
     };
     const yEdge = P.projn([0,-0.5,zb])[1] >= P.projn([0,0.5,zb])[1] ? -0.5 : 0.5;
     const xEdge = P.projn([-0.5,0,zb])[1] >= P.projn([0.5,0,zb])[1] ? -0.5 : 0.5;
@@ -164,30 +171,31 @@ class Plot3D {
     if (d.zlabel) place([zEdge[0], zEdge[1], 0], d.zlabel, as, 30, "zlabel");
     if (d.title){
       ctx.fillStyle = rgba(d.theme.text); ctx.font = d.theme.title_size + "px " + FONT;
-      ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.fillText(plainText(d.title), this.W/2, 4);
+      drawLines(ctx, d.title, this.W/2, 4 + d.theme.title_size/2, d.theme.title_size, "center");
     }
   }
 
   _legend(ctx, lg){
     const pad = 6, gap = 5, sw = 22, fs = this.d.theme.tick_size + 1;
     ctx.font = fs + "px " + FONT; ctx.textBaseline = "middle";
-    const lw = i => ctx.measureText(plainText(lg.entries[i].label)).width;
-    const lh = i => fs;
-    let tw = 0, mh = fs;
-    for (let i = 0; i < lg.entries.length; i++){ tw = Math.max(tw, lw(i)); mh = Math.max(mh, lh(i)); }
-    const bw = pad*2 + sw + 6 + tw, rh = Math.max(fs + 5, mh + 3), bh = pad*2 + rh*lg.entries.length;
+    const rows = lg.entries.map(e => lines(e.label));
+    const tw = Math.max(0, ...rows.flat().map(s => ctx.measureText(s).width));
+    const rh = rows.map(r => fs*(1 + (r.length - 1)*LINE) + 5);
+    const bw = pad*2 + sw + 6 + tw, bh = pad*2 + rh.reduce((a, b) => a + b, 0);
     const inset = 6, loc = lg.loc || "upper right";
     const bx = loc.includes("left") ? inset : this.W - inset - bw;
     const by = loc.includes("lower") ? this.H - inset - bh : inset;
     ctx.fillStyle = "rgba(255,255,255,0.85)"; ctx.strokeStyle = "rgba(0,0,0,0.25)"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.rect(bx, by, bw, bh); ctx.fill(); ctx.stroke();
     ctx.setLineDash([]);
+    let top = by + pad;
     lg.entries.forEach((e, i) => {
-      const cy = by + pad + rh*i + rh/2, x = bx + pad;
+      const cy = top + (fs + 5)/2, x = bx + pad;
+      top += rh[i];
       if (e.kind === "marker"){ drawMarker(ctx, x + sw/2, cy, 9, e.marker || "o", e.color, null); }
       else if (e.kind === "patch"){ ctx.fillStyle = rgba(e.color); ctx.fillRect(x, cy - 4, sw, 8); }
       else { ctx.strokeStyle = rgba(e.color); ctx.lineWidth = 2; ctx.setLineDash(e.dash || []); ctx.beginPath(); ctx.moveTo(x, cy); ctx.lineTo(x + sw, cy); ctx.stroke(); ctx.setLineDash([]); }
-      ctx.fillStyle = rgba(this.d.theme.text); ctx.textAlign = "left"; ctx.fillText(plainText(e.label), x + sw + 6, cy);
+      ctx.fillStyle = rgba(this.d.theme.text); drawLines(ctx, e.label, x + sw + 6, cy, fs, "left");
     });
   }
 

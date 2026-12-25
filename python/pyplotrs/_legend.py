@@ -60,11 +60,11 @@ class Box:
     entries: list[Entry]
     spec: LegendSpec
     size: float
-    row_h: float
-    ascent: float
+    #: Heights of the rows, the first being the title's if there is one.
+    row_h: list[float]
+    gap: float
     col_widths: list[float]
     nrows: int
-    title_h: float
     width: float
     height: float
 
@@ -72,7 +72,7 @@ class Box:
 def measure(canvas: Canvas, items: list[Entry], spec: LegendSpec) -> Box:
     size = spec.fontsize or canvas.theme.legend_size
     ascent, descent = canvas.line_height(size)
-    row_h = ascent + descent
+    line = ascent + descent
     ncols = min(spec.ncols, max(len(items), 1))
     nrows = math.ceil(len(items) / ncols)
     cols = [items[c * nrows : (c + 1) * nrows] for c in range(ncols)]
@@ -80,15 +80,18 @@ def measure(canvas: Canvas, items: list[Entry], spec: LegendSpec) -> Box:
         _KEY_W + _KEY_GAP + max((canvas.measure(lbl, size).width for lbl, _ in col), default=0.0)
         for col in cols
     ]
-    gap = row_h * 0.55
+    gap = line * 0.55
     width = 2 * _PAD + sum(widths) + _COL_GAP * (ncols - 1)
-    height = 2 * _PAD + nrows * row_h + (nrows - 1) * gap
-    title_h = 0.0
+    row_h = [
+        max(line, *(canvas.measure(lbl, size).height for lbl, _ in items[r::nrows]))
+        for r in range(nrows)
+    ]
     if spec.title:
-        title_h = row_h + gap
-        height += title_h
-        width = max(width, 2 * _PAD + canvas.measure(spec.title, size, "bold").width)
-    return Box(items, spec, size, row_h, ascent, widths, nrows, title_h, width, height)
+        e = canvas.measure(spec.title, size, "bold")
+        row_h.insert(0, max(line, e.height))
+        width = max(width, 2 * _PAD + e.width)
+    height = 2 * _PAD + sum(row_h) + (len(row_h) - 1) * gap
+    return Box(items, spec, size, row_h, gap, widths, nrows, width, height)
 
 
 def draw_key(canvas: Canvas, key: Key, x0: float, x1: float, cy: float, size: float) -> None:
@@ -143,18 +146,22 @@ def draw(canvas: Canvas, box: Box, x: float, y: float) -> None:
             stroke=theme.legend_edgecolor,
             width=0.8,
         )
-    top = y + _PAD
+    top, rows = y + _PAD, box.row_h
+    ascent, descent = canvas.line_height(box.size)
     if box.spec.title:
-        canvas.text(x + _PAD, top + box.ascent, box.spec.title, box.size, weight="bold")
-        top += box.title_h
-    gap = box.row_h * 0.55
+        canvas.text(x + _PAD, top + ascent, box.spec.title, box.size, weight="bold")
+        top += rows[0] + box.gap
+        rows = rows[1:]
     left = x + _PAD
     for c, col_w in enumerate(box.col_widths):
         row_y = top
-        for label, key in box.entries[c * box.nrows : (c + 1) * box.nrows]:
-            draw_key(canvas, key, left, left + _KEY_W, row_y + box.row_h / 2, box.size)
-            canvas.text(left + _KEY_W + _KEY_GAP, row_y + box.ascent, label, box.size)
-            row_y += box.row_h + gap
+        column = box.entries[c * box.nrows : (c + 1) * box.nrows]
+        for (label, key), row_h in zip(column, rows, strict=False):
+            # The key sits beside the first line of its label.
+            mid = row_y + (ascent + descent) / 2
+            draw_key(canvas, key, left, left + _KEY_W, mid, box.size)
+            canvas.text(left + _KEY_W + _KEY_GAP, row_y + ascent, label, box.size)
+            row_y += row_h + box.gap
         left += col_w + _COL_GAP
 
 

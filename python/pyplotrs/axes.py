@@ -53,7 +53,7 @@ from .artists import (
     stars,
 )
 from .colors import RGBA, ColorLike, is_number_color, with_alpha
-from .text import Label, as_label
+from .text import Label, as_label, plain
 from .theme import Theme
 
 if TYPE_CHECKING:
@@ -1544,7 +1544,8 @@ class Axes(AxesBase):
             t_top = t_hi if top is None else scale.transform(top)
             y = scale.inverse(t_top + 0.05 * span)
         y = float(y)
-        headroom = scale.inverse(scale.transform(y) + 0.09 * span) - y
+        room = 0.02 + 0.07 * len(plain(label).splitlines())
+        headroom = scale.inverse(scale.transform(y) + room * span) - y
         return self._add(
             Bracket(
                 a,

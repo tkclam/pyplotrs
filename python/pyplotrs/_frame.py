@@ -68,21 +68,28 @@ def _rotated(width: float, height: float, deg: float) -> tuple[float, float, flo
     return width * s + height * c, width * c + height * s, height * s
 
 
+def _label_box(canvas: Canvas, label: Label, size: float) -> tuple[float, float]:
+    """``(width, height)`` a tick label takes. Every line is as tall as the
+    font, so the labels of an axis share a baseline whatever they say."""
+    a, d = canvas.line_height(size)
+    e = canvas.measure(label, size)
+    return e.width, a + max(e.depth, d)
+
+
 def measure_band(canvas: Canvas, band: AxisBand, show_ticks: bool = True) -> AxisBand:
     th = canvas.theme
     size = th.tick_label_size
-    a, d = canvas.line_height(size)
     tick_out = th.tick_length if th.tick_direction == "out" else 0.0
     thick = 0.0
     if show_ticks:
-        widths = [canvas.measure(s, size).width for s in band.ticks.labels]
+        sizes = [_label_box(canvas, s, size) for s in band.ticks.labels]
         if band.side in ("top", "bottom"):
-            below = max((_rotated(w, a + d, band.rotation)[0] for w in widths), default=0.0)
+            below = max((_rotated(*wh, band.rotation)[0] for wh in sizes), default=0.0)
             thick = tick_out + TICK_LABEL_GAP + below
             if band.side == "bottom" and band.ticks.offset:
                 thick += OFFSET_GAP + canvas.measure(band.ticks.offset, size).height
         else:
-            thick = tick_out + TICK_LABEL_GAP + max(widths, default=0.0)
+            thick = tick_out + TICK_LABEL_GAP + max((w for w, _ in sizes), default=0.0)
     band.tick_thickness = thick
     if band.label:
         thick += (
@@ -140,6 +147,7 @@ def draw_band(
                 )
         start = edge + sign * (max(out, 0.0) * tl + TICK_LABEL_GAP)
         for pos, label in zip(majors, band.ticks.labels, strict=False):
+            below = _label_box(canvas, label, size)[1] - a  # from the first baseline down
             if side == "bottom":
                 if band.rotation:
                     with canvas.group(_rotation(band.rotation, pos, start)):
@@ -147,15 +155,16 @@ def draw_band(
                 else:
                     canvas.text(pos, start + a, label, size, ha="center")
             elif side == "top":
-                canvas.text(pos, start - d, label, size, ha="center")
+                canvas.text(pos, start - below, label, size, ha="center")
             else:
-                canvas.text(
-                    start, pos + (a - d) / 2, label, size, ha="left" if side == "right" else "right"
-                )
+                ha = "left" if side == "right" else "right"
+                canvas.text(start, pos + (a - below) / 2, label, size, ha=ha)
         if band.ticks.offset:
             if side == "bottom":
-                oy = start + _rotated(0, a + d, band.rotation)[0] + OFFSET_GAP
-                canvas.text(x + w, oy + a, band.ticks.offset, size, ha="right")
+                e = canvas.measure(band.ticks.offset, size)
+                canvas.text(
+                    x + w, edge + band.tick_thickness - e.depth, band.ticks.offset, size, ha="right"
+                )
             elif side == "left":
                 canvas.text(x, y - OFFSET_GAP - d, band.ticks.offset, size)
             elif side == "right":
