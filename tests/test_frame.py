@@ -396,3 +396,12 @@ def test_two_twins_stand_side_by_side():
     first, second = columns["1"], columns["5"]
     assert max(b for _, b in first) < min(a for a, _ in second)
     assert max(b for _, b in second) <= fig.size[0]
+
+
+def test_the_plot_area_can_be_filled():
+    fig, ax = pp.subplots(theme=BOX.replace(axes_facecolor=(9, 99, 199)))
+    ax.line([0, 1], [0, 1])
+    ax.twinx().line([0, 1], [5, 6])
+    (face,) = [s for s in shapes(fig) if s.fill == (9, 99, 199, 255)]
+    assert face.bounds == pytest.approx(frame(ax), abs=0.02)
+    assert shapes(fig)[0] == face  # below everything else

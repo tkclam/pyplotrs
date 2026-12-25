@@ -490,3 +490,16 @@ def test_contour_of_a_grid_given_by_its_edges():
     except ValueError:
         return
     assert outlines(ax, fig)[0][0][1] == pytest.approx(1.5, abs=0.01)
+
+
+def test_a_reversed_extent_reverses_the_axis():
+    _, ax = pp.subplots()
+    ax.imshow([[0.0, 1.0]], extent=(3, 0, 0, 2))
+    assert (ax.get_xlim(), ax.get_ylim()) == ((3, 0), (0, 2))
+
+
+def test_limits_beside_a_norm_fill_what_it_leaves_open():
+    _, ax = pp.subplots()
+    norm = pp.norms.LogNorm(vmax=50)
+    im = ax.imshow([[1.0, 10.0]], norm=norm, vmin=0.5, vmax=9)
+    assert im.norm.limits == (0.5, 50) and norm.vmin is None

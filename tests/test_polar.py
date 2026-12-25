@@ -151,3 +151,12 @@ def test_radial_labels_run_along_their_angle(name):
         radius, angle = polar(fig, (x - 2, y))
         assert radius == pytest.approx((float(s) - 2) / 8, abs=1e-3)
         assert angle == pytest.approx((zero + direction * 60) % 360, abs=0.1)
+
+
+def test_marks_stack_by_zorder():
+    fig, ax = pp.subplots(projection="polar")
+    ax.scatter([1], [1], color="b", zorder=2)
+    ax.fill([0, 2, 4], [1, 1, 1], color=RED, alpha=1, zorder=1)
+    ax.line([0, 1], [1, 1], color="lime", zorder=3)
+    want = [RED, (0, 0, 255, 255), (0, 255, 0, 255)]
+    assert [c for s in shapes(fig) for c in (s.fill, s.stroke) if c in want] == want

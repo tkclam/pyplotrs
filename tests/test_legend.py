@@ -158,8 +158,9 @@ def test_entries_run_down_the_columns_in_order():
         assert all(left < x < right and top < y < bottom for x, y in at.values())
         return at, (right - left, bottom - top), fig, ax
 
-    one, (w1, h1), *_ = box()
+    one, (w1, h1), fig, _ = box()
     assert sorted(one, key=lambda s: one[s][1]) == list("abcde")
+    assert one["b"][1] - one["a"][1] > 1.5 * fig.theme.legend_size
     two, (w2, h2), *_ = box(ncols=2)
     assert w2 > w1 and h2 < h1
     assert [two[s][0] for s in "ab"] == [two["c"][0]] * 2 and two["d"][0] == two["e"][0]
@@ -339,3 +340,35 @@ def test_a_crowded_colorbar_labels_the_right_levels():
     assert all(
         v == pytest.approx(v1 + (y1 - y) * (v0 - v1) / (y1 - y0), abs=0.05) for y, v in labels
     )
+
+
+def test_marks_on_a_twin_join_the_legend():
+    fig, ax = pp.subplots()
+    ax.line([0, 1], [0, 1], label="left")
+    ax.twinx().bar([0, 1], [5, 6], label="right", edgecolor=RED)
+    ax.legend("upper left")
+    assert {"left", "right"} <= set(dict(texts(fig)))
+    (edge,) = [s for s in shapes(fig) if s.stroke == RED and not s.clipped]
+    assert 0 < edge.width <= 1
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+def test_a_colorbar_clears_the_tick_labels(orientation):
+    fig, ax = pp.subplots()
+    cs = ax.contourf([[0.0, 1.0, 5.0]] * 3, levels=[0, 1, 2, 5])
+    fig.colorbar(cs, orientation=orientation)
+    ax.set(xlabel="below")
+    canvas, size = fig._render(), ax.theme.tick_label_size
+    _, _, right, bottom = frame(ax)
+    strip = [s for s in shapes(fig) if s.kind == "image" and not s.clipped][-1]
+    if orientation == "horizontal":
+        assert strip.bounds[1] > dict(texts(fig))["below"][1] > bottom
+        assert strip.bounds[3] < max(y for _, (_, y) in texts(fig)) < fig.size[1]
+    else:
+        assert strip.bounds[0] > right
+        ends = [x + canvas.measure(s, size).width for s, (x, _) in texts(fig) if x > right]
+        assert len(ends) == 4 and max(ends) <= fig.size[0]
+    # One flat color per band, the same as in the plot.
+    w, h, rows = decode_png(strip.png)
+    colors = {pixel(rows, x, y) for x in range(w) for y in range(h)}
+    assert colors == {cs.cmap((i + 0.5) / 3) for i in range(3)}

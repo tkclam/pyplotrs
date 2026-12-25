@@ -352,7 +352,7 @@ def test_hatching_stays_inside_its_bar(angle):
     outline, hatch = red(fig)[0], red(fig)[1:]
     left, top, right, bottom = outline.bounds
     runs = [run for s in hatch for run in s.runs]
-    assert len(runs) > 3
+    assert len(runs) > 3 and all(s.width >= 0.3 for s in hatch)
     slopes = {round(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 180) for a, b in runs}
     want = {"/": {135}, "\\": {45}, "-": {0}, "|": {90}, "x": {45, 135}, "+": {0, 90}}
     assert slopes == want[angle]
@@ -581,3 +581,25 @@ def test_dash_patterns(styles):
         assert dash[0] > dash[1] == dash[3] > dash[2]
     elif dash:
         assert (dash[0] > dash[1]) == (styles[0] == "dashed")
+
+
+def test_arrow_heads_are_symmetric():
+    fig, ax = pp.subplots()
+    ax.arrow(0, 0, 3, 1, color=RED)
+    (shaft,), (head,) = ([s.points for s in red(fig) if bool(s.fill) == f] for f in (False, True))
+    tip, a, b = head[:3]
+    assert math.dist(tip, a) == pytest.approx(math.dist(tip, b), abs=0.02) and math.dist(a, b) > 3
+    middle = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    assert middle == pytest.approx(shaft[-1], abs=0.02)
+
+
+def test_a_pie_shows_its_whole_radius():
+    fig, ax = pp.subplots()
+    ax.pie([1, 2], radius=3, colors=[RED, RED])
+    left, top, right, bottom = frame(ax_rendered(fig, ax))
+    bounds = [s.bounds for s in red(fig)]
+    assert max(b[2] for b in bounds) - min(b[0] for b in bounds) == pytest.approx(
+        6 * unit_of(ax), abs=0.02
+    )
+    assert min(b[0] for b in bounds) > left and max(b[3] for b in bounds) < bottom
+    assert min(b[1] for b in bounds) > top and max(b[2] for b in bounds) < right
