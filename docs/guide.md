@@ -52,13 +52,16 @@ passed on (for example to `fig.colorbar`).
 | Figure marks | `scalebar`, `bracket` |
 
 Data can be lists, `array.array`, or NumPy arrays (read without copying when
-they are float64). NaN leaves a gap in a line. Strings make a categorical axis
-and datetimes a date axis.
+they are float64). Strings make a categorical axis and datetimes a date axis.
+
+NaN leaves a gap in a line or band, and so does a value the axis cannot show,
+such as 0 on a log axis, in a line. Bars, bands and error bars that reach such a
+value run to the edge of the plot.
 
 Colors are names (`"steelblue"`, `"k"`), hex (`"#1f77b4"`), RGB tuples of
 0-1 floats or 0-255 ints, or palette entries `"C0"`, `"C1"`, ... from the
 theme. Line styles are `"solid"`, `"dashed"`, `"dotted"`, `"dashdot"` (or
-`-`, `--`, `:`, `-.`); markers are `o s ^ v D + x | _`.
+`-`, `--`, `:`, `-.`), with dashes in proportion to the width; markers are `o s ^ v D + x | _`.
 
 ## Configuring an axes
 
