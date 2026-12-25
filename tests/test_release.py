@@ -75,3 +75,20 @@ def test_dependabot_leaves_the_krilla_pair_alone():
 def test_advisories_are_checked_on_a_schedule():
     audit = read(".github/workflows/advisories.yml")
     assert "schedule:" in audit and "cargo audit" in audit
+
+
+def test_readme_works_on_pypi():
+    """PyPI renders the README away from the repository, so relative targets are dead there."""
+    targets = re.findall(r'\]\(([^)]+)\)|(?:src|href)="([^"]+)"', read("README.md"))
+    targets = [a or b for a, b in targets]
+    assert [t for t in targets if not t.startswith("https://")] == []
+    here = (
+        r"https://(?:raw\.githubusercontent|github)\.com/tkclam/pyplotrs/(?:blob/|tree/)?main/(.+)"
+    )
+    files = [m[1] for t in targets if (m := re.fullmatch(here, t))]
+    assert len(files) >= 3
+    if CI.exists():
+        assert [f for f in files if not (ROOT / f).exists()] == []
+    site = r"https://tkclam\.github\.io/pyplotrs/(?:([\w/-]+)/)?"
+    pages = [m[1] or "index" for t in targets if (m := re.fullmatch(site, t))]
+    assert pages and [p for p in pages if not (ROOT / f"docs/{p}.md").exists()] == []
