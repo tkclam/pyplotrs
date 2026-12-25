@@ -1,12 +1,15 @@
 """The everyday interface: what calls accept, refuse and suggest."""
 
+import ast
 import datetime as dt
 import inspect
+import re
 
 import numpy as np
 import pytest
 
 import pyplotrs as pp
+from pyplotrs import _hints
 
 from .drawn import box, marks
 
@@ -277,3 +280,179 @@ def test_no_color_at_all():
     ax.scatter([1], [1], color="none", edgecolor="red")
     assert {s.stroke for s in marks(fig)} == {(255, 0, 0, 255)}
     assert not any(s.fill and s.fill[3] for s in marks(fig))
+
+
+# -- hints ---------------------------------------------------------------------
+
+OWNERS = {
+    "Axes": (pp.Axes, _hints.AXES),
+    "Axes3D": (AXES["3d"], _hints.AXES3D),
+    "PolarAxes": (AXES["polar"], _hints.POLAR),
+    "Figure": (pp.Figure, _hints.FIGURE),
+    "pyplotrs": (pp, _hints.MODULE),
+    "Artist": (pp.Artist, _hints.MARK),
+    "options": (pp, _hints.NOTES),
+}
+
+
+def calls_in(hint):
+    """Every call written out in a hint, as ``(path, call)``."""
+    for m in re.finditer(r"(?<![\w.])[A-Za-z_][\w.]*\(", hint):
+        end = m.end()
+        depth = 1
+        while depth:
+            depth += {"(": 1, ")": -1}.get(hint[end], 0)
+            end += 1
+        call = ast.parse(hint[m.start() : end], mode="eval").body
+        yield m.group()[:-1], call
+
+
+def resolve(path, owner):
+    root, _, rest = path.partition(".")
+    if root in ("Axes", "Figure"):
+        return getattr(getattr(pp, root), rest)
+    if root == "pp":
+        out = pp
+        for part in rest.split("."):
+            out = getattr(out, part)
+        return out
+    return getattr(owner, path)
+
+
+@pytest.mark.parametrize(
+    ("owner", "name", "hint"),
+    [(owner, name, hint) for owner, table in OWNERS.values() for name, hint in table.items()],
+)
+def test_every_hint_names_what_exists(owner, name, hint):
+    if hint != _hints.NOTES.get(name):
+        assert not hasattr(owner, name), "a hint for a name that is there is never shown"
+    for path, call in calls_in(hint):
+        f = resolve(path, owner)
+        params = inspect.signature(f).parameters
+        if inspect.isfunction(f) and "." in f.__qualname__ and not path.startswith("pp."):
+            params = dict(list(params.items())[1:])  # self
+        args = [k for k, p in params.items() if p.kind is p.POSITIONAL_OR_KEYWORD]
+        if not any(p.kind is p.VAR_POSITIONAL for p in params.values()):
+            assert len(call.args) <= len(args), hint
+        for k in call.keywords:
+            known = pp.Theme.__dataclass_fields__ if path == "pp.set_theme" else params
+            assert k.arg in known, hint
+    for attribute in re.findall(r"attribute (\w+)|are in (\w+)", hint):
+        obj = {pp.Axes: pp.subplots()[1], pp.Figure: pp.figure()}.get(owner)
+        assert obj is None or hasattr(obj, "".join(attribute)), hint
+
+
+def test_suggested_options_exist():
+    everywhere = {k for _, params in methods() for k in params}
+    everywhere |= set(inspect.signature(pp.Figure.colorbar).parameters)
+    everywhere |= set(inspect.signature(pp.Axes.legend).parameters)
+    everywhere |= set(pp.Theme.__dataclass_fields__)
+    for theirs, ours in _hints.OPTIONS.items():
+        assert set(ours) <= everywhere, theirs
+    for note in _hints.NOTES.values():
+        for option in re.findall(r"(?<![\w(])(\w+)=(?![^(]*\))", note):
+            assert option in everywhere | set(inspect.signature(pp.subplots).parameters), note
+
+
+@pytest.mark.parametrize(
+    ("owner", "name", "message"),
+    [
+        ("2d", "set_xlabel", r"use set\(xlabel=...\)"),
+        ("2d", "grid", r"use set\(grid=...\)"),
+        ("2d", "scater", "did you mean 'scatter'"),
+        ("2d", "set_theta_zero_location", "no attribute"),
+        ("polar", "set_xlabel", "only 2D axes have it"),
+        ("polar", "bar", "only 2D axes have it"),
+        ("polar", "set_rmax", r"use set\(rmax=...\)"),
+        ("3d", "set_zlabel", r"use set\(zlabel=...\)"),
+        ("3d", "set_xscale", "only 2D axes have it"),
+        ("3d", "grid", "always have a grid"),
+        ("3d", "plot_surface", r"surface\(x, y, z\)"),
+    ],
+)
+def test_missing_methods_say_what_to_use(owner, name, message):
+    ax = pp.subplots(projection=None if owner == "2d" else owner)[1]
+    with pytest.raises(AttributeError, match=message):
+        getattr(ax, name)
+    assert not hasattr(ax, name)
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("plot", r"pp.subplots\(\), then use Axes.line"),
+        ("scatter", r"then use Axes.scatter\(\)"),
+        ("xlabel", r"Axes.set\(xlabel=...\)"),
+        ("semilogy", "yscale='log'"),
+        ("subplot", "returns all the axes"),
+        ("subplotss", "did you mean 'subplots'"),
+        ("nothing_like_it", "no attribute 'nothing_like_it'$"),
+    ],
+)
+def test_pyplot_names_say_what_to_use(name, message):
+    with pytest.raises(AttributeError, match=message):
+        getattr(pp, name)
+
+
+X3 = (X, X, X)
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (lambda fig, ax: ax.line(X, X, lw=2), r"line\(\) has no option 'lw'; .* 'linewidth'"),
+        (lambda fig, ax: ax.line(X, X, ls=":"), "'linestyle'"),
+        (lambda fig, ax: ax.line(X, X, linewdith=2), "'linewidth'"),
+        (lambda fig, ax: ax.line(X, X, "r--"), "takes x, y, and then options by name: c, color"),
+        (lambda fig, ax: ax.scatter(X, X, s=9), "did you mean 'size'"),
+        (lambda fig, ax: ax.scatter(X, X, markersize=9), "did you mean 'size'"),
+        (lambda fig, ax: ax.text(0, 0, "a", size=9), "did you mean 'fontsize'"),
+        (lambda fig, ax: ax.text(0, 0, s="a"), "did you mean 'text'"),
+        (lambda fig, ax: ax.text(0, 0, "a", transform=1), "coords='axes'"),
+        (lambda fig, ax: ax.errorbar(X, X, fmt="o"), "linestyle=, marker= and color="),
+        (lambda fig, ax: ax.errorbar(X, X, yer=1), "did you mean 'yerr'"),
+        (lambda fig, ax: ax.bar(X, X, facecolor="r"), "did you mean 'color'"),
+        (lambda fig, ax: ax.bar(X, X, linewidth=1), "did you mean 'edgewidth'"),
+        (lambda fig, ax: ax.bar(X, X, yscale="log"), r"use set\(yscale=...\)"),
+        (lambda fig, ax: ax.boxplot([X], labels=["a"]), "named by a dict"),
+        (lambda fig, ax: ax.boxplot([X], vert=False), "did you mean 'orientation'"),
+        (lambda fig, ax: ax.step(X, X, lw=2), r"step\(\) has no option 'lw'"),
+        (lambda fig, ax: ax.circle((0, 0), 1, fc="r"), r"circle\(\) has no option 'fc'.*'color'"),
+        (lambda fig, ax: ax.legend(ncol=2), "did you mean 'ncols'"),
+        (lambda fig, ax: ax.legend(bbox_to_anchor=(1, 1)), r"Figure.legend\(\)"),
+        (lambda fig, ax: ax.set(xlable="x"), "did you mean 'xlabel'"),
+        (lambda fig, ax: ax.set(nonsense=1), "it has title, title_loc"),
+        (lambda fig, ax: fig.save("a.png", bbox_inches="tight"), "saved whole"),
+        (lambda fig, ax: fig.colorbar(None, ax=ax), "beside the axes of its mark"),
+        (lambda fig, ax: pp.subplots(dpi=300), r"Figure.save\(path, dpi=...\)"),
+        (lambda fig, ax: pp.subplots(subplot_kw={}), "use projection="),
+        (lambda fig, ax: pp.figure(layout="tight"), "layout is automatic"),
+        (lambda fig, ax: pp.subplots(projection="3d")[1].line(*X3, lw=1), "'linewidth'"),
+        (lambda fig, ax: pp.subplots(projection="polar")[1].line(X, X, lw=1), "'linewidth'"),
+    ],
+)
+def test_unknown_options_say_what_to_use(call, message):
+    with pytest.raises(TypeError, match=message):
+        call(*pp.subplots())
+
+
+def test_other_type_errors_are_left_alone():
+    _, ax = pp.subplots()
+    with pytest.raises(TypeError, match="missing 1 required positional argument: 'y'"):
+        ax.scatter(X)
+    with pytest.raises(TypeError, match="must be numbers"):
+        ax.scatter(X, X, c=["a", "b", "c"])
+
+
+def test_marks_hint_at_attributes():
+    _, ax = pp.subplots()
+    line = ax.line(X)
+    for name, message in {
+        "set_color": "assign to color",
+        "set_lw": "assign to linewidth",
+        "get_linewidth": "it is linewidth",
+        "set_data": "xs and ys",
+        "set_visible": r"remove\(\)",
+    }.items():
+        with pytest.raises(AttributeError, match=message):
+            getattr(line, name)

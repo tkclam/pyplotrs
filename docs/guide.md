@@ -213,4 +213,5 @@ The names are mostly the same. The main differences:
   figure and axes.
 - `figsize` is in points; pass `units="in"` for inches (or `"mm"`, `"cm"`).
 - Marker `size` is a diameter in points, not an area.
-- Calling a matplotlib name that doesn't exist tells you what to use instead.
+- A matplotlib name that doesn't exist here (`ax.plot`, `plt.show`, `lw=2`) tells you what to
+  use instead.

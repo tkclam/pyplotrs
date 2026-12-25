@@ -294,9 +294,23 @@ class Artist:
             )
         return value
 
+    if not TYPE_CHECKING:
+
+        def __getattr__(self, name: str) -> Any:
+            if name[:1] == "_":
+                raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+            raise AttributeError(self._unknown(name))
+
     def _unknown(self, name: str) -> str:
-        names = sorted(_attributes(type(self)))
+        """What to say about an attribute that marks of this kind do not have."""
         text = f"{type(self).__name__} has no attribute {name!r}"
+        if name in _hints.MARK:
+            return f"{text}; {_hints.MARK[name]}"
+        names = sorted(n for n in _attributes(type(self)) if n in vars(self))
+        verb, _, option = name.partition("_")
+        ours = _hints.suggest(option, names) if verb in ("get", "set") and option else None
+        if ours:
+            return f"{text}; " + (f"assign to {ours}" if verb == "set" else f"it is {ours}")
         meant = _hints.suggest(name, names)
         return f"{text}; did you mean {meant!r}?" if meant else f"{text}; it has {', '.join(names)}"
 

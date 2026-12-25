@@ -13,8 +13,9 @@ default style comes from the theme (see `set_theme`).
 """
 
 from importlib.metadata import PackageNotFoundError, version
+from typing import TYPE_CHECKING
 
-from . import colormaps, colors, norms, scales, ticker
+from . import _hints, colormaps, colors, norms, scales, ticker
 from . import theme as themes
 from ._canvas import MathTextWarning
 from .animation import Animation, animate
@@ -60,3 +61,10 @@ __all__ = [
     "ticker",
     "underline",
 ]
+
+if not TYPE_CHECKING:  # so that a type checker still finds a typo
+
+    def __getattr__(name: str):
+        if name[:1] == "_":
+            raise AttributeError(f"module 'pyplotrs' has no attribute {name!r}")
+        raise AttributeError(_hints.no_module_attribute(name, __all__))

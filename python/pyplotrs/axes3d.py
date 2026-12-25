@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from . import _core, _legend
+from . import _core, _hints, _legend
 from . import _data as data
 from . import colormaps as _colormaps
 from ._canvas import NO_LINE, Canvas, dash
@@ -346,11 +346,13 @@ def _darker(c: RGBA, k: float = 0.65) -> RGBA:
     return (round(c[0] * k), round(c[1] * k), round(c[2] * k), c[3])
 
 
+@_hints.explained
 class Axes3D(AxesBase):
     """A 3D axes."""
 
     is_3d = True
     _ATTRIBUTES = AxesBase._ATTRIBUTES | {"xlabel", "ylabel", "zlabel", "elev", "azim"}
+    _HINTS = _hints.AXES3D
 
     def __init__(self, theme: Any, figure: Any = None) -> None:
         super().__init__(theme, figure)

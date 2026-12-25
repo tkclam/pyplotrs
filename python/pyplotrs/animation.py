@@ -19,7 +19,7 @@ import os
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from . import _core
+from . import _core, _hints
 from .figure import Figure
 
 __all__ = ["Animation", "animate"]
@@ -92,6 +92,7 @@ class Animation:
         return f"<Animation {len(self)} frames at {self.fps:g} fps>"
 
 
+@_hints.explain
 def animate(
     render: Callable[[Any], Figure],
     frames: int | Iterable[Any],

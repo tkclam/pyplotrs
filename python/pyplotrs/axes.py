@@ -73,6 +73,7 @@ NormLike = _norms.Norm | str | None
 _UNSET: Any = object()
 
 
+@_hints.explained
 class AxesBase(_hints.Strict):
     """What every kind of axes shares: a theme, a color cycle and marks."""
 
@@ -169,45 +170,18 @@ class AxesBase(_hints.Strict):
     def get_title(self) -> Label | None:
         return self.title
 
-    def __getattr__(self, name: str) -> Any:
-        hint = MATPLOTLIB_HINTS.get(name)
-        if hint:
-            raise AttributeError(f"{type(self).__name__} has no {name!r}; {hint}")
-        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
-
     def __repr__(self) -> str:
         title = f" {self.title!r}" if self.title else ""
         n = len(self._artists)
         return f"<{type(self).__name__}{title} with {n} mark{'s' * (n != 1)}>"
 
 
-MATPLOTLIB_HINTS = {
-    "plot": "use line() for lines and scatter() for markers",
-    "set_title": "use set(title=...)",
-    "set_xlabel": "use set(xlabel=...)",
-    "set_ylabel": "use set(ylabel=...)",
-    "set_xlim": "use set(xlim=(lo, hi))",
-    "set_ylim": "use set(ylim=(lo, hi))",
-    "set_xscale": "use set(xscale=...)",
-    "set_yscale": "use set(yscale=...)",
-    "set_xticks": "use set(xticks=[...])",
-    "set_yticks": "use set(yticks=[...])",
-    "set_xticklabels": "use set(xticklabels=[...])",
-    "set_yticklabels": "use set(yticklabels=[...])",
-    "set_aspect": "use set(aspect='equal')",
-    "grid": "use set(grid=True)",
-    "semilogx": "use set(xscale='log') and line()",
-    "semilogy": "use set(yscale='log') and line()",
-    "loglog": "use set(xscale='log', yscale='log') and line()",
-    "savefig": "use Figure.save(path)",
-    "tick_params": "set tick style on the theme (tick_direction, tick_length)",
-}
-
-
+@_hints.explained
 class Axes(AxesBase):
     """A 2D plot: an x axis, a y axis and the marks between them."""
 
     _ATTRIBUTES = AxesBase._ATTRIBUTES | {"xaxis", "yaxis"}
+    _HINTS = _hints.AXES
 
     def __init__(self, theme: Theme, figure: Figure | None = None) -> None:
         super().__init__(theme, figure)

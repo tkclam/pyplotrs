@@ -61,6 +61,7 @@ def _axes_class(projection: Projection) -> type:
     raise ValueError(f"unknown projection {projection!r}; expected None, '3d' or 'polar'")
 
 
+@_hints.explained
 class Figure(_hints.Strict):
     """A page holding axes on a grid. Create with `subplots`, `subplot_mosaic`
     or `figure`."""
@@ -68,6 +69,7 @@ class Figure(_hints.Strict):
     _ATTRIBUTES = frozenset(
         {"size", "theme", "nrows", "ncols", "width_ratios", "height_ratios", "sharex", "sharey"}
     )
+    _HINTS = _hints.FIGURE
 
     def __init__(
         self,
@@ -525,16 +527,6 @@ class Figure(_hints.Strict):
     def _repr_png_(self) -> bytes:
         return self.to_bytes("png", dpi=INLINE_DPI)
 
-    def __getattr__(self, name: str) -> Any:
-        hints = {
-            "savefig": "use save(path)",
-            "tight_layout": "layout is automatic",
-            "add_subplot": "use add_axes(row, col, ...)",
-        }
-        if hints.get(name):
-            raise AttributeError(f"Figure has no {name!r}; {hints[name]}")
-        raise AttributeError(f"'Figure' object has no attribute {name!r}")
-
     def __repr__(self) -> str:
         w, h = self.size
         return f"<Figure {w:g}x{h:g} pt, {len(self._slots)} axes>"
@@ -576,6 +568,7 @@ def _wrap(canvas: Canvas, s: Label, width: float, size: float, weight: str) -> l
 # -- constructors --------------------------------------------------------------------
 
 
+@_hints.explain
 def figure(
     figsize: tuple[float, float] = DEFAULT_FIGSIZE,
     *,
@@ -583,10 +576,23 @@ def figure(
     ncols: int = 1,
     units: str = "pt",
     theme: Theme | str | None = None,
-    **kwargs: Any,
+    width_ratios: Sequence[float] | None = None,
+    height_ratios: Sequence[float] | None = None,
+    sharex: Share = False,
+    sharey: Share = False,
 ) -> Figure:
     """An empty figure with a grid to place axes on with `Figure.add_axes`."""
-    return Figure(figsize, units=units, theme=theme, nrows=nrows, ncols=ncols, **kwargs)
+    return Figure(
+        figsize,
+        units=units,
+        theme=theme,
+        nrows=nrows,
+        ncols=ncols,
+        width_ratios=width_ratios,
+        height_ratios=height_ratios,
+        sharex=sharex,
+        sharey=sharey,
+    )
 
 
 @overload
@@ -647,6 +653,7 @@ def subplots(
 ) -> tuple[Figure, Any]: ...
 
 
+@_hints.explain
 def subplots(
     nrows: int = 1,
     ncols: int = 1,
@@ -686,6 +693,7 @@ def subplots(
     return fig, grid
 
 
+@_hints.explain
 def subplot_mosaic(
     layout: str | Sequence[Sequence[str]],
     *,

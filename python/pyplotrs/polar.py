@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import _check, _core, _legend
+from . import _check, _core, _hints, _legend
 from . import _data as data
 from ._canvas import Canvas
 from ._frame import TITLE_GAP, Margins, draw_artists
@@ -45,8 +45,11 @@ class _Plan:
     rlim: tuple[float, float]
 
 
+@_hints.explained
 class PolarAxes(AxesBase):
     """Axes in polar coordinates."""
+
+    _HINTS = _hints.POLAR
 
     def __init__(self, theme: Any, figure: Any = None) -> None:
         super().__init__(theme, figure)
