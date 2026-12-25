@@ -13,13 +13,13 @@ use super::png as png_encode;
 
 use std::collections::HashMap;
 
+use crate::parallel;
 use crate::resample;
 use crate::scene::{
     Color, FillRule as CoreFillRule, Group, ImageNode, LineCap as CoreLineCap,
     LineJoin as CoreLineJoin, MarkerNode, Node, PathNode, Scene, Stroke as CoreStroke, TextNode,
 };
 use kurbo::{Affine, PathEl, Point, Vec2};
-use rayon::prelude::*;
 use skrifa::instance::Size as GlyphSize;
 use skrifa::outline::OutlinePen;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -738,8 +738,8 @@ const BAND_MIN_PIXELS: u64 = 250_000;
 /// scatters and long noisy lines score above.
 const BAND_MIN_WORK: u64 = 400_000;
 /// Rows per band. Short enough that even a modest canvas yields more bands than
-/// there are cores (which is what lets rayon balance uneven ones - a band over
-/// a dense panel costs far more than one over white space), long enough that
+/// there are cores (which evens out the load - a band over a dense panel costs
+/// far more than one over white space), long enough that
 /// per-band setup stays amortized.
 const BAND_ROWS: u32 = 32;
 
@@ -824,9 +824,11 @@ fn render_pixmap_banded(
 
     let band_rows = height.div_ceil(bands);
     let stride = (width as usize) * 4;
-    data.par_chunks_mut(band_rows as usize * stride)
-        .enumerate()
-        .for_each(|(i, chunk)| {
+    parallel::map(
+        data.chunks_mut(band_rows as usize * stride).enumerate(),
+        bands as usize,
+        || (),
+        |(), (i, chunk)| {
             let rows = (chunk.len() / stride) as u32;
             let Some(mut view) = PixmapMut::from_bytes(chunk, width, rows) else {
                 return;
@@ -838,7 +840,8 @@ fn render_pixmap_banded(
             for node in &scene.nodes {
                 render_node(&mut view, node, band_tf, None, cache.as_ref());
             }
-        });
+        },
+    );
 
     Pixmap::from_vec(data, size)
         .ok_or_else(|| format!("cannot allocate a {width} x {height} px raster"))
@@ -871,6 +874,18 @@ fn encode_png_with_dpi(pixmap: Pixmap, dpi: f64, transparent: bool) -> Result<Ve
     png_encode::encode_rgba8(&data, width, height, ppu)
 }
 
+/// Every frame of an animation, rendered in parallel.
+fn render_frames(scenes: &[&Scene], scale: f64) -> Result<Vec<Pixmap>, String> {
+    parallel::map(
+        scenes.iter(),
+        scenes.len(),
+        || (),
+        |(), s| render_pixmap(s, scale, false),
+    )
+    .into_iter()
+    .collect()
+}
+
 /// Render equally sized scenes to an animated GIF. `scale` is pixels per point,
 /// `delay_cs` the frame delay in hundredths of a second. Each frame gets its own
 /// 256-color palette.
@@ -885,11 +900,8 @@ pub fn render_gif(
     }
     // Frames are independent all the way through quantization - which is the
     // expensive half - so render and quantize them in parallel and keep only
-    // the write ordered. `collect` preserves frame order.
-    let pixmaps: Vec<Pixmap> = scenes
-        .par_iter()
-        .map(|s| render_pixmap(s, scale, false))
-        .collect::<Result<_, String>>()?;
+    // the write ordered.
+    let pixmaps = render_frames(scenes, scale)?;
     // GIF dimensions are u16; check before truncating.
     let (full_w, full_h) = (pixmaps[0].width(), pixmaps[0].height());
     if full_w > u16::MAX as u32 || full_h > u16::MAX as u32 {
@@ -901,9 +913,11 @@ pub fn render_gif(
         ));
     }
     let (w, h) = (full_w as u16, full_h as u16);
-    let frames: Vec<gif::Frame<'static>> = pixmaps
-        .par_iter()
-        .map(|pm| {
+    let frames = parallel::map(
+        pixmaps.iter(),
+        pixmaps.len(),
+        || (),
+        |(), pm| {
             // `from_rgba_speed` asserts on a size mismatch; report it instead.
             if (pm.width(), pm.height()) != (full_w, full_h) {
                 return Err(format!(
@@ -918,8 +932,10 @@ pub fn render_gif(
             let mut frame = gif::Frame::from_rgba_speed(w, h, &mut rgba, 10);
             frame.delay = delay_cs;
             Ok(frame)
-        })
-        .collect::<Result<_, String>>()?;
+        },
+    )
+    .into_iter()
+    .collect::<Result<Vec<gif::Frame<'static>>, String>>()?;
 
     let mut out = Vec::new();
     {
@@ -959,11 +975,7 @@ pub fn render_apng(
     } else {
         72.0
     };
-    // Frames are independent; render them in parallel, write them in order.
-    let pixmaps: Vec<Pixmap> = scenes
-        .par_iter()
-        .map(|s| render_pixmap(s, dpi / 72.0, false))
-        .collect::<Result<_, String>>()?;
+    let pixmaps = render_frames(scenes, dpi / 72.0)?;
     let (w, h) = (pixmaps[0].width(), pixmaps[0].height());
     // Every frame must have the same pixel size.
     if let Some((i, pm)) = pixmaps
@@ -1253,13 +1265,9 @@ mod tests {
         let heavy = (2000u32, 1500u32, 500_000u64);
         let expected = band_count(heavy.0, heavy.1, heavy.2);
         assert!(expected > 1);
-        // Re-derive it under pools of different sizes; nothing may change.
+        // Re-derive it with different numbers of threads; nothing may change.
         for threads in [1usize, 3, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .unwrap();
-            let got = pool.install(|| band_count(heavy.0, heavy.1, heavy.2));
+            let got = parallel::with_threads(threads, || band_count(heavy.0, heavy.1, heavy.2));
             assert_eq!(got, expected, "band count changed with {threads} threads");
         }
     }

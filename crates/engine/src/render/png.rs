@@ -7,8 +7,8 @@
 //!
 //! [`encode_apng`] writes animations through the same stages.
 
+use crate::parallel;
 use flate2::{Compress, Compression, FlushCompress, Status};
-use rayon::prelude::*;
 
 /// Bytes per pixel for the RGBA8 images this module writes.
 const BPP: usize = 4;
@@ -19,8 +19,12 @@ const LEVEL: u32 = 6;
 /// How much of the filtered stream each parallel DEFLATE chunk takes. Large
 /// enough that restarting LZ77 (a 32 KB window) costs little ratio, small enough
 /// that a few-megapixel image yields many more chunks than there are cores, so
-/// rayon can balance them.
+/// the load evens out.
 const DEFLATE_CHUNK: usize = 256 * 1024;
+
+/// Rows filtered at a time, and the least data to start a thread for.
+const FILTER_ROWS: usize = 16;
+const FILTER_GRAIN: usize = 128 * 1024;
 
 /// Encode straight (non-premultiplied) RGBA8 `rgba` as a PNG.
 ///
@@ -62,13 +66,13 @@ pub fn encode_apng(
         check_frame_len(frame.len(), stride, width, height, Some(i))?;
     }
 
-    // Frames are independent, so they deflate against each other; each one's own
-    // filter and deflate stages are parallel too, and rayon nests those without
-    // oversubscribing. `collect` preserves frame order.
-    let streams: Vec<Vec<u8>> = frames
-        .par_iter()
-        .map(|f| frame_zlib(f, stride, height as usize))
-        .collect();
+    // Frames are independent.
+    let streams = parallel::map(
+        frames.iter(),
+        frames.len(),
+        || (),
+        |(), f| frame_zlib(f, stride, height as usize),
+    );
 
     let total: usize = streams.iter().map(Vec::len).sum();
     let mut out = Vec::with_capacity(total + 64 * frames.len() + 128);
@@ -197,51 +201,38 @@ enum Filter {
     Paeth = 4,
 }
 
-#[inline]
+/// Written without branches, so that the compiler can vectorize it.
+#[inline(always)]
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let p = a as i16 + b as i16 - c as i16;
-    let (pa, pb, pc) = (
-        (p - a as i16).abs(),
-        (p - b as i16).abs(),
-        (p - c as i16).abs(),
-    );
-    if pa <= pb && pa <= pc {
-        a
-    } else if pb <= pc {
-        b
-    } else {
-        c
-    }
+    let (x, y, z) = (i16::from(a), i16::from(b), i16::from(c));
+    let (pa, pb, pc) = ((y - z).abs(), (x - z).abs(), (x + y - 2 * z).abs());
+    let bc = if pb <= pc { b } else { c };
+    if pa <= pb.min(pc) { a } else { bc }
 }
 
 /// Apply one filter to `row` (with `prev` the unfiltered row above, or zeros for
 /// the first row), writing `row.len()` bytes into `out`.
 fn apply_filter(f: Filter, row: &[u8], prev: &[u8], out: &mut [u8]) {
-    let left = |i: usize| if i >= BPP { row[i - BPP] } else { 0 };
-    let upleft = |i: usize| if i >= BPP { prev[i - BPP] } else { 0 };
+    // `predict(left, up, upper left)`; what lies before the row counts as 0.
+    #[inline(always)]
+    fn run(row: &[u8], prev: &[u8], out: &mut [u8], predict: impl Fn(u8, u8, u8) -> u8) {
+        let (first, rest) = out.split_at_mut(BPP);
+        for ((o, &v), &up) in first.iter_mut().zip(row).zip(prev) {
+            *o = v.wrapping_sub(predict(0, up, 0));
+        }
+        let around = row.iter().zip(&prev[BPP..]).zip(prev);
+        for ((o, &v), ((&left, &up), &upleft)) in rest.iter_mut().zip(&row[BPP..]).zip(around) {
+            *o = v.wrapping_sub(predict(left, up, upleft));
+        }
+    }
     match f {
         Filter::None => out.copy_from_slice(row),
-        Filter::Sub => {
-            for i in 0..row.len() {
-                out[i] = row[i].wrapping_sub(left(i));
-            }
-        }
-        Filter::Up => {
-            for i in 0..row.len() {
-                out[i] = row[i].wrapping_sub(prev[i]);
-            }
-        }
-        Filter::Average => {
-            for i in 0..row.len() {
-                let avg = ((left(i) as u16 + prev[i] as u16) / 2) as u8;
-                out[i] = row[i].wrapping_sub(avg);
-            }
-        }
-        Filter::Paeth => {
-            for i in 0..row.len() {
-                out[i] = row[i].wrapping_sub(paeth(left(i), prev[i], upleft(i)));
-            }
-        }
+        Filter::Sub => run(row, prev, out, |left, _, _| left),
+        Filter::Up => run(row, prev, out, |_, up, _| up),
+        Filter::Average => run(row, prev, out, |left, up, _| {
+            ((u16::from(left) + u16::from(up)) / 2) as u8
+        }),
+        Filter::Paeth => run(row, prev, out, paeth),
     }
 }
 
@@ -250,31 +241,37 @@ fn apply_filter(f: Filter, row: &[u8], prev: &[u8], out: &mut [u8]) {
 /// most likely to deflate well.
 fn filter_cost(buf: &[u8]) -> u64 {
     buf.iter()
-        .map(|&b| u64::from(if b < 128 { b } else { 255 - b + 1 }))
+        .map(|&b| u64::from(b.cast_signed().unsigned_abs()))
         .sum()
 }
 
 /// Filter every scanline into the `1 + stride`-byte-per-row layout PNG expects.
-/// Rows only read `rgba`, never each other's output, so this is a plain
-/// parallel map over the destination rows.
+/// Rows only read `rgba`, never each other's output, so they run in parallel.
 fn filter_scanlines(rgba: &[u8], stride: usize, height: usize) -> Vec<u8> {
     let mut filtered = vec![0u8; height * (stride + 1)];
     let zeros = vec![0u8; stride];
-    filtered
-        .par_chunks_mut(stride + 1)
-        // One scratch row per worker, not per row: `for_each_init` hands the
-        // same buffer to every row a thread takes.
-        .enumerate()
-        .for_each_init(
-            || vec![0u8; stride],
-            |scratch, (y, out)| {
-                let row = &rgba[y * stride..(y + 1) * stride];
-                let prev = if y == 0 {
+    let threads = parallel::threads_for(rgba.len(), FILTER_GRAIN);
+    parallel::map(
+        filtered.chunks_mut((stride + 1) * FILTER_ROWS).enumerate(),
+        threads,
+        || vec![0u8; stride],
+        |scratch, (block, rows)| {
+            for (y, out) in rows.chunks_exact_mut(stride + 1).enumerate() {
+                let start = (block * FILTER_ROWS + y) * stride;
+                let row = &rgba[start..start + stride];
+                let prev = if start == 0 {
                     &zeros[..]
                 } else {
-                    &rgba[(y - 1) * stride..y * stride]
+                    &rgba[start - stride..start]
                 };
                 let (kind, body) = out.split_at_mut(1);
+                if row == prev {
+                    // Most rows of a plot repeat the one above. Filtered, that is
+                    // all zeros, as `body` already is.
+                    let blank = row.iter().all(|&b| b == 0);
+                    kind[0] = if blank { Filter::None } else { Filter::Up } as u8;
+                    continue;
+                }
                 let mut best = (Filter::None, u64::MAX);
                 for f in [
                     Filter::None,
@@ -291,8 +288,9 @@ fn filter_scanlines(rgba: &[u8], stride: usize, height: usize) -> Vec<u8> {
                 }
                 kind[0] = best.0 as u8;
                 apply_filter(best.0, row, prev, body);
-            },
-        );
+            }
+        },
+    );
     filtered
 }
 
@@ -301,18 +299,15 @@ fn filter_scanlines(rgba: &[u8], stride: usize, height: usize) -> Vec<u8> {
 fn deflate_parallel(data: &[u8]) -> Vec<u8> {
     // A fixed chunk size, deliberately not one derived from the core count:
     // where the cuts fall changes the compressed bytes (not the pixels), and a
-    // PNG should not differ between a laptop and a build machine. Rayon
-    // parallelizes across however many chunks this yields.
+    // PNG should not differ between a laptop and a build machine.
     let n_chunks = data.len().div_ceil(DEFLATE_CHUNK).max(1);
 
-    let pieces: Vec<(Vec<u8>, u32, usize)> = data
-        .par_chunks(DEFLATE_CHUNK)
-        .enumerate()
-        .map(|(i, c)| {
-            let last = i + 1 == n_chunks;
-            (deflate_chunk(c, last), adler32(c), c.len())
-        })
-        .collect();
+    let pieces = parallel::map(
+        data.chunks(DEFLATE_CHUNK).enumerate(),
+        n_chunks,
+        || (),
+        |(), (i, c)| (deflate_chunk(c, i + 1 == n_chunks), adler32(c), c.len()),
+    );
 
     // zlib header: deflate, 32K window, no preset dictionary, default level.
     // 0x789C is the canonical pair and satisfies the (CMF<<8|FLG) % 31 == 0 check.
@@ -573,11 +568,9 @@ mod tests {
         let refs: Vec<&[u8]> = src.iter().map(Vec::as_slice).collect();
         let expected = encode_apng(&refs, 200, 150, 3780, 1, 20, 0).unwrap();
         for threads in [1usize, 2, 7, 24] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .unwrap();
-            let got = pool.install(|| encode_apng(&refs, 200, 150, 3780, 1, 20, 0).unwrap());
+            let got = parallel::with_threads(threads, || {
+                encode_apng(&refs, 200, 150, 3780, 1, 20, 0).unwrap()
+            });
             assert_eq!(got, expected, "output changed with {threads} threads");
         }
     }
@@ -609,11 +602,7 @@ mod tests {
         );
         let expected = encode_rgba8(&src, w, h, 3780).unwrap();
         for threads in [1usize, 2, 7, 24] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .unwrap();
-            let got = pool.install(|| encode_rgba8(&src, w, h, 3780).unwrap());
+            let got = parallel::with_threads(threads, || encode_rgba8(&src, w, h, 3780).unwrap());
             assert_eq!(got, expected, "output changed with {threads} threads");
         }
     }
