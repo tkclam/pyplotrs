@@ -162,13 +162,6 @@ fn reach(stroke: Option<&Stroke>) -> f64 {
     MARGIN + stroke.map_or(0.0, |s| 5.0 * s.width)
 }
 
-fn thin(pts: Vec<Point>, simplify: Option<f64>) -> Vec<Point> {
-    match simplify {
-        Some(tol) => simplify_polyline(&pts, tol),
-        None => pts,
-    }
-}
-
 /// Stroke `runs` as one path, so a translucent line does not darken where it
 /// crosses itself.
 fn stroke_runs(
@@ -176,14 +169,13 @@ fn stroke_runs(
     runs: impl IntoIterator<Item = Vec<Point>>,
     tf: &Transform,
     stroke: &Stroke,
-    simplify: Option<f64>,
 ) {
     let cut = tf.cut(reach(Some(stroke)));
     let mut geometry = BezPath::new();
     for run in runs {
         for piece in clip_polyline(run, cut, stroke.dash_length()) {
             if piece.len() >= 2 {
-                geometry.extend(polyline(thin(piece, simplify), false));
+                geometry.extend(polyline(piece, false));
             }
         }
     }
@@ -205,7 +197,7 @@ fn closed(out: &mut SceneBuilder, pts: Vec<Point>, tf: &Transform, mut paint: Pa
         out.push(paint.node(polyline(area, true)));
     }
     if let Some((ring, stroke)) = ring {
-        stroke_runs(out, [ring], tf, &stroke, None);
+        stroke_runs(out, [ring], tf, &stroke);
     }
 }
 
@@ -222,21 +214,42 @@ pub fn path(
     simplify: Option<f64>,
 ) {
     let mut runs = Vec::new();
-    let mut run = Vec::with_capacity(xs.len().min(ys.len()));
+    let mut run = Vec::new();
+    // The vertices before `rough` are simplified. Going block by block keeps a
+    // long recording in the processor's cache.
+    let mut rough = 0;
+    let simplify = |run: &mut Vec<Point>, rough: usize| -> usize {
+        if let Some(tol) = simplify {
+            let kept = simplify_polyline(&run[rough..], tol);
+            run.truncate(rough);
+            run.extend(kept);
+        }
+        run.len().saturating_sub(1)
+    };
     for (&x, &y) in xs.iter().zip(ys) {
         match tf.point(x, y) {
-            Some(p) => run.push(p),
+            Some(p) => {
+                run.push(p);
+                if run.len() - rough > 4096 {
+                    rough = simplify(&mut run, rough);
+                }
+            }
             None if run.is_empty() => {}
-            None => runs.push(std::mem::take(&mut run)),
+            None => {
+                simplify(&mut run, rough);
+                runs.push(std::mem::take(&mut run));
+                rough = 0;
+            }
         }
     }
+    simplify(&mut run, rough);
     runs.push(run);
     if close {
         for run in runs {
             closed(out, run, tf, paint.clone());
         }
     } else if let Some(stroke) = &paint.stroke {
-        stroke_runs(out, runs, tf, stroke, simplify);
+        stroke_runs(out, runs, tf, stroke);
     }
 }
 
@@ -287,8 +300,11 @@ pub fn colored_line(
                 Some(pattern) => dashes(&piece, pattern, start),
                 None => vec![piece],
             };
-            for line in lines {
-                geometry.extend(polyline(thin(line, simplify), false));
+            for mut line in lines {
+                if let Some(tol) = simplify {
+                    line = simplify_polyline(&line, tol);
+                }
+                geometry.extend(polyline(line, false));
             }
         }
         if let (Some(color), false) = (color_at(lut, k), geometry.elements().is_empty()) {
