@@ -5,6 +5,7 @@ import pytest
 import pyplotrs as pp
 from pyplotrs.artists import stars
 from tests.conftest import decode_png, pixel
+from tests.drawn import frame, texts
 
 
 def render(fig):
@@ -174,3 +175,20 @@ def test_broken_axis_and_twins_do_not_mix():
     ax.set(ybreak=(2, 8))
     with pytest.raises(ValueError, match="twin"):
         fig.to_bytes("png")
+
+
+def test_a_bracket_clears_only_what_is_under_it():
+    _, ax = pp.subplots()
+    ax.bar([0, 1, 2], [2, 3, 9])
+    near, far = ax.bracket(0, 1, "a"), ax.bracket(1, 2, "b")
+    # Bars 0 and 1 reach past the ends of the bracket, but are still under it.
+    assert 3 < near.y < 4 and 9 < far.y < 10
+
+
+def test_a_bracket_makes_room_for_its_label():
+    fig, ax = pp.subplots()
+    ax.bar([0, 1], [2, 3])
+    b = ax.bracket(0, 1, "label")
+    y = dict(texts(fig))["label"][1]
+    size = b.size or ax.theme.tick_label_size
+    assert y - fig._render().measure("label", size).ascent > frame(ax)[1] - 1

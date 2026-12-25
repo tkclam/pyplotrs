@@ -56,7 +56,7 @@ def _rgba(node: dict[str, str], name: str) -> RGBA | None:
     c = node.get(name, "none")
     if c == "none":
         return None
-    a = float(node.get(f"{name}-opacity", 1.0))
+    a = float(node.get(f"{name}-opacity", 1.0)) * float(node.get("opacity", 1.0))
     return int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16), round(a * 255)
 
 
@@ -92,6 +92,8 @@ def shapes(fig: pp.Figure) -> list[Shape]:
         for child in node:
             tag = child.tag.rpartition("}")[2]
             at = {**paint, **child.attrib}
+            # Groups are translucent as a whole, so opacities multiply.
+            at["opacity"] = str(float(paint.get("opacity", 1)) * float(child.get("opacity", 1)))
             if tag == "g":
                 t = child.get("transform")
                 inner = _compose(m, tuple(map(float, _NUMBER.findall(t)))) if t else m
@@ -135,16 +137,22 @@ def texts(fig: pp.Figure) -> list[tuple[str, Point]]:
     ]
 
 
-def page(ax: pp.Axes, x: float, y: float) -> Point:
-    """Where the data point ``(x, y)`` belongs on the page. Render first."""
-    tf = ax._last_view.tf
-    return tf.x(x), tf.y(y)
-
-
 def frame(ax: pp.Axes) -> tuple[float, float, float, float]:
     """``(left, top, right, bottom)`` of the plot area. Render first."""
     v = ax._last_view
     return v.x, v.y, v.x + v.w, v.y + v.h
+
+
+def page(ax: pp.Axes, x: float, y: float) -> Point:
+    """Where the data point ``(x, y)`` belongs on the page, worked out from the
+    limits and the plot area, not from the transform being tested. Render first."""
+    x0, y0, x1, y1 = frame(ax)
+    fx, fy = (
+        (axis.scale.transform(v) - a) / (axis.scale.transform(lim[1]) - a)
+        for axis, lim, v in ((ax.xaxis, ax._last_view.xlim, x), (ax.yaxis, ax._last_view.ylim, y))
+        for a in (axis.scale.transform(lim[0]),)
+    )
+    return x0 + fx * (x1 - x0), y1 - fy * (y1 - y0)
 
 
 def data(ax: pp.Axes, p: Point) -> Point:
@@ -164,3 +172,17 @@ def box(ax: pp.Axes, shape: Shape) -> tuple[float, float, float, float]:
     """``(x0, y0, x1, y1)`` of a shape in data coordinates, ``y0`` at its bottom."""
     left, top, right, bottom = shape.bounds
     return (*data(ax, (left, bottom)), *data(ax, (right, top)))
+
+
+#: No theme draws in this color, so a mark given it can be told from the rest.
+RED: RGBA = (255, 0, 0, 255)
+
+
+def red(fig: pp.Figure) -> list[Shape]:
+    """The shapes filled or stroked in `RED`."""
+    return [s for s in shapes(fig) if RED in (s.fill, s.stroke)]
+
+
+def outlines(ax: pp.Axes, fig: pp.Figure) -> list[list[Point]]:
+    """The subpaths drawn in `RED`, in data coordinates."""
+    return [[data(ax, p) for p in run] for s in red(fig) for run in s.runs]

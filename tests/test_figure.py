@@ -8,6 +8,7 @@ import pytest
 
 import pyplotrs as pp
 from tests.conftest import decode_png, pixel
+from tests.drawn import texts
 
 
 def test_subplots_shapes():
@@ -43,6 +44,8 @@ def test_figure_add_axes_checks_the_grid():
 def test_sizes_and_units():
     fig, _ = pp.subplots(figsize=(3, 2), units="in")
     assert fig.size == (216.0, 144.0)
+    for units, k in (("cm", 72 / 2.54), ("mm", 72 / 25.4), ("pt", 1)):
+        assert pp.figure((60, 50), units=units).size == pytest.approx((60 * k, 50 * k))
     w, h, _ = decode_png(fig.to_bytes("png", dpi=100))
     assert (w, h) == (300, 200)
     with pytest.raises(ValueError, match="units"):
@@ -178,3 +181,42 @@ def test_threads_render_independently():
     with ThreadPoolExecutor(4) as pool:
         outputs = list(pool.map(render, range(8)))
     assert outputs[1] == render(1)
+
+
+def test_axes_spanning_rows_line_up_with_their_neighbors():
+    fig, axs = pp.subplot_mosaic("AB\nAC", figsize=(300, 240))
+    axs["A"].set(xlabel="time")
+    fig.to_bytes("svg")
+    a, b, c = (axs[k]._last_view for k in "ABC")
+    assert a.y == pytest.approx(b.y) and a.y + a.h == pytest.approx(c.y + c.h)
+    # The gap between B and C holds only B's own tick labels, not A's label.
+    label = fig._render().measure("time", axs["A"].theme.axis_label_size).height
+    axs["C"].set(xlabel="time")
+    fig.to_bytes("svg")
+    assert axs["C"]._last_view.y == pytest.approx(c.y, abs=0.01) and label > 5
+
+
+def test_panels_clear_each_other_and_the_title():
+    fig, axs = pp.subplot_mosaic("AA\nBC", figsize=(320, 260))
+    for name, ax in axs.items():
+        ax.set(title=f"title {name}", xlabel=f"x {name}", ylabel="y", ylim=(0, 1000))
+    fig.set(suptitle="Everything")
+    canvas = fig._render()
+    a, b, c = (axs[k]._last_view for k in "ABC")
+    assert (a.x, a.x + a.w) == (pytest.approx(b.x), pytest.approx(c.x + c.w))
+    at = dict(texts(fig))
+    beside = [x for s, (x, y) in texts(fig) if s.isdigit() and b.x + b.w < x < c.x and y > b.y]
+    assert len(beside) >= 3 and min(beside) > b.x + b.w + 10  # room for the label of C
+    theme = fig.theme
+    assert at["title B"][1] > at["x A"][1] + 5 > a.y + a.h
+    top = at["title A"][1] - canvas.measure("title A", theme.title_size).ascent
+    below = at["Everything"][1] + canvas.measure("Everything", theme.suptitle_size).depth
+    assert top - below > 3
+
+
+def test_axes_go_to_the_first_cell_unless_told():
+    fig = pp.figure(nrows=2, ncols=2)
+    first, last = fig.add_axes(), fig.add_axes(1, 1)
+    fig._render()
+    a, b = first._last_view, last._last_view
+    assert a.x + a.w < b.x and a.y + a.h < b.y

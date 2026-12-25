@@ -665,10 +665,13 @@ class Axes(AxesBase):
     ) -> list[Band]:
         """Stacked areas, one per series in ``ys``."""
         xs = self._coords(x, "x", "stackplot(): x")
+        columns = [data.full(v, len(xs), f"stackplot(): series {i}") for i, v in enumerate(ys)]
+        for name, given in (("labels", labels), ("colors", colors)):
+            if given is not None and len(given) != len(columns):
+                raise ValueError(f"stackplot() got {len(given)} {name} for {len(columns)} series")
         base = array("d", [0.0]) * len(xs)
         out = []
-        for i, series in enumerate(ys):
-            values = data.full(series, len(xs), f"stackplot(): series {i}")
+        for i, values in enumerate(columns):
             top = data.f64([b + v for b, v in zip(base, values, strict=True)])
             col = self._color(colors[i] if colors else None, alpha)
             out.append(

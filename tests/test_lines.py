@@ -98,9 +98,9 @@ def test_a_colored_line_is_dashed_and_evenly_translucent():
     assert len(drawn) > 50
     whole = math.dist(page(ax, 0, 0), page(ax, 1, 1))
     assert sum(map(_length, drawn)) == pytest.approx(whole * 4 / 7, rel=0.02)
-    # Opaque, inside a group that is translucent as a whole.
-    assert {s.stroke[3] for s in drawn} == {255}
-    assert b'opacity="0.4' in fig.to_bytes("svg")
+    # The group is translucent as a whole, not each piece: they overlap.
+    assert {s.stroke[3] for s in drawn} == {102}
+    assert b'stroke-opacity="0.4' not in fig.to_bytes("svg")
 
 
 def test_a_dashed_3d_line_has_gaps():
