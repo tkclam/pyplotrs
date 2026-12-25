@@ -79,7 +79,13 @@ class PolarAxes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Line:
-        """A line through ``(theta, r)`` points."""
+        """A line through ``(theta, r)`` points.
+
+        ``theta`` is in radians.
+
+        For ``color``, ``linewidth``, ``linestyle``, ``marker``, ``markersize``,
+        ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         art = Line(
             [],
             [],
@@ -105,7 +111,13 @@ class PolarAxes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Scatter:
-        """Markers at ``(theta, r)`` points."""
+        """Markers at ``(theta, r)`` points.
+
+        ``theta`` is in radians, and ``size`` is a diameter in points.
+
+        For ``color``, ``marker``, ``edgecolor``, ``alpha``, ``label`` and ``zorder``,
+        see `Axes`.
+        """
         art = Scatter(
             [],
             [],
@@ -126,7 +138,12 @@ class PolarAxes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Band:
-        """Fill the region enclosed by ``(theta, r)`` (closed back to the start)."""
+        """Fill the region enclosed by ``(theta, r)`` (closed back to the start).
+
+        ``theta`` is in radians.
+
+        For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         art = Band([], [], [], self._color(color, alpha))
         return self._mark(art, theta, r, label, zorder)
 
@@ -148,7 +165,10 @@ class PolarAxes(AxesBase):
         ``rticks`` and ``thetagrids`` (degrees) place grid lines; ``theta_zero``
         is ``"E"``, ``"N"``, ``"W"``, ``"S"`` or radians; ``theta_direction`` is
         1 (counter-clockwise) or -1; ``rlabel_angle`` is where radial labels
-        sit, in degrees."""
+        sit, in degrees.
+
+        ``title`` is text, and may hold math.
+        """
         if title is not None:
             self.title = as_label(title)
         if rmin is not None:
@@ -172,6 +192,7 @@ class PolarAxes(AxesBase):
         return self
 
     def get_rlim(self) -> tuple[float, float]:
+        """The radii at the center and at the rim."""
         spans = [r for m in self._marks if (r := _core.finite_range(m.r))]
         rmin, rmax = self._rmin, self._rmax
         if rmin is None:

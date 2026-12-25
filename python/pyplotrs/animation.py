@@ -28,7 +28,12 @@ _INLINE_DPI = 100.0
 
 
 class Animation:
-    """A sequence of figures, encoded on `save` or `to_bytes`."""
+    """A sequence of figures, encoded on `save` or `to_bytes`.
+
+    ``render`` returns the figure for one item of ``frames``, which is a count
+    (items 0, 1, 2, ...) or any iterable. Every figure must have the same size.
+    ``fps`` is the speed in frames per second; ``repeat=False`` plays it once.
+    """
 
     def __init__(
         self,
@@ -66,7 +71,10 @@ class Animation:
 
     def to_bytes(self, format: str = "gif", *, dpi: float = 100.0) -> bytes:
         """The encoded animation: ``"gif"`` (plays anywhere, 256 colors) or
-        ``"apng"`` (full color)."""
+        ``"apng"`` (full color).
+
+        Each frame is drawn at ``dpi``; ``format`` may also be a file extension.
+        """
         fmt = format.lower().lstrip(".")
         if fmt == "gif":
             return _core.render_gif(
@@ -79,7 +87,10 @@ class Animation:
         raise ValueError(f"unknown animation format {format!r}; use 'gif' or 'apng'")
 
     def save(self, path: str | os.PathLike[str], *, dpi: float = 100.0) -> None:
-        """Encode to ``path``; ``.gif`` or ``.apng``/``.png`` picks the format."""
+        """Encode to ``path``; ``.gif`` or ``.apng``/``.png`` picks the format.
+
+        Each frame is drawn at ``dpi``.
+        """
         ext = os.path.splitext(os.fspath(path))[1]
         data = self.to_bytes(ext or "gif", dpi=dpi)
         with open(path, "wb") as f:
@@ -99,5 +110,9 @@ def animate(
     fps: float = 20.0,
     repeat: bool = True,
 ) -> Animation:
-    """An `Animation` drawing ``render(i)`` for each frame."""
+    """An `Animation` drawing ``render(i)`` for each frame.
+
+    ``frames`` is a count or an iterable, ``fps`` the speed in frames per second,
+    and ``repeat=False`` plays the animation once.
+    """
     return Animation(render, frames, fps=fps, repeat=repeat)

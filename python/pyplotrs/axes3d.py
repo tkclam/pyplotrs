@@ -374,7 +374,13 @@ class Axes3D(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Mark3D:
-        """Markers at 3D points."""
+        """Markers at 3D points.
+
+        ``size`` is a diameter in points.
+
+        For ``color``, ``marker``, ``edgecolor``, ``alpha``, ``label`` and ``zorder``,
+        see `Axes`.
+        """
         return self._mark(
             label,
             zorder,
@@ -402,7 +408,11 @@ class Axes3D(AxesBase):
         zorder: float = 0.0,
     ) -> Mark3D:
         """A line through 3D points. Each segment is depth-sorted, so the line
-        can pass behind other marks and itself."""
+        can pass behind other marks and itself.
+
+        For ``color``, ``linewidth``, ``linestyle``, ``alpha``, ``label`` and
+        ``zorder``, see `Axes`.
+        """
         return self._mark(
             label,
             zorder,
@@ -427,7 +437,10 @@ class Axes3D(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Mark3D:
-        """A surface over a grid, colored by height through ``cmap`` (or one ``color``)."""
+        """A surface over a grid, colored by height through ``cmap`` (or one ``color``).
+
+        For ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         xs, ys, zs, nr, nc = _grid3(X, Y, Z)
         cm = None if color is not None else _colormaps.get(cmap)
         col = self.theme.color(color) if color is not None else cm(0.5)  # type: ignore[misc]
@@ -458,7 +471,10 @@ class Axes3D(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Mark3D:
-        """A grid drawn as lines along its rows and columns."""
+        """A grid drawn as lines along its rows and columns.
+
+        For ``color``, ``linewidth``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         xs, ys, zs, nr, nc = _grid3(X, Y, Z)
         return self._add(
             Mark3D(
@@ -488,7 +504,10 @@ class Axes3D(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Mark3D:
-        """Boxes with a corner at ``(x, y, z)`` and size ``(dx, dy, dz)``."""
+        """Boxes with a corner at ``(x, y, z)`` and size ``(dx, dy, dz)``.
+
+        For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         xs = data.column(x, "bar3d(): x")
         n = len(xs)
         sizes = tuple(
@@ -520,7 +539,10 @@ class Axes3D(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Mark3D:
-        """Arrows from each point along ``(u, v, w) * length``."""
+        """Arrows from each point along ``(u, v, w) * length``.
+
+        For ``color``, ``linewidth``, ``label`` and ``zorder``, see `Axes`.
+        """
         xs = data.column(x, "quiver(): x")
         n = len(xs)
         vec = tuple(
@@ -552,7 +574,11 @@ class Axes3D(AxesBase):
         elev: float | None = None,
         azim: float | None = None,
     ) -> Axes3D:
-        """Labels, limits and the camera angle (``elev``/``azim`` in degrees)."""
+        """Labels, limits and the camera angle (``elev``/``azim`` in degrees).
+
+        ``title``, ``xlabel``, ``ylabel`` and ``zlabel`` are text; ``xlim``, ``ylim`` and
+        ``zlim`` are ``(lo, hi)`` pairs.
+        """
         if title is not None:
             self.title = as_label(title)
         for attr, value in (("xlabel", xlabel), ("ylabel", ylabel), ("zlabel", zlabel)):
@@ -594,12 +620,15 @@ class Axes3D(AxesBase):
         return tuple(out)  # type: ignore[return-value]
 
     def get_xlim(self) -> tuple[float, float]:
+        """The x range that will be shown."""
         return self.limits()[0]
 
     def get_ylim(self) -> tuple[float, float]:
+        """The y range that will be shown."""
         return self.limits()[1]
 
     def get_zlim(self) -> tuple[float, float]:
+        """The z range that will be shown."""
         return self.limits()[2]
 
     def _box(self) -> Box:

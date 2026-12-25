@@ -135,7 +135,11 @@ class Figure:
         *,
         projection: Projection = None,
     ) -> Any:
-        """Add an axes covering grid cells ``row..row+rowspan``, ``col..col+colspan``."""
+        """Add an axes covering grid cells ``row..row+rowspan``, ``col..col+colspan``.
+
+        ``projection`` is ``"polar"`` or ``"3d"``; without it the axes is a plain 2D
+        one.
+        """
         if not (
             row >= 0
             and col >= 0
@@ -153,7 +157,10 @@ class Figure:
         return ax
 
     def set(self, *, suptitle: Label | None = None) -> Figure:
-        """Set the figure title."""
+        """Set the figure title.
+
+        ``suptitle`` stands above all plots, and may hold math or rich text.
+        """
         if suptitle is not None:
             self.suptitle = as_label(suptitle)
         return self
@@ -168,7 +175,11 @@ class Figure:
         fontsize: float | None = None,
     ) -> None:
         """One legend for the labeled marks of every axes, in its own space
-        beside (``"right"``) or below (``"bottom"``) the plots."""
+        beside (``"right"``) or below (``"bottom"``) the plots.
+
+        ``loc`` is one of these two. ``ncols`` is the number of columns, ``title`` a heading, ``fontsize`` in
+        points; ``frameon=True`` draws a box.
+        """
         if loc not in ("right", "bottom"):
             raise ValueError(f"figure legend loc must be 'right' or 'bottom', got {loc!r}")
         self._legend = _legend.LegendSpec(
@@ -187,7 +198,13 @@ class Figure:
         format: Any = None,
     ) -> None:
         """A colorbar for a colormapped mark (from ``imshow``, ``scatter(c=...)``,
-        ``contourf``, ...), beside or below the axes holding it."""
+        ``contourf``, ...), beside or below the axes holding it.
+
+        ``orientation="horizontal"`` puts it below. ``shrink`` is its length as a
+        fraction of the plot's. ``ticks`` places ticks by hand, and ``format`` labels
+        them, like ``yformatter`` in `Axes.set`. ``label`` names the quantity, and
+        ``mappable`` is the mark.
+        """
         if getattr(mappable, "cmap", None) is None or getattr(mappable, "norm", None) is None:
             raise TypeError(
                 "colorbar() needs a colormapped mark, e.g. the result of imshow() or scatter(c=...)"
@@ -423,7 +440,11 @@ class Figure:
         title: str | None = None,
         alt: str | None = None,
     ) -> bytes:
-        """The figure as a file's bytes. See `save`."""
+        """The figure as a file's bytes. See `save`.
+
+        ``format`` is ``"png"``, ``"pdf"``, ``"svg"`` or ``"html"``. ``dpi``, ``transparent``,
+        ``tagged``, ``title`` and ``alt`` are those of `save`.
+        """
         if not (0 < dpi < float("inf")):
             raise ValueError(f"dpi must be positive and finite, got {dpi!r}")
         if format == "html":
@@ -565,7 +586,12 @@ def figure(
     theme: Theme | str | None = None,
     **kwargs: Any,
 ) -> Figure:
-    """An empty figure with a grid to place axes on with `Figure.add_axes`."""
+    """An empty figure with a grid to place axes on with `Figure.add_axes`.
+
+    ``figsize=(width, height)`` is in ``units``: ``"pt"``, ``"in"``, ``"cm"`` or ``"mm"``.
+    The grid has ``nrows`` by ``ncols`` cells; ``theme`` and the other arguments are
+    those of `subplots`.
+    """
     return Figure(figsize, units=units, theme=theme, nrows=nrows, ncols=ncols, **kwargs)
 
 
@@ -646,6 +672,10 @@ def subplots(
     or column, and ``(fig, [[ax, ...], ...])`` otherwise. ``sharex``/``sharey``
     (``True``, ``"row"`` or ``"col"``) give axes the same limits.
     ``width_ratios``/``height_ratios`` size the plots relative to each other.
+
+    ``figsize=(width, height)`` is in ``units``: ``"pt"``, ``"in"``, ``"cm"`` or ``"mm"``.
+    ``theme`` is a `Theme` or the name of one, and ``projection`` ``"polar"`` or
+    ``"3d"`` for every axes.
     """
     fig = Figure(
         figsize,
@@ -684,6 +714,10 @@ def subplot_mosaic(
             CDB
         ''')
         axd["A"].line(t, v)
+
+    ``layout`` may also be a list of rows of names. ``projection={"A": "polar"}``
+    sets it by name. ``figsize``, ``units``, ``theme``, ``width_ratios`` and
+    ``height_ratios`` are those of `subplots`.
     """
     if isinstance(layout, str):
         text = textwrap.dedent(layout).strip()

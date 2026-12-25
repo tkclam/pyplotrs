@@ -127,10 +127,14 @@ class AxesBase:
         ``loc`` is ``"best"`` (the corner covering the least data) or a spot
         such as ``"upper left"`` or ``"lower center"``. The legend of an axes
         with twins lists the marks of all of them.
+
+        ``ncols`` is the number of columns, ``title`` a heading, ``fontsize`` in
+        points; ``frameon=False`` drops the box.
         """
         (self._host or self)._legend = LegendSpec(loc, ncols, title, frameon, fontsize)
 
     def get_title(self) -> Label | None:
+        """The title, or None."""
         return self.title
 
     def __getattr__(self, name: str) -> Any:
@@ -169,7 +173,24 @@ MATPLOTLIB_HINTS = {
 
 
 class Axes(AxesBase):
-    """A 2D plot: an x axis, a y axis and the marks between them."""
+    """A 2D plot: an x axis, a y axis and the marks between them.
+
+    Arguments that mean the same in every plotting method:
+
+    * ``color``, ``edgecolor``: a name, a hex string, a tuple or a palette entry
+      such as ``"C1"``. Without ``color``, a mark takes the next palette color.
+    * ``alpha``: opacity, from 0 to 1.
+    * ``label``: the mark's name in the legend.
+    * ``zorder``: marks with a higher value are drawn on top.
+    * ``linewidth`` in points, and ``linestyle``: ``"solid"``, ``"dashed"``,
+      ``"dotted"``, ``"dashdot"`` (or ``-``, ``--``, ``:``, ``-.``) or ``"none"``.
+    * ``marker``: one of ``o s ^ v D + x | _``; ``markersize``, or ``size`` in
+      `scatter`, is its diameter in points.
+    * ``hatch``: a pattern of lines, any of ``/ \\ | - + x``.
+    * ``cmap``: a colormap or its name. ``vmin`` and ``vmax`` are the values at
+      its two ends, by default those of the data, and ``norm`` is how values in
+      between are spread: ``"log"`` or one of `pyplotrs.norms`.
+    """
 
     def __init__(self, theme: Theme, figure: Figure | None = None) -> None:
         super().__init__(theme, figure)
@@ -257,6 +278,9 @@ class Axes(AxesBase):
         ``c`` gives each point a value, and the line is colored along its
         length through ``cmap`` and ``norm`` (a trajectory colored by time,
         say). Pass the result to ``Figure.colorbar`` to show the scale.
+
+        For ``color``, ``linewidth``, ``markersize``, ``vmin``, ``vmax``, ``alpha``,
+        ``label`` and ``zorder``, see `Axes`.
         """
         xs, ys = self._xy("line", x, y)
         values = cm = nrm = None
@@ -310,6 +334,11 @@ class Axes(AxesBase):
 
         ``c`` gives each point a value colored through ``cmap`` and ``norm``;
         the result can then be passed to ``Figure.colorbar``.
+
+        ``edgecolor`` outlines the markers, ``edgewidth`` points wide.
+
+        For ``color``, ``vmin``, ``vmax``, ``alpha``, ``label`` and ``zorder``, see
+        `Axes`.
         """
         xs, ys = self._xy("scatter", x, y)
         values = cm = nrm = None
@@ -342,7 +371,11 @@ class Axes(AxesBase):
     def step(
         self, x: Any, y: Any, *, where: Literal["pre", "post", "mid"] = "pre", **kwargs: Any
     ) -> Line:
-        """A staircase line; ``where`` says where the step happens between points."""
+        """A staircase line; ``where`` says where the step happens between points.
+
+        ``where`` is ``"pre"`` (before the point), ``"post"`` or ``"mid"``. The other
+        arguments are those of `line`.
+        """
         xs, ys = self._xy("step", x, y)
         px, py = data.steps(xs, ys, where)
         return self.line(data.f64(px), data.f64(py), **kwargs)
@@ -361,7 +394,10 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Artist:
         """A step outline over bins: ``values[i]`` spans ``edges[i]..edges[i+1]``.
-        With ``fill``, the area down to ``baseline`` is filled."""
+        With ``fill``, the area down to ``baseline`` is filled.
+
+        For ``color``, ``linewidth``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         vals = data.column(values, "stairs(): values")
         edges = (
             array("d", range(len(vals) + 1))
@@ -410,7 +446,13 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Group:
-        """Vertical stems from ``bottom`` to each point, with a marker on top."""
+        """Vertical stems from ``bottom`` to each point, with a marker on top.
+
+        ``x`` and ``y`` hold the points.
+
+        For ``color``, ``markersize``, ``linewidth``, ``label`` and ``zorder``, see
+        `Axes`.
+        """
         xs, ys = self._xy("stem", x, y)
         col = self._color(color)
         n = len(xs)
@@ -453,7 +495,14 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> ErrorBars:
         """Points with error bars. An error is a scalar, one value per point, or
-        a ``(lower, upper)`` pair of columns."""
+        a ``(lower, upper)`` pair of columns.
+
+        ``yerr`` is vertical and ``xerr`` horizontal. The end caps reach ``capsize``
+        points to each side, and ``linestyle`` joins the points ``(x, y)``.
+
+        For ``color``, ``marker``, ``markersize``, ``linewidth``, ``label`` and
+        ``zorder``, see `Axes`.
+        """
         xs, ys = self._xy("errorbar", x, y)
         n = len(xs)
 
@@ -503,6 +552,11 @@ class Axes(AxesBase):
         """Vertical bars. ``x`` may be category names. ``width`` is in data units.
 
         ``color`` is one color, or a list with one color per bar.
+
+        Bars rise by ``height`` from ``bottom``; to stack bars, pass the tops of
+        those below as ``bottom``.
+
+        For ``edgecolor``, ``hatch``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
         """
         xs = self._coords(x, "x", "bar(): x")
         n = len(xs)
@@ -542,7 +596,12 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Rects:
         """Horizontal bars. ``y`` may be category names. ``color`` is one color,
-        or a list with one color per bar."""
+        or a list with one color per bar.
+
+        Bars run ``width`` data units from ``left``, and are ``height`` thick.
+
+        For ``edgecolor``, ``hatch``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         ys = self._coords(y, "y", "barh(): y")
         n = len(ys)
         w = data.full(width, n, "barh(): width")
@@ -580,7 +639,14 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Rects | Line:
-        """A histogram. ``bins`` is a count or the bin edges."""
+        """A histogram. ``bins`` is a count or the bin edges.
+
+        ``range=(lo, hi)`` limits which ``values`` count. ``density`` scales the total
+        area to 1, ``cumulative`` adds the bins up, and ``histtype="step"`` draws
+        only the outline.
+
+        For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         vals = data.f64(values)
         if isinstance(bins, int):
             edges, counts = _core.histogram(vals, bins, range, density)
@@ -635,7 +701,12 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Band:
-        """Shade the region between two curves (or a curve and a constant)."""
+        """Shade the region between two curves (or a curve and a constant).
+
+        ``y1`` and ``y2`` are the two edges at each ``x``.
+
+        For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         xs = self._coords(x, "x", "fill_between(): x")
         lo, hi = (
             data.full(v, len(xs), f"fill_between(): {k}") for k, v in (("y1", y1), ("y2", y2))
@@ -654,7 +725,12 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Band:
-        """Shade between two curves that run along y."""
+        """Shade between two curves that run along y.
+
+        ``x1`` and ``x2`` are the two edges at each ``y``.
+
+        For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         ys = self._coords(y, "y", "fill_betweenx(): y")
         lo, hi = (
             data.full(v, len(ys), f"fill_betweenx(): {k}") for k, v in (("x1", x1), ("x2", x2))
@@ -671,7 +747,12 @@ class Axes(AxesBase):
         alpha: float = 1.0,
         zorder: float = 0.0,
     ) -> list[Band]:
-        """Stacked areas, one per series in ``ys``."""
+        """Stacked areas, one per series in ``ys``.
+
+        ``labels`` and ``colors`` have one entry per series; ``x`` is shared.
+
+        For ``alpha`` and ``zorder``, see `Axes`.
+        """
         xs = self._coords(x, "x", "stackplot(): x")
         base = array("d", [0.0]) * len(xs)
         out = []
@@ -716,6 +797,12 @@ class Axes(AxesBase):
         a 2-D array (one box per column) or one flat sample.
 
         Unnamed boxes stand at 1, 2, 3, ... unless ``positions`` says otherwise.
+
+        ``widths`` is in data units. The whiskers reach the furthest point within
+        ``whis`` interquartile ranges of the box, and ``showfliers`` draws the
+        points beyond. ``vertical=False`` lays the boxes on their side.
+
+        For ``color``, ``label`` and ``zorder``, see `Axes`.
         """
         pos, sets = self._groups("boxplot", data_, positions, "x" if vertical else "y")
         stats = [data.boxstats(s, whis) for s in sets]
@@ -737,7 +824,13 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Polygons:
         """Kernel density outlines, one per dataset, each as wide as ``widths``
-        at its peak. ``data_`` and ``positions`` work as in `boxplot`."""
+        at its peak. ``data_`` and ``positions`` work as in `boxplot`.
+
+        ``bandwidth`` is the width of the kernel in data units (Scott's rule if not
+        given); ``points`` is how many positions the outline is computed at.
+
+        For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         pos, sets = self._groups("violinplot", data_, positions, "x")
         col = self._color(color)
         xs, ys, counts = array("d"), array("d"), []
@@ -771,7 +864,13 @@ class Axes(AxesBase):
     ) -> Polygons:
         """A pie chart. Turns the frame off and keeps the aspect equal.
         ``labels`` name the wedges (and feed the legend); ``autopct`` (e.g.
-        ``"{:.0f}%"``) writes each wedge's percentage inside it."""
+        ``"{:.0f}%"``) writes each wedge's percentage inside it.
+
+        ``sizes`` need not add up to 1. The first wedge starts at ``startangle``
+        degrees, where 90 is the top, and the others follow, clockwise with
+        ``counterclock=False``. ``colors`` has one entry per wedge, and ``radius`` is
+        in data units.
+        """
         vals = list(data.column(sizes, "pie(): sizes"))
         for i, v in enumerate(vals):
             if not (math.isfinite(v) and v >= 0):
@@ -858,6 +957,13 @@ class Axes(AxesBase):
         ``(h, w, 3|4)`` array of 0-255 integers or 0-1 floats.
 
         By default pixel centers sit on integer coordinates and row 0 is at the top.
+
+        ``extent=(left, right, bottom, top)`` places the edges of ``z`` in data units.
+        ``origin="lower"`` puts row 0 at the bottom, and ``aspect="auto"`` fills the
+        plot instead of keeping pixels square.
+
+        For ``cmap``, ``norm``, ``vmin``, ``vmax``, ``alpha`` and ``zorder``, see
+        `Axes`.
         """
         rgb = _rgb_image(z)
         if rgb is not None:
@@ -895,7 +1001,13 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Image | Rects:
         """A colored grid. ``pcolormesh(Z)``, or ``pcolormesh(x, y, Z)`` with
-        cell edges (length n+1) or centers (length n)."""
+        cell edges (length n+1) or centers (length n).
+
+        ``edgecolor`` outlines the cells.
+
+        For ``cmap``, ``norm``, ``vmin``, ``vmax``, ``alpha`` and ``zorder``, see
+        `Axes`.
+        """
         xc, yc, values, w, h = _mesh_args(args)
         xe = xc if len(xc) == w + 1 else data.edges_from_centers(xc)
         ye = yc if len(yc) == h + 1 else data.edges_from_centers(yc)
@@ -944,7 +1056,13 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> ContourSet:
         """Contour lines of ``Z`` (``contour(Z)`` or ``contour(x, y, Z)``).
-        ``levels`` is a count hint (levels land on round numbers) or the values."""
+        ``levels`` is a count hint (levels land on round numbers) or the values.
+
+        ``colors`` is one color, or a list to cycle through; ``cmap`` colors the lines
+        by level instead.
+
+        For ``linewidth``, ``linestyle``, ``label`` and ``zorder``, see `Axes`.
+        """
         xc, yc, values, w, h = _mesh_args(args)
         lv = data.levels(values, levels, filled=False)
         cm = _colormaps.get(cmap or "viridis")
@@ -991,7 +1109,13 @@ class Axes(AxesBase):
         upsample: int = 8,
         zorder: float = 0.0,
     ) -> ContourSet:
-        """Filled contours of ``Z``, one color per band between levels."""
+        """Filled contours of ``Z``, one color per band between levels.
+
+        ``levels`` works as in `contour`. The bands are an image with ``upsample``
+        pixels per grid cell; raise it if a coarse grid shows steps.
+
+        For ``cmap``, ``alpha`` and ``zorder``, see `Axes`.
+        """
         xc, yc, values, w, h = _mesh_args(args)
         edges = data.levels(values, levels, filled=True)
         cm = _colormaps.get(cmap)
@@ -1019,7 +1143,13 @@ class Axes(AxesBase):
         vmax: float | None = None,
         zorder: float = 0.0,
     ) -> Image:
-        """A 2D histogram shown as an image."""
+        """A 2D histogram shown as an image.
+
+        ``bins`` is a count, or one for ``x`` and one for ``y``; ``range=((x0, x1),
+        (y0, y1))`` limits which points count.
+
+        For ``cmap``, ``norm``, ``vmin``, ``vmax`` and ``zorder``, see `Axes`.
+        """
         xs, ys = self._xy("hist2d", x, y)
         nx, ny = (bins, bins) if isinstance(bins, int) else bins
         (xlo, xhi), (ylo, yhi) = range or (
@@ -1048,7 +1178,13 @@ class Axes(AxesBase):
         mincount: int = 1,
         zorder: float = 0.0,
     ) -> Polygons:
-        """Hexagonal binning of points, colored by count."""
+        """Hexagonal binning of points, colored by count.
+
+        ``gridsize`` is how many hexagons span ``x``; ``y`` follows. Those with fewer than
+        ``mincount`` points stay empty.
+
+        For ``cmap``, ``norm``, ``vmin``, ``vmax`` and ``zorder``, see `Axes`.
+        """
         xs, ys = self._xy("hexbin", x, y)
         (xlo, xhi), (ylo, yhi) = _core.finite_range(xs) or (0, 1), _core.finite_range(ys) or (0, 1)
         cells, sx, sy = _core.hexbin(xs, ys, gridsize, xlo, xhi, ylo, yhi)
@@ -1084,7 +1220,10 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Arrows:
         """Arrows of ``(u, v) * scale`` (data units) starting at each ``(x, y)``.
-        2D grids are flattened."""
+        2D grids are flattened.
+
+        For ``color``, ``linewidth``, ``label`` and ``zorder``, see `Axes`.
+        """
         flat = [_flat(a) for a in (x, y, u, v)]
         xs = self._coords(flat[0], "x", "quiver(): x")
         ys = self._coords(flat[1], "y", "quiver(): y")
@@ -1107,7 +1246,12 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Group:
-        """Streamlines of the vector field ``(u, v)`` on the grid ``x``, ``y``."""
+        """Streamlines of the vector field ``(u, v)`` on the grid ``x``, ``y``.
+
+        A higher ``density`` draws more lines; ``arrows`` shows their direction.
+
+        For ``color``, ``linewidth``, ``label`` and ``zorder``, see `Axes`.
+        """
         xc = [float(t) for t in (x[0] if data.is_2d(x) else x)]
         yc = [float(t) for t in ([r[0] for r in y] if data.is_2d(y) else y)]
         uu, w, h = data.grid(u, "u")
@@ -1158,7 +1302,11 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Segments:
-        """Horizontal lines at each ``y`` from ``xmin`` to ``xmax``."""
+        """Horizontal lines at each ``y`` from ``xmin`` to ``xmax``.
+
+        For ``color``, ``linewidth``, ``linestyle``, ``label`` and ``zorder``, see
+        `Axes`.
+        """
         ys = self._coords(y, "y", "hlines(): y")
         n = len(ys)
         return self._add(
@@ -1187,7 +1335,11 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Segments:
-        """Vertical lines at each ``x`` from ``ymin`` to ``ymax``."""
+        """Vertical lines at each ``x`` from ``ymin`` to ``ymax``.
+
+        For ``color``, ``linewidth``, ``linestyle``, ``label`` and ``zorder``, see
+        `Axes`.
+        """
         xs = self._coords(x, "x", "vlines(): x")
         n = len(xs)
         return self._add(
@@ -1217,7 +1369,13 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Segments:
         """A raster of event times: row ``i`` of ``positions`` is drawn as ticks
-        at height ``i * lineoffsets``. A flat sequence is a single row."""
+        at height ``i * lineoffsets``. A flat sequence is a single row.
+
+        Ticks are ``linelengths`` tall, in ``colors``. ``orientation="vertical"`` runs
+        time up the y axis.
+
+        For ``linewidth``, ``label`` and ``zorder``, see `Axes`.
+        """
         along, lo, hi = array("d"), array("d"), array("d")
         for i, r in enumerate(data.rows_of(positions, "eventplot(): positions")):
             along.extend(r)
@@ -1243,7 +1401,11 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 1.0,
     ) -> RefLine:
-        """A horizontal line across the axes at ``y`` (``xmin``/``xmax`` are axes fractions)."""
+        """A horizontal line across the axes at ``y`` (``xmin``/``xmax`` are axes fractions).
+
+        For ``color``, ``linewidth``, ``linestyle``, ``label`` and ``zorder``, see
+        `Axes`.
+        """
         col = self.theme.spine_color if color is None else self.theme.color(color)
         lw = self.theme.spine_width if linewidth is None else float(linewidth)
         return self._add(
@@ -1262,7 +1424,11 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 1.0,
     ) -> RefLine:
-        """A vertical line across the axes at ``x`` (``ymin``/``ymax`` are axes fractions)."""
+        """A vertical line across the axes at ``x`` (``ymin``/``ymax`` are axes fractions).
+
+        For ``color``, ``linewidth``, ``linestyle``, ``label`` and ``zorder``, see
+        `Axes`.
+        """
         col = self.theme.spine_color if color is None else self.theme.color(color)
         lw = self.theme.spine_width if linewidth is None else float(linewidth)
         return self._add(
@@ -1279,7 +1445,10 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = -1.0,
     ) -> SpanBand:
-        """Shade the horizontal band between ``ymin`` and ``ymax``."""
+        """Shade the horizontal band between ``ymin`` and ``ymax``.
+
+        For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         return self._add(
             SpanBand(float(ymin), float(ymax), False, self._color(color, alpha)), label, zorder
         )
@@ -1294,7 +1463,10 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = -1.0,
     ) -> SpanBand:
-        """Shade the vertical band between ``xmin`` and ``xmax``."""
+        """Shade the vertical band between ``xmin`` and ``xmax``.
+
+        For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
+        """
         return self._add(
             SpanBand(float(xmin), float(xmax), True, self._color(color, alpha)), label, zorder
         )
@@ -1311,7 +1483,11 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 1.0,
     ) -> AxLine:
-        """An infinite line through ``xy1`` and ``xy2``, or through ``xy1`` with ``slope``."""
+        """An infinite line through ``xy1`` and ``xy2``, or through ``xy1`` with ``slope``.
+
+        For ``color``, ``linewidth``, ``linestyle``, ``label`` and ``zorder``, see
+        `Axes`.
+        """
         if (xy2 is None) == (slope is None):
             raise ValueError("axline() needs exactly one of xy2 or slope")
         p2 = xy2 if xy2 is not None else (xy1[0] + 1.0, xy1[1] + float(slope))  # type: ignore[arg-type]
@@ -1372,7 +1548,11 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Polygons:
-        """A filled polygon through ``points``. Use ``facecolor="none"`` for an outline."""
+        """A filled polygon through ``points``. Use ``facecolor="none"`` for an outline.
+
+        For ``edgecolor``, ``linewidth``, ``linestyle``, ``hatch``, ``alpha``, ``label``
+        and ``zorder``, see `Axes`.
+        """
         return self._shape(
             [p[0] for p in points],
             [p[1] for p in points],
@@ -1395,7 +1575,11 @@ class Axes(AxesBase):
         angle: float = 0.0,
         **kwargs: Any,
     ) -> Polygons:
-        """A rectangle with corner ``xy``, rotated ``angle`` degrees about it."""
+        """A rectangle with corner ``xy``, rotated ``angle`` degrees about it.
+
+        ``width`` and ``height`` are in data units. The other arguments are those of
+        `polygon`.
+        """
         a = math.radians(angle)
         c, s = math.cos(a), math.sin(a)
         corners = [(0, 0), (width, 0), (width, height), (0, height)]
@@ -1412,7 +1596,11 @@ class Axes(AxesBase):
         angle: float = 0.0,
         **kwargs: Any,
     ) -> Polygons:
-        """An ellipse centered on ``xy``."""
+        """An ellipse centered on ``xy``.
+
+        ``width`` and ``height`` are in data units, and ``angle`` turns it, in degrees.
+        The other arguments are those of `polygon`.
+        """
         a = math.radians(angle)
         c, s = math.cos(a), math.sin(a)
         pts = []
@@ -1423,7 +1611,11 @@ class Axes(AxesBase):
         return self.polygon(pts, **kwargs)
 
     def circle(self, xy: tuple[float, float], radius: float, **kwargs: Any) -> Polygons:
-        """A circle in data units (round on screen only with ``aspect="equal"``)."""
+        """A circle in data units (round on screen only with ``aspect="equal"``).
+
+        ``xy`` is the center and ``radius`` is measured along x. The other arguments
+        are those of `polygon`.
+        """
         return self.ellipse(xy, 2 * radius, 2 * radius, **kwargs)
 
     def arrow(
@@ -1438,7 +1630,10 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Arrows:
-        """An arrow from ``(x, y)`` to ``(x + dx, y + dy)``."""
+        """An arrow from ``(x, y)`` to ``(x + dx, y + dy)``.
+
+        For ``color``, ``linewidth``, ``label`` and ``zorder``, see `Axes`.
+        """
         col = self.theme.text_color if color is None else self.theme.color(color)
         return self._add(
             Arrows(_one(x), _one(y), _one(dx), _one(dy), col, linewidth, 7.0, 3.0),
@@ -1473,6 +1668,10 @@ class Axes(AxesBase):
         right"``, ``"upper left"``), with the bars and their labels kept
         ``pad`` points inside it, or a data point ``(x, y)`` where the bars
         start and run right and up.
+
+        ``size`` is the font size in points.
+
+        For ``color``, ``linewidth`` and ``zorder``, see `Axes`.
         """
         if x is None and y is None:
             raise ValueError("scalebar() needs a length for x, y or both")
@@ -1515,7 +1714,7 @@ class Axes(AxesBase):
         """A bracket from ``x0`` to ``x1`` with ``text`` above it, marking a
         comparison between two groups::
 
-            ax.boxplot({"ctrl": ctrl, "drug": drug})
+            ax.boxplot({"ctrl": [1, 2, 3], "drug": [3, 4, 5]})
             ax.bracket("ctrl", "drug", 0.003)
 
         ``text`` may be a p-value, shown as stars: ``*`` below 0.05, ``**``
@@ -1525,6 +1724,10 @@ class Axes(AxesBase):
         ``x0`` and ``x1``, including earlier brackets, so brackets added one
         after another stack without overlapping. Add it after the data.
         ``tip`` is the length of the end ticks in points.
+
+        ``size`` is the font size in points.
+
+        For ``color``, ``linewidth`` and ``zorder``, see `Axes`.
         """
         a, b = (float(self._coords([v], "x")[0]) for v in (x0, x1))
         label = stars(float(text)) if data.is_number(text) else as_label(text)  # type: ignore[arg-type]
@@ -1579,7 +1782,16 @@ class Axes(AxesBase):
         coords: Literal["data", "axes"] = "data",
         zorder: float = 2.0,
     ) -> Text:
-        """Text at ``(x, y)``: data coordinates, or plot-area fractions with ``coords="axes"``."""
+        """Text at ``(x, y)``: data coordinates, or plot-area fractions with ``coords="axes"``.
+
+        ``s`` may hold ``$...$`` math or be rich text (`pyplotrs.rich`). ``size`` is in
+        points, ``weight`` ``"normal"`` or ``"bold"``, and ``style`` ``"normal"`` or
+        ``"italic"``. ``ha`` (``"left"``, ``"center"``, ``"right"``) and ``va`` (``"baseline"``,
+        ``"bottom"``, ``"center"``, ``"top"``) say which part of the text is at the point.
+        ``rotation`` is in degrees, counter-clockwise.
+
+        For ``color`` and ``zorder``, see `Axes`.
+        """
         return self._add(
             Text(
                 float(x),
@@ -1611,7 +1823,13 @@ class Axes(AxesBase):
         va: VAlign = "center",
         zorder: float = 2.0,
     ) -> Annotation:
-        """Text at ``xytext`` with an arrow pointing at ``xy`` (both data coordinates)."""
+        """Text at ``xytext`` with an arrow pointing at ``xy`` (both data coordinates).
+
+        Without ``xytext`` the text ``s`` sits at ``xy`` itself, and ``arrow=False``
+        leaves the arrow out. ``size``, ``ha`` and ``va`` are those of `text`.
+
+        For ``color`` and ``zorder``, see `Axes`.
+        """
         tx, ty = xytext if xytext is not None else xy
         art = Annotation(
             float(tx),
@@ -1682,6 +1900,11 @@ class Axes(AxesBase):
           by its data span. ``xbreak`` does the same along x.
 
         Returns the axes, so calls can be chained.
+
+        ``title``, ``xlabel`` and ``ylabel`` may hold ``$...$`` math or be rich text.
+        ``xinverted=True`` reverses the axis. What is said of x above holds for
+        ``ylim``, ``yscale``, ``yticks``, ``yticklabels``, ``yformatter``, ``yminor`` and
+        ``yinverted`` as well.
         """
         host = self._host or self  # twins share one frame: title, grid, aspect
         if title is not None:
@@ -1755,7 +1978,10 @@ class Axes(AxesBase):
         return self
 
     def axis(self, mode: Literal["on", "off", "equal", "auto"]) -> None:
-        """``"off"`` hides the frame, ``"equal"`` makes data units equal on both axes."""
+        """``"off"`` hides the frame, ``"equal"`` makes data units equal on both axes.
+
+        ``mode`` is one of these two.
+        """
         if mode in ("on", "off"):
             self.set(frame=mode == "on")
         else:
@@ -1794,30 +2020,39 @@ class Axes(AxesBase):
         return self._views()[0]
 
     def get_ylim(self) -> Range:
+        """The y range that will be shown (autoscaled unless pinned)."""
         return self._views()[1]
 
     def get_xlabel(self) -> Label | None:
+        """The x axis label, or None."""
         return self.xaxis.label
 
     def get_ylabel(self) -> Label | None:
+        """The y axis label, or None."""
         return self.yaxis.label
 
     def get_xscale(self) -> str:
+        """The name of the x scale, such as ``"log"``."""
         return self.xaxis.scale.name
 
     def get_yscale(self) -> str:
+        """The name of the y scale, such as ``"log"``."""
         return self.yaxis.scale.name
 
     def get_xticks(self) -> list[float]:
+        """The x tick positions that will be drawn."""
         return self.xaxis.locate_view(self.get_xlim(), self.theme.unicode_minus).values
 
     def get_yticks(self) -> list[float]:
+        """The y tick positions that will be drawn."""
         return self.yaxis.locate_view(self.get_ylim(), self.theme.unicode_minus).values
 
     def get_xticklabels(self) -> list[Label]:
+        """The x tick labels that will be drawn."""
         return self.xaxis.locate_view(self.get_xlim(), self.theme.unicode_minus).labels
 
     def get_yticklabels(self) -> list[Label]:
+        """The y tick labels that will be drawn."""
         return self.yaxis.locate_view(self.get_ylim(), self.theme.unicode_minus).labels
 
     # -- related axes -------------------------------------------------------------
