@@ -31,6 +31,7 @@ Side = Literal["left", "right", "top", "bottom"]
 TICK_LABEL_GAP = 2.5
 AXIS_LABEL_GAP = 3.0
 TITLE_GAP = 4.0
+LETTER_GAP = 6.0  # between a panel letter and a title next to it
 OFFSET_GAP = 3.0
 CBAR_GAP = 8.0
 CBAR_WIDTH = 11.0
@@ -48,6 +49,9 @@ class Margins:
     right: float = 0.0
     bottom: float = 0.0
     left: float = 0.0
+
+
+NOTHING = Extent(0.0, 0.0, 0.0)
 
 
 @dataclass
@@ -68,6 +72,8 @@ class Layout:
 
     margins: Margins = field(default_factory=Margins)
     title: Label | None = None  # wrapped to fit
+    letter: Extent = NOTHING  # of the panel letter
+    title_h: float = 0.0  # its height and the gap below it
     above: float = 0.0  # what sits between the plot and the title
     #: The labels that run along the plot, with their length and whether
     #: they run along y, to tell whether they fit.
@@ -91,6 +97,11 @@ class Room(NamedTuple):
     limit: float = math.inf
     wrap: float = math.inf
 
+    def less(self, taken: float) -> Room:
+        """The room left where ``taken`` points of it are in use."""
+        limit = self.limit - taken
+        return Room(limit, min(self.wrap, limit - REACH)) if taken else self
+
 
 @dataclass
 class Place:
@@ -99,7 +110,7 @@ class Place:
     plot: Rect
     #: The part of the page the axes has to itself: the plot and its margins.
     cell: Rect
-    #: The lower edge of the title, if not right above the plot.
+    #: The lower edge of the title, if higher than right above the plot.
     title_bottom: float | None = None
 
     def room(self, along_y: bool = False) -> Room:
@@ -137,20 +148,40 @@ def within(middle: float, length: float, span: tuple[float, float]) -> float:
 
 
 def measure_title(canvas: Canvas, ax: AxesBase, plan: Layout, room: Room) -> None:
-    """Fit the title to ``room`` and add it to the top margin."""
+    """Fit the title to ``room`` and add it and the panel letter, which share a
+    line, to the top margin."""
     th, m = canvas.theme, plan.margins
     plan.above = m.top
+    taken = 0.0
+    if ax._letter:
+        plan.letter = canvas.measure(ax._letter, th.title_size, "bold")
+        taken = REACH + plan.letter.width + LETTER_GAP
+        m.top = max(m.top, plan.letter.height + TITLE_GAP)
     if ax.title:
-        plan.title, e = _wrapped(canvas, ax.title, room, th.title_size, th.title_weight)
-        plan.labels.append((plan.title, e.width, False))
-        m.top += e.height + TITLE_GAP
+        plan.title, e = _wrapped(canvas, ax.title, room.less(taken), th.title_size, th.title_weight)
+        plan.labels.append((plan.title, e.width + taken, False))
+        plan.title_h = e.height + TITLE_GAP
+        m.top = max(m.top, plan.above + plan.title_h)
+
+
+def title_bottom(ax: Any, plan: Layout, plot: Rect) -> float:
+    """The lower edge of a title right above the plot."""
+    y = plot_rect(ax, plan.xr, plan.yr, plot)[1] if isinstance(plan, Plan) else plot[1]
+    return y - plan.above - TITLE_GAP
 
 
 def draw_title(canvas: Canvas, ax: AxesBase, plan: Layout, place: Place, plot: Rect) -> None:
+    """Draw the title above ``plot``, and the panel letter in the corner of
+    the cell."""
+    th = canvas.theme
+    lo, hi = place.reach()
+    if ax._letter:
+        left, top, _, _ = place.cell
+        canvas.text(left, top, ax._letter, th.title_size, weight="bold", va="top")
+        lo = left + plan.letter.width + LETTER_GAP
     if plan.title is None:
         return
-    th = canvas.theme
-    x, y, w, _ = plot
+    x, _, w, _ = plot
     e = canvas.measure(plan.title, th.title_size, th.title_weight)
     loc = ax._title_loc
     middle = {
@@ -158,8 +189,10 @@ def draw_title(canvas: Canvas, ax: AxesBase, plan: Layout, place: Place, plot: R
         "center": x + w / 2,
         "right": x + w - e.width / 2,
     }[loc]
-    middle = within(middle, e.width, place.reach())
-    bottom = y - plan.above - TITLE_GAP if place.title_bottom is None else place.title_bottom
+    middle = within(middle, e.width, (lo, hi))
+    bottom = title_bottom(ax, plan, place.plot)
+    if place.title_bottom is not None:
+        bottom = min(bottom, place.title_bottom)
     canvas.text(
         middle + {"left": -0.5, "center": 0.0, "right": 0.5}[loc] * e.width,
         bottom - e.depth,
@@ -571,13 +604,18 @@ def measure(
     th = canvas.theme
     minus = th.unicode_minus
     frame = ax._frame_on
+    taken = 0.0
+    if ax._letter:  # it is right above the label of the y axis
+        taken = REACH + canvas.measure(ax._letter, th.title_size, "bold").height
     if (ax.xaxis.breaks or ax.yaxis.breaks) and ax._twins:
         raise ValueError("an axes with a broken axis can't have twin axes")
     xticks = _fit_pieces(canvas, ax.xaxis, xr, width_hint, True)
     yticks = _fit_pieces(canvas, ax.yaxis, yr, height_hint, False)
     rot = _x_rotation(canvas, ax, xticks, width_hint) if frame else 0.0
     bottom = measure_band(canvas, AxisBand("bottom", xticks, ax.xaxis.label, rot), frame, room[0])
-    left = measure_band(canvas, AxisBand("left", yticks, ax.yaxis.label), frame, room[1])
+    left = measure_band(
+        canvas, AxisBand("left", yticks, ax.yaxis.label), frame, room[1].less(taken)
+    )
     m = Margins(left=left.thickness, bottom=bottom.thickness)
 
     plan = Plan(xr=xr, yr=yr, bottom=bottom, left=left, margins=m)
@@ -625,7 +663,8 @@ def measure(
     for band in [*bands, plan.colorbar] if plan.colorbar else bands:
         if band.label:
             e = canvas.measure(band.label, th.axis_label_size, th.axis_label_weight)
-            plan.labels.append((band.label, e.width, band.side in ("left", "right")))
+            length = e.width + (taken if band is left else 0.0)
+            plan.labels.append((band.label, length, band.side in ("left", "right")))
     measure_title(canvas, ax, plan, room[0])
     return plan
 
@@ -729,9 +768,10 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
         else:
             _draw_spines(canvas, spines, rect)
     along_x, along_y = place.reach(), place.reach(along_y=True)
+    below_letter = (along_y[0] + REACH + plan.letter.height, along_y[1]) if ax._letter else along_y
     shown = ax._frame_on
     draw_band(canvas, plan.bottom, rect, xs, xm, show_ticks=shown, reach=along_x)
-    draw_band(canvas, plan.left, rect, ys, ym, show_ticks=shown, reach=along_y)
+    draw_band(canvas, plan.left, rect, ys, ym, show_ticks=shown, reach=below_letter)
     top_outset = (
         canvas.measure(yt.offset, th.tick_label_size).height + OFFSET_GAP
         if yt.offset and ax._frame_on

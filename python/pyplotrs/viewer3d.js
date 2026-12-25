@@ -171,7 +171,12 @@ class Plot3D {
     if (d.zlabel) place([zEdge[0], zEdge[1], 0], d.zlabel, as, 30, "zlabel");
     if (d.title){
       ctx.fillStyle = rgba(d.theme.text); ctx.font = d.theme.title_size + "px " + FONT;
-      drawLines(ctx, d.title, this.W/2, 4 + d.theme.title_size/2, d.theme.title_size, "center");
+      const at = { left: 4 + (d.letter ? 2*d.theme.title_size : 0), center: this.W/2, right: this.W - 4 };
+      drawLines(ctx, d.title, at[d.title_loc], 4 + d.theme.title_size/2, d.theme.title_size, d.title_loc);
+    }
+    if (d.letter){
+      ctx.fillStyle = rgba(d.theme.text); ctx.font = "bold " + d.theme.title_size + "px " + FONT;
+      drawLines(ctx, d.letter, 4, 4 + d.theme.title_size/2, d.theme.title_size, "left");
     }
   }
 

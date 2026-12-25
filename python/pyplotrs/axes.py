@@ -74,6 +74,7 @@ class AxesBase:
         self.figure = figure
         self.title: Label | None = None
         self._title_loc: Literal["left", "center", "right"] = "center"
+        self._letter: Label | None = None
         self._artists: list[Artist] = []
         self._legend: LegendSpec | None = None
         #: The axes this one is a twin of, if any.
@@ -130,6 +131,18 @@ class AxesBase:
         with twins lists the marks of all of them.
         """
         (self._host or self)._legend = LegendSpec(loc, ncols, title, frameon, fontsize)
+
+    def _set_title(
+        self, title: Label | None, loc: Literal["left", "center", "right"] | None, letter: Any
+    ) -> None:
+        if title is not None:
+            self.title = as_label(title)
+        if loc is not None:
+            if loc not in ("left", "center", "right"):
+                raise ValueError(f"title_loc must be 'left', 'center' or 'right', got {loc!r}")
+            self._title_loc = loc
+        if letter is not None:
+            self._letter = as_label(letter)
 
     def get_title(self) -> Label | None:
         return self.title
@@ -1634,6 +1647,7 @@ class Axes(AxesBase):
         *,
         title: Label | None = None,
         title_loc: Literal["left", "center", "right"] | None = None,
+        letter: Label | None = None,
         xlabel: Label | None = None,
         ylabel: Label | None = None,
         xlim: Any = _UNSET,
@@ -1674,8 +1688,9 @@ class Axes(AxesBase):
         * ``margin`` (or ``xmargin``/``ymargin``) is the autoscale padding as a
           fraction of the data span (default 0.05).
         * ``xtickrotation`` is an angle, or ``"auto"`` to rotate only when labels collide.
-        * ``title_loc="left"`` aligns the title with the plot's left edge, the
-          usual place for a panel letter: ``set(title=pp.bold("a"), title_loc="left")``.
+        * ``letter="a"`` puts a bold panel letter in the upper left corner of the
+          axes' part of the figure, where the letters of a row line up.
+        * ``title_loc="left"`` aligns the title with the plot's left edge.
         * ``frame=False`` hides spines, ticks and tick labels.
         * ``ybreak=(lo, hi)`` cuts ``lo..hi`` out of the y axis, drawing the
           rest as separate pieces with break marks on the spines (a list of
@@ -1685,14 +1700,7 @@ class Axes(AxesBase):
         Returns the axes, so calls can be chained.
         """
         host = self._host or self  # twins share one frame: title, grid, aspect
-        if title is not None:
-            host.title = as_label(title)
-        if title_loc is not None:
-            if title_loc not in ("left", "center", "right"):
-                raise ValueError(
-                    f"title_loc must be 'left', 'center' or 'right', got {title_loc!r}"
-                )
-            host._title_loc = title_loc
+        host._set_title(title, title_loc, letter)
         for axis, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
             (
                 self.xaxis,

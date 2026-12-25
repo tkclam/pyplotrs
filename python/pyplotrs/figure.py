@@ -355,6 +355,10 @@ class Figure:
 
         lefts, rights = edges("left", 1, True), edges("right", 1, False)
         tops, bottoms = edges("top", 0, True), edges("bottom", 0, False)
+        for r in range(self.nrows):  # the titles of a row share a baseline
+            row = [p for (_, s), p in zip(self._slots, plans, strict=True) if s[0] == r and p.title]
+            if row:
+                tops[r] = max(tops[r], max(p.above for p in row) + max(p.title_h for p in row))
         cols, more_w = self._tracks(
             left, right - left, self.ncols, self.width_ratios, lefts, rights, WSPACE
         )
@@ -369,7 +373,19 @@ class Figure:
             cx, cy = x0 - lefts[c], y0 - tops[r]
             cell = (cx, cy, x1 + rights[c1] - cx, y1 + bottoms[r1] - cy)
             places.append(Place((x0, y0, x1 - x0, y1 - y0), cell))
+        self._align_titles(plans, places)
         return places, (more_w, more_h)
+
+    def _align_titles(self, plans: list[Any], places: list[Place]) -> None:
+        """Give the titles of a row one baseline: that of the highest."""
+        highest: dict[int, float] = {}
+        rows = [span[0] for _, span in self._slots]
+        for ax, row, plan, place in zip(self.axes, rows, plans, places, strict=True):
+            if plan.title is not None:
+                y = _frame.title_bottom(ax, plan, place.plot)
+                highest[row] = min(y, highest.get(row, y))
+        for row, place in zip(rows, places, strict=True):
+            place.title_bottom = highest.get(row)
 
     def _fit_legend(
         self, canvas: Canvas, items: list[_legend.Entry], room: tuple[float, float]

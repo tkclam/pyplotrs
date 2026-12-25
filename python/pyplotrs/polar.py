@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from . import _core, _legend
 from . import _data as data
@@ -21,7 +21,7 @@ from ._frame import ANY, Layout, Place, Rooms, draw_artists, draw_title, measure
 from .artists import Artist, Band, Line, Scatter, View
 from .axes import AxesBase, Color
 from .scales import nice_ticks
-from .text import Label, as_label
+from .text import Label
 from .ticker import plain
 
 __all__ = ["PolarAxes"]
@@ -133,6 +133,8 @@ class PolarAxes(AxesBase):
         self,
         *,
         title: Label | None = None,
+        title_loc: Literal["left", "center", "right"] | None = None,
+        letter: Label | None = None,
         rmin: float | None = None,
         rmax: float | None = None,
         rticks: Sequence[float] | None = None,
@@ -141,15 +143,15 @@ class PolarAxes(AxesBase):
         theta_direction: int | None = None,
         rlabel_angle: float | None = None,
     ) -> PolarAxes:
-        """``rmin``/``rmax`` are the radii at the center and the rim (by default
+        """``title_loc`` aligns the title and ``letter`` is a panel letter, as in
+        `Axes.set`. ``rmin``/``rmax`` are the radii at the center and the rim (by default
         0, or the lowest value if some are negative, and the highest value).
         Points below ``rmin`` are not drawn, and fills stop at the center.
         ``rticks`` and ``thetagrids`` (degrees) place grid lines; ``theta_zero``
         is ``"E"``, ``"N"``, ``"W"``, ``"S"`` or radians; ``theta_direction`` is
         1 (counter-clockwise) or -1; ``rlabel_angle`` is where radial labels
         sit, in degrees."""
-        if title is not None:
-            self.title = as_label(title)
+        self._set_title(title, title_loc, letter)
         if rmin is not None:
             self._rmin = float(rmin)
         if rmax is not None:

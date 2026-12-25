@@ -538,6 +538,8 @@ class Axes3D(AxesBase):
         self,
         *,
         title: Label | None = None,
+        title_loc: Literal["left", "center", "right"] | None = None,
+        letter: Label | None = None,
         xlabel: Label | None = None,
         ylabel: Label | None = None,
         zlabel: Label | None = None,
@@ -547,9 +549,10 @@ class Axes3D(AxesBase):
         elev: float | None = None,
         azim: float | None = None,
     ) -> Axes3D:
-        """Labels, limits and the camera angle (``elev``/``azim`` in degrees)."""
-        if title is not None:
-            self.title = as_label(title)
+        """Labels, limits and the camera angle (``elev``/``azim`` in degrees).
+        ``title_loc`` aligns the title and ``letter`` is a panel letter, as in
+        `Axes.set`."""
+        self._set_title(title, title_loc, letter)
         for attr, value in (("xlabel", xlabel), ("ylabel", ylabel), ("zlabel", zlabel)):
             if value is not None:
                 setattr(self, attr, as_label(value))
@@ -816,6 +819,8 @@ class Axes3D(AxesBase):
             }
         return {
             "title": str(self.title) if self.title else None,
+            "title_loc": self._title_loc,
+            "letter": str(self._letter) if self._letter else None,
             "xlabel": str(self.xlabel) if self.xlabel else None,
             "ylabel": str(self.ylabel) if self.ylabel else None,
             "zlabel": str(self.zlabel) if self.zlabel else None,
