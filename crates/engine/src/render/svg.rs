@@ -3,10 +3,12 @@
 
 use crate::resample;
 use crate::scene::{
-    Color, FillRule, Group, ImageNode, MarkerNode, Node, PathNode, Scene, TextNode,
+    Color, FillRule, FontData, GlyphRun, Group, ImageNode, MarkerNode, Node, PathNode, Scene,
+    TextNode,
 };
 use base64::Engine;
 use kurbo::{Affine, PathEl};
+use skrifa::{FontRef, MetadataProvider, attribute::Style, string::StringId};
 use std::fmt::Write as _;
 
 fn fmt_num(v: f64) -> String {
@@ -83,9 +85,26 @@ fn rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-/// Names assigned to each unique embedded font, keyed by buffer identity.
+/// How each embedded font is referred to: the `<text>` attributes that select it.
 type FontTable = Vec<(*const Vec<u8>, String)>;
 
+/// The family, weight and slant a font gives itself.
+fn describe(font: &FontData) -> (String, f32, bool) {
+    let font = FontRef::from_index(&font.data, font.index).expect("invalid font data");
+    let name = |id| font.localized_strings(id).english_or_first();
+    let family: String = name(StringId::TYPOGRAPHIC_FAMILY_NAME)
+        .or_else(|| name(StringId::FAMILY_NAME))
+        .into_iter()
+        .flat_map(|s| s.chars().collect::<Vec<_>>())
+        .filter(|c| c.is_alphanumeric() || " -_.".contains(*c)) // safe in CSS and XML
+        .collect();
+    let at = font.attributes();
+    (family, at.weight.value(), at.style != Style::Normal)
+}
+
+/// Embed the fonts `nodes` use. Each is declared under its real family, weight
+/// and style, so a program that ignores embedded fonts (Inkscape, Illustrator)
+/// picks the installed one.
 fn collect_fonts(nodes: &[Node], table: &mut FontTable, css: &mut String) {
     for node in nodes {
         match node {
@@ -93,14 +112,24 @@ fn collect_fonts(nodes: &[Node], table: &mut FontTable, css: &mut String) {
                 for run in &text.runs {
                     let key = run.font.key();
                     if !table.iter().any(|(k, _)| *k == key) {
-                        let name = format!("PyplotrsFont{}", table.len());
+                        let (family, weight, italic) = describe(&run.font);
+                        let style = if italic { "italic" } else { "normal" };
+                        let attrs = |family: &str| {
+                            format!(
+                                r#"font-family="'{family}', Arial, 'Liberation Sans', sans-serif" font-weight="{weight}" font-style="{style}""#
+                            )
+                        };
+                        let mut family = family;
+                        while family.is_empty() || table.iter().any(|(_, a)| *a == attrs(&family)) {
+                            family.push_str(" embedded"); // two fonts with one name
+                        }
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&*run.font.data);
                         writeln!(
                             css,
-                            "@font-face{{font-family:'{name}';src:url(data:font/ttf;base64,{b64}) format('truetype');}}"
+                            "@font-face{{font-family:'{family}';font-weight:{weight};font-style:{style};src:url(data:font/ttf;base64,{b64}) format('truetype');}}"
                         )
                         .unwrap();
-                        table.push((key, name));
+                        table.push((key, attrs(&family)));
                     }
                 }
             }
@@ -108,6 +137,28 @@ fn collect_fonts(nodes: &[Node], table: &mut FontTable, css: &mut String) {
             Node::Path(_) | Node::Image(_) | Node::Markers(_) => {}
         }
     }
+}
+
+/// Where each character of a run's text goes, relative to the run's origin. SVG
+/// positions characters, not glyphs, and the two differ in number for ligatures
+/// and combining marks.
+fn char_positions(run: &GlyphRun) -> Vec<(f32, f32)> {
+    let text = &run.source_text;
+    let clusters: Vec<_> = run.glyphs.chunk_by(|a, b| a.cluster == b.cluster).collect();
+    let mut out = Vec::with_capacity(text.len());
+    for (k, cluster) in clusters.iter().enumerate() {
+        let start = cluster[0].cluster as usize;
+        let next = clusters.get(k + 1).map(|c| c[0].cluster as usize);
+        let end = next.unwrap_or(text.len()).max(start);
+        let chars = text[start..end].chars().count();
+        let first = cluster[0];
+        out.extend((0..chars).map(|i| match cluster.get(i) {
+            Some(g) if cluster.len() >= chars => (g.x, g.y),
+            // More characters than glyphs: they share the width of the ligature.
+            _ => (first.x + first.advance * i as f32 / chars as f32, first.y),
+        }));
+    }
+    out
 }
 
 /// Stands for the document's own prefix in an id until its content is known.
@@ -133,12 +184,9 @@ struct SvgWriter<'a> {
 }
 
 impl SvgWriter<'_> {
-    fn family_for(&self, key: *const Vec<u8>) -> &str {
-        self.fonts
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, n)| n.as_str())
-            .unwrap_or("sans-serif")
+    fn font_attrs(&self, key: *const Vec<u8>) -> &str {
+        let font = self.fonts.iter().find(|(k, _)| *k == key);
+        font.map_or("", |(_, attrs)| attrs)
     }
 
     fn render_path(&mut self, p: &PathNode) {
@@ -184,36 +232,31 @@ impl SvgWriter<'_> {
         writeln!(self.body, "/>").unwrap();
     }
 
-    /// One `<text>` per run with an `x` per glyph, so glyphs sit where the shaper
-    /// put them even if a viewer substitutes the font. `xml:space="preserve"`
+    /// One `<text>` per run with an `x` per character, so glyphs sit where the
+    /// shaper put them even if a viewer substitutes the font. `xml:space="preserve"`
     /// keeps repeated spaces.
     fn render_text(&mut self, t: &TextNode) {
         for run in &t.runs {
             if run.glyphs.is_empty() {
                 continue;
             }
-            let family = self.family_for(run.font.key()).to_string();
-            // One coordinate per *character* of `source_text`, which is what
-            // SVG indexes by. Glyphs and characters correspond one-to-one for
-            // the text this renders; where a cluster covers several
-            // characters, the extra ones inherit the last position emitted,
-            // which is also what a renderer does with a short list.
+            let font = self.font_attrs(run.font.key()).to_string();
             let mut xs = String::new();
             let mut ys = String::new();
-            for (i, g) in run.glyphs.iter().enumerate() {
+            for (i, (x, y)) in char_positions(run).into_iter().enumerate() {
                 if i > 0 {
                     xs.push(' ');
                     ys.push(' ');
                 }
-                write!(xs, "{:.3}", t.origin.x + g.x as f64).unwrap();
-                write!(ys, "{:.3}", t.origin.y + g.y as f64).unwrap();
+                write!(xs, "{:.3}", t.origin.x + f64::from(x)).unwrap();
+                write!(ys, "{:.3}", t.origin.y + f64::from(y)).unwrap();
             }
             writeln!(
                 self.body,
-                r#"<text x="{}" y="{}" font-family="'{}', sans-serif" font-size="{}" fill="{}"{} xml:space="preserve">{}</text>"#,
+                r#"<text x="{}" y="{}" {} font-size="{}" fill="{}"{} xml:space="preserve">{}</text>"#,
                 xs,
                 ys,
-                family,
+                font,
                 run.size,
                 color_hex(t.color),
                 opacity_attr(t.color.a),

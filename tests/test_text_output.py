@@ -46,6 +46,27 @@ def test_line_breaks_and_tabs_do_not_warn(recwarn):
     assert not recwarn
 
 
+def test_text_names_the_real_font():
+    svg = _svg(title=pp.rich(pp.bold("Title"), pp.italic("slanted"), " plain"))
+    for text, weight, style in (
+        ("Title", "700", "normal"),
+        ("slanted", "400", "italic"),
+        (" plain", "400", "normal"),
+    ):
+        at = _texts(svg)[text].attrib
+        assert at["font-family"].startswith("'Liberation Sans', ")
+        assert (at["font-weight"], at["font-style"]) == (weight, style)
+        face = f"@font-face{{font-family:'Liberation Sans';font-weight:{weight};font-style:{style};"
+        assert svg.count(face) == 1
+
+
+@pytest.mark.parametrize("text", ["efficient flow", "e\u0301a\u0302b", "AVAV To", "plain"])
+def test_every_character_has_its_own_position(text):
+    xs = [float(v) for v in _texts(_svg(title=text))[text].attrib["x"].split()]
+    assert len(xs) == len(text)
+    assert xs == sorted(xs)
+
+
 def test_two_figures_share_no_ids():
     ids = [set(re.findall(r' id="([^"]+)"', _svg(xlim=(0, hi)))) for hi in (1, 2, 1)]
     assert ids[0] and not ids[0] & ids[1]
