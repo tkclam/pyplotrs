@@ -21,6 +21,7 @@ use crate::scene::{
 };
 
 /// A scene under construction, with a stack of open groups.
+#[derive(Clone)]
 pub struct SceneBuilder {
     scene: Scene,
     stack: Vec<Group>,
@@ -53,22 +54,22 @@ impl SceneBuilder {
     }
 
     pub fn end_group(&mut self) {
-        if let Some(group) = self.stack.pop() {
+        // PDF viewers paint the pixels that a clip without an area touches.
+        let hides = |c: &ClipPath| c.geometry.control_box().area() == 0.0;
+        if let Some(group) = self.stack.pop()
+            && !group.clip.as_ref().is_some_and(hides)
+        {
             self.push(group);
         }
     }
 
     /// The finished scene. Groups left open are closed.
     pub fn scene(&self) -> Scene {
-        let mut scene = self.scene.clone();
-        let mut open: Vec<Group> = self.stack.clone();
-        while let Some(group) = open.pop() {
-            match open.last_mut() {
-                Some(parent) => parent.children.push(group.into()),
-                None => scene.push(group),
-            }
+        let mut all = self.clone();
+        while !all.stack.is_empty() {
+            all.end_group();
         }
-        scene
+        all.scene
     }
 
     /// Borrow the scene directly when no groups are open (the common case for
