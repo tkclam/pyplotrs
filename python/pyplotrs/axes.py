@@ -1606,12 +1606,12 @@ class Axes(AxesBase):
         ylim: Any = _UNSET,
         xscale: Any = None,
         yscale: Any = None,
-        xticks: Sequence[float] | None = None,
-        yticks: Sequence[float] | None = None,
-        xticklabels: Sequence[Label] | None = None,
-        yticklabels: Sequence[Label] | None = None,
-        xformatter: Any = None,
-        yformatter: Any = None,
+        xticks: Any = _UNSET,
+        yticks: Any = _UNSET,
+        xticklabels: Any = _UNSET,
+        yticklabels: Any = _UNSET,
+        xformatter: Any = _UNSET,
+        yformatter: Any = _UNSET,
         xtickrotation: float | str | None = None,
         xminor: int | None = None,
         yminor: int | None = None,
@@ -1629,12 +1629,18 @@ class Axes(AxesBase):
         """Configure the axes. Every argument is optional; only the ones given change.
 
         * ``xlim=(lo, hi)`` pins the view (either end may be ``None`` to keep it
-          automatic); ``xlim=None`` returns it to autoscaling.
+          automatic); ``xlim=None`` returns it to autoscaling. Limits a scale
+          can't show, such as 0 on a log axis, are an error.
         * ``xscale``: ``"linear"``, ``"log"``, ``"symlog"``, ``"logit"`` or a
           `pyplotrs.scales.Scale`.
-        * ``xticks``/``xticklabels`` place ticks by hand; ``xformatter`` labels them
-          (a format string like ``"{x:.0%}"``, a callable, or a `pyplotrs.ticker` formatter).
+        * ``xticks`` and ``xticklabels`` place and label ticks by hand, one label per
+          tick; without ``xticks``, the labels rename the categories of a categorical
+          axis. ``xticklabels=[]`` hides the labels. ``xformatter`` labels the ticks
+          instead (a format string like ``"{x:.0%}"``, a callable, or a
+          `pyplotrs.ticker` formatter). ``None`` makes any of them automatic again.
         * ``xminor=n`` draws ``n`` minor intervals per major one.
+        * ``xinverted=True`` runs the axis leftward (``yinverted``: downward), also
+          between given limits.
         * ``margin`` (or ``xmargin``/``ymargin``) is the autoscale padding as a
           fraction of the data span (default 0.05).
         * ``xtickrotation`` is an angle, or ``"auto"`` to rotate only when labels collide.
@@ -1656,8 +1662,9 @@ class Axes(AxesBase):
                     f"title_loc must be 'left', 'center' or 'right', got {title_loc!r}"
                 )
             self._title_loc = title_loc
-        for axis, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
+        for name, axis, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
             (
+                "x",
                 self.xaxis,
                 xlabel,
                 xlim,
@@ -1670,6 +1677,7 @@ class Axes(AxesBase):
                 xinverted,
             ),
             (
+                "y",
                 self.yaxis,
                 ylabel,
                 ylim,
@@ -1684,15 +1692,16 @@ class Axes(AxesBase):
         ):
             if lab is not None:
                 axis.label = as_label(lab)
-            if lim is not _UNSET:
-                axis.limits = None if lim is None else (_opt_float(lim[0]), _opt_float(lim[1]))
-            if scale is not None:
-                axis.scale = _scales.get(scale)
-            if ticks is not None:
-                axis.ticks = [float(v) for v in ticks]
-            if labels is not None:
-                axis.ticklabels = [as_label(s) for s in labels]
-            if fmt is not None:
+            if lim is not _UNSET or scale is not None:
+                axis.set_view(name, axis.limits if lim is _UNSET else lim, scale)
+            if ticks is not _UNSET or labels is not _UNSET:
+                keep = axis.ticklabels if ticks is _UNSET or not axis.ticklabels else None
+                axis.set_ticks(
+                    name,
+                    axis.ticks if ticks is _UNSET else ticks,
+                    keep if labels is _UNSET else labels,
+                )
+            if fmt is not _UNSET:
                 axis.formatter = _ticker.get(fmt)
             if minor is not None:
                 axis.minor = int(minor)

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
+from typing import Any
 
 from . import scales as _scales
 from .scales import Scale
-from .text import Label
+from .text import Label, as_label
 
 Range = tuple[float, float]
 
@@ -46,6 +47,36 @@ class Axis:
     breaks: list[Range] = field(default_factory=list)
     #: The ticks of the last drawing.
     drawn: Ticks | None = field(default=None, repr=False, compare=False)
+
+    def set_view(
+        self, name: str, limits: Sequence[Any] | None, scale: Scale | str | None = None
+    ) -> None:
+        """Set the limits and scale of the axis ``name``, if they fit together."""
+        s = self.scale
+        if scale is not None and not (scale == "date" and isinstance(s, _scales.Date)):
+            s = _scales.get(scale)
+        if limits is not None:
+            lo, hi = (None if v is None else _position(s, v) for v in limits)
+            for v in (lo, hi):
+                if v is not None and not math.isfinite(s.transform(v)):
+                    raise ValueError(
+                        f"{name}lim={(lo, hi)}: the limits of a {s.name} axis must be {s.domain}, "
+                        f"or None for an automatic one"
+                    )
+            limits = (lo, hi)
+        self.limits, self.scale = limits, s
+
+    def set_ticks(
+        self, name: str, ticks: Iterable[Any] | None, labels: Iterable[Any] | None
+    ) -> None:
+        """Set the ticks and tick labels of the axis ``name``, if they match."""
+        at = None if ticks is None else [_position(self.scale, v) for v in ticks]
+        texts = None if labels is None else [as_label(s) for s in labels]
+        if at is not None and not all(map(math.isfinite, at)):
+            raise ValueError(f"{name}ticks must be finite, got {at}")
+        if texts and not (at is None and isinstance(self.scale, _scales.Categorical)):
+            self.check_ticklabels(at, texts, name)
+        self.ticks, self.ticklabels = at, texts
 
     def pieces(self, view: Range) -> list[Range]:
         """The parts of ``view`` left after cutting out the breaks, in view
@@ -211,3 +242,10 @@ class Axis:
                 labels, offset = self.scale.labels(values, minus)
             first = Ticks(values, [*labels], [*first.minor, *p.minor], offset)
         return first
+
+
+def _position(scale: Scale, v: Any) -> float:
+    """A limit or tick, given as a number or a datetime."""
+    if isinstance(scale, _scales.Date) and _scales.is_datetime(v):
+        return float(scale.numbers([v])[0])
+    return _scales.date2num(v)
