@@ -297,7 +297,8 @@ class Artist:
             if check is Colormap:
                 return _colormaps.get(self._axes.theme.cmap if value is None else value)
             colored: Any = self
-            return _norms.get(value).autoscale(colored.values)
+            bands = isinstance(colored, FilledContours)
+            return _norms.get(value).autoscale(f64(colored.levels) if bands else colored.values)
         value = check(name, value)
         if check is column_check and len(value) != len(getattr(self, name)):
             raise ValueError(
@@ -945,8 +946,17 @@ class FilledContours(Artist, Mappable):
         x, y = self.limits(xscale, yscale)
         return list(x or ()), list(y or ())
 
+    def positions(self) -> list[float]:
+        """Where each band is on the colormap: in the middle of its two levels."""
+        norm = self.norm
+
+        def middle(a: float, b: float) -> float:
+            p = math.nan if norm.discrete else (norm(a) + norm(b)) / 2
+            return norm((a + b) / 2) if math.isnan(p) else p
+
+        return [middle(a, b) for a, b in pairwise(self.levels)]
+
     def draw(self, canvas: Canvas, view: View) -> None:
-        middles = f64([(a + b) / 2 for a, b in pairwise(self.levels)])
         # The bands overlap, so they turn translucent together.
         with canvas.group(opacity=self.alpha) if self.alpha < 1 else nullcontext():
             canvas.contour_bands(
@@ -956,7 +966,7 @@ class FilledContours(Artist, Mappable):
                 self.xs,
                 self.ys,
                 f64(self.levels),
-                self.norm.colors(middles, self.cmap),
+                Norm(0, 1).colors(f64(self.positions()), self.cmap),
                 view.tf,
                 view=_shown(self, canvas, view),
             )

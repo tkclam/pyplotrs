@@ -352,10 +352,28 @@ def _lattice(lo: float, hi: float, n: int) -> list[float]:
     return sorted({round(origin + k * step, places) for k in range(k0, k1 + 1)})
 
 
-def levels(values: Array, spec: int | Floats | None, *, filled: bool) -> list[float]:
+def _log_lattice(lo: float, hi: float, n: int) -> list[float]:
+    """The same for a log scale: every few decades, or some digits of each."""
+    k0, k1 = math.floor(math.log10(lo) + 1e-9), math.ceil(math.log10(hi) - 1e-9)
+    if k1 - k0 > n + 1:
+        step = math.ceil((k1 - k0) / (n + 1))
+        return [10.0**k for k in range(k0, k1 + step, step)]
+    for digits in (range(1, 10), (1, 2, 3, 5, 7), (1, 2, 5), (1, 3), (1,)):
+        every = [float(f"{d}e{k}") for k in range(k0, k1 + 1) for d in digits]
+        i, j = bisect.bisect_right(every, lo * (1 + 1e-9)), bisect.bisect_left(every, hi)
+        out = every[max(i - 1, 0) : j + 1]
+        if len(out) <= n + 2:
+            break
+    # Within a fraction of a decade the scale is as good as linear.
+    return out if len(out) > min(n, 3) else _lattice(lo, hi, n)
+
+
+def levels(
+    values: Array, spec: int | Floats | None, *, filled: bool, log: bool = False
+) -> list[float]:
     """Contour levels. An int is a hint for how many; levels land on round
-    numbers. Lines get the levels inside the data range; filled bands get the
-    whole bracketing lattice as edges."""
+    numbers, spread evenly or for a ``log`` norm by decades. Lines get the levels
+    inside the data range; filled bands get the whole bracketing lattice as edges."""
     if isinstance(spec, Iterable):
         out = sorted({float(v) for v in spec})
         if not all(map(math.isfinite, out)):
@@ -364,12 +382,12 @@ def levels(values: Array, spec: int | Floats | None, *, filled: bool) -> list[fl
             raise ValueError(f"filled contours need two or more levels, got {out}")
         return out
     n = 7 if spec is None else count("levels", spec)
-    lo, hi = _core.finite_range(values) or (0.0, 1.0)
+    lo, hi = _core.finite_range(values, "log" if log else "linear") or (0.1**log, 1.0)
     if not math.isfinite(hi - lo):
         raise ValueError(f"no contour levels fit values from {lo:g} to {hi:g}")
     if hi <= lo:
         return [lo, lo + max(1.0, abs(lo) * 1e-6)] if filled else []
-    lattice = _lattice(lo, hi, n)
+    lattice = _log_lattice(lo, hi, n) if log else _lattice(lo, hi, n)
     return lattice if filled else [v for v in lattice if lo < v < hi]
 
 

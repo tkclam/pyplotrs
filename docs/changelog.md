@@ -50,7 +50,8 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 - Lines, markers and bands each go through the palette from its start, so a line
   matches its band. Yellow is the last color of the palette.
 - `contour` colors its lines by level unless `color` is given, and its colorbar
-  shows those lines. `contourf` draws shapes rather than a bitmap.
+  shows those lines and labels them. `contourf` draws shapes rather than a bitmap.
+  Both take `norm`, `vmin` and `vmax`, and `norm="log"` spreads levels by decades.
 - Plots align across rows and columns, and `width_ratios` sizes the plots rather
   than the cells around them. Axes that share an axis show its labels once, at the
   edge of the grid; `fig.set(inner_labels=True)` shows them on every axes.
@@ -97,8 +98,7 @@ A review of every mark, scale and norm, with a test for each of these:
 - Color science (`pyplotrs.color`), and `resolved_font_name` and
   `resolved_font_variants`.
 - Secondary axes, and the 3D marks `contour3d`, `plot_trisurf` and `voxels`.
-- `norm`, `vmin`, `vmax` and `upsample` of `contourf`, `weight`, `style` and
-  `rotation` of `annotate`, `closed` and `fill` of shapes (`color="none"` leaves
+- `upsample` of `contourf`, `weight`, `style` and `rotation` of `annotate`, `closed` and `fill` of shapes (`color="none"` leaves
   them empty), and `label` of `hexbin`, `hist2d`, `imshow` and `pcolormesh`.
 - `xmin`/`xmax` of `axhspan` and `ymin`/`ymax` of `axvspan`, `baseline` of
   `stackplot`, `maxlength` of `streamplot`, and `get_aspect`, `get_view`,

@@ -163,6 +163,8 @@ ax.imshow(labels, norm=pp.norms.BoundaryNorm(range(n + 1)))
 ```
 
 `pcolormesh`, `contour` and `contourf` take the grid as `(Z)` or `(x, y, Z)`.
+Contours take a `norm`, or `vmin` and `vmax`, to color each level by its value:
+`contourf(Z, cmap="RdBu_r", vmin=-1, vmax=1)` puts white at 0.
 `x` and `y` may be unevenly spaced, or 2D for a curvilinear grid. For
 `pcolormesh` they are the centers of the cells or their edges, one more.
 

@@ -475,6 +475,68 @@ def test_contour_lines_carry_the_colors_of_the_colorbar():
     assert steps[0] < 0
 
 
+def bar_labels(fig, ax):
+    """The labels of a colorbar 200 points long, from the bottom up."""
+    return ax._colorbars[0].located(True, fig._render(), 200.0).labels
+
+
+DIP = np.linspace(-0.5, 1, 40) * np.ones((3, 1))
+
+
+@pytest.mark.parametrize("kw", [{"vmin": -1, "vmax": 1}, {"norm": TwoSlopeNorm(0, -1, 1)}])
+def test_bands_take_the_color_of_their_values(kw):
+    fig, ax = pp.subplots()
+    fig.colorbar(ax.contourf(DIP, levels=[-0.5, 0, 0.5, 1], cmap="RdBu_r", **kw))
+    want = [colormaps.get("RdBu_r")((v + 1) / 2) for v in (-0.25, 0.25, 0.75)]
+    px = Pixels(fig)
+    assert [px.show(ax, x, 1) for x in (5, 20, 35)] == want
+    (strip,) = [s for s in shapes(fig) if s.kind == "image"]
+    left, top, right, bottom = strip.bounds
+    ys = [bottom + (top - bottom) * f for f in (1 / 6, 3 / 6, 5 / 6)]
+    assert [px.at((left + right) / 2, y) for y in ys] == want
+
+
+def test_contour_lines_take_a_norm():
+    _, ax = pp.subplots()
+    lines = ax.contour(DIP, levels=[0, 0.5], cmap="RdBu_r", vmin=-1, vmax=1)
+    cmap = colormaps.get("RdBu_r")
+    assert [line.color for line in lines.children] == [cmap(0.5), cmap(0.75)]
+
+
+@pytest.mark.parametrize("mark", ["contour", "contourf"])
+def test_levels_of_a_log_norm_are_decades(mark):
+    fig, ax = pp.subplots(figsize=(300, 300))
+    z = np.logspace(-6, -0.01, 40) * np.ones((3, 1))
+    bands = getattr(ax, mark)(z, norm="log")
+    decades = [float(f"1e{k}") for k in range(-6, 1)]
+    assert bands.levels == (decades if mark == "contourf" else decades[1:-1])
+    fig.colorbar(bands)
+    exponents = [f"$10^{{{k}}}$" for k in range(-6, 1)]
+    assert bar_labels(fig, ax) == (exponents if mark == "contourf" else exponents[1:-1])
+
+
+@pytest.mark.parametrize(
+    ("lo", "hi", "n", "want"),
+    [
+        (1, 9.5, 7, [1, 2, 3, 5, 7, 10]),
+        (3, 95, 7, [3, 5, 7, 10, 20, 30, 50, 70, 100]),
+        (1, 990, 7, [1, 3, 10, 30, 100, 300, 1000]),
+        (1, 1e6, 7, [10.0**k for k in range(7)]),
+        (1e-12, 1, 5, [1e-12, 1e-10, 1e-8, 1e-6, 1e-4, 1e-2, 1]),
+        (100, 100.5, 7, [100 + 0.08 * k for k in range(8)]),
+    ],
+)
+def test_log_levels_bracket_the_data(lo, hi, n, want):
+    got = _data.levels(_data.f64([lo, hi]), n, filled=True, log=True)
+    assert got == pytest.approx(want)
+
+
+def test_a_colorbar_labels_the_levels_of_contours():
+    fig, ax = pp.subplots(figsize=(300, 300))
+    fig.colorbar(ax.contour(DIP, levels=[-0.3, 0.1, 0.12, 0.6]))
+    assert bar_labels(fig, ax) == ["\N{MINUS SIGN}0.3", "0.1", "0.6"]  # 0.12 would touch 0.1
+
+
 def test_levels():
     values = _data.f64([0.0, 1.0])
     assert _data.levels(values, np.int64(4), filled=False) == _data.levels(values, 4, filled=False)

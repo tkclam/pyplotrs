@@ -9,21 +9,21 @@ needs around the plot area (the figure uses this to place every axes), and
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from . import _core, _legend
 from . import scales as _scales
+from . import ticker as _ticker
 from ._axis import Axis, Range, Side, Ticks
 from ._canvas import Canvas, Extent, HAlign, dash, part
 from ._data import union, warn
 from ._legend import Rect
-from .artists import Artist, ContourSet, Line, Mappable, View, WedgeLabel
+from .artists import Artist, ContourSet, FilledContours, Line, Mappable, View, WedgeLabel
 from .norms import BoundaryNorm, LogNorm, Norm, TwoSlopeNorm
 from .text import Label, plain
-from .ticker import get as get_formatter
 
 if TYPE_CHECKING:
     from .axes import Axes, AxesBase
@@ -408,6 +408,13 @@ def _rotation(deg: float, x: float, y: float) -> tuple[float, float, float, floa
 # -- colorbars ---------------------------------------------------------------------
 
 
+class _LogLevels(_scales.Log):
+    """The levels of contours are placed by hand or not, but are never long numbers."""
+
+    def labels(self, values: Sequence[float], minus: bool = True) -> tuple[list[str], str]:
+        return _ticker.write(_ticker.exact(values, linear=False), minus, longest=5), ""
+
+
 @dataclass
 class ColorbarSpec:
     mappable: Mappable
@@ -420,12 +427,11 @@ class ColorbarSpec:
     def norm(self) -> Norm:
         return self.mappable.norm
 
-    def positions(self, values: list[float]) -> list[float]:
+    def positions(self, values: Sequence[float]) -> list[float]:
         """Positions in 0..1 along the strip."""
-        n = self.norm()
-        if isinstance(n, BoundaryNorm):
-            b = n.boundaries
-            return [_piecewise(b, v) for v in values]
+        n, edges = self.norm(), self.edges()
+        if edges:
+            return [_piecewise(edges, v) for v in values]
         return [min(1.0, max(0.0, n(v))) for v in values]
 
     def located(self, minus: bool, canvas: Canvas | None = None, length: float = 120.0) -> Ticks:
@@ -433,14 +439,18 @@ class ColorbarSpec:
         ``canvas`` is given to measure labels with."""
         n = self.norm()
         lo, hi = n.limits
-        axis = Axis(max_ticks=6, ticks=self.ticks, formatter=get_formatter(self.formatter))
+        axis = Axis(max_ticks=6, ticks=self.ticks, formatter=_ticker.get(self.formatter))
         horizontal = self.orientation == "horizontal"
+        edges, m = self.edges(), self.mappable
+        if edges:
+            lo, hi = edges[0], edges[-1]
         cuts: list[Cut] = [((lo, hi), 0.0, length)]
         if isinstance(n, LogNorm):
             axis.scale = _scales.Log()
-        elif isinstance(n, BoundaryNorm):
-            step = -(-len(n.boundaries) // 7)  # e.g. many contour levels
-            axis.ticks = list(n.boundaries[::step]) if self.ticks is None else self.ticks
+        if self.ticks is None and (at := edges or (isinstance(m, ContourSet) and m.levels)):
+            if isinstance(n, LogNorm):
+                axis.scale = _LogLevels()
+            axis.ticks = self._some(canvas, at, axis, (lo, hi), length)
         elif isinstance(n, TwoSlopeNorm):  # each side has its own scale
             half = length / 2
             low, high = (0.0, half) if horizontal else (half, 0.0)
@@ -454,16 +464,59 @@ class ColorbarSpec:
             return _fit_pieces(canvas, axis, cuts, horizontal)
         return axis.join([axis.locate(*r, minus=minus, length=size) for r, _, size in cuts], minus)
 
+    def _some(
+        self, canvas: Canvas | None, values: Sequence[float], axis: Axis, view: Range, length: float
+    ) -> list[float]:
+        """As many of ``values`` as can be labeled along the strip: every n-th, or
+        where they are unevenly spaced all that keep clear of the one before."""
+        places = {v: p * length for v, p in zip(values, self.positions(values), strict=True)}
+        gaps = [q - p for p, q in pairwise(places.values())]
+        some = list(values[:: -(-len(values) // 7)])
+        if canvas is None:
+            return some
+        axis.ticks = list(values)
+        shown = axis.locate(*view, minus=canvas.theme.unicode_minus)
+        named = dict(zip(shown.values, shown.labels, strict=True))
+        horizontal, room = (
+            self.orientation == "horizontal",
+            _room(canvas, self.orientation == "horizontal"),
+        )
+
+        def clear(some: Sequence[float]) -> bool:
+            some = [v for v in some if v in named]
+            at, labels = [places[v] for v in some], [named[v] for v in some]
+            return _spacing(canvas, at, labels, horizontal)[0] >= room
+
+        if gaps and max(gaps) > 1.01 * min(gaps):
+            some = []
+            for v in values:
+                if clear([*some[-1:], v]):
+                    some.append(v)
+            return some
+        for step in range(-(-len(values) // 7), len(values)):  # there can be many levels
+            if clear(some := list(values[::step])):
+                break
+        return some
+
+    def edges(self) -> Sequence[float] | None:
+        """The values between the separate blocks of color the strip shows, if it does."""
+        if isinstance(self.mappable, FilledContours):
+            return self.mappable.levels
+        n = self.norm()
+        return n.boundaries if isinstance(n, BoundaryNorm) else None
+
     def strip(self) -> tuple[list[float], bool]:
         """The colormap positions shown along the strip, and whether they are
         separate classes."""
+        if isinstance(self.mappable, FilledContours):
+            return self.mappable.positions(), True
         n = self.norm()
         if isinstance(n, BoundaryNorm):
             return [n((a + b) / 2) for a, b in pairwise(n.boundaries)], True
         return [i / 255 for i in range(256)], False
 
 
-def _piecewise(bounds: tuple[float, ...], v: float) -> float:
+def _piecewise(bounds: Sequence[float], v: float) -> float:
     n = len(bounds) - 1
     for i in range(n):
         if v <= bounds[i + 1] or i == n - 1:
@@ -558,15 +611,28 @@ class Plan(Layout):
 def _clearance(
     canvas: Canvas, axis: Axis, cuts: list[Cut], ticks: Ticks, horizontal: bool
 ) -> tuple[float, float]:
-    """The smallest space between two neighboring tick labels, and the smallest
-    distance between their ticks, in points."""
-    size = canvas.theme.tick_label_size
+    """`_spacing` of ``ticks`` on ``axis``."""
     at = [_place(axis, cuts, v, horizontal) for v in ticks.values]
+    return _spacing(canvas, at, ticks.labels, horizontal)
+
+
+def _room(canvas: Canvas, horizontal: bool) -> float:
+    """The space there should be between two tick labels."""
+    size = canvas.theme.tick_label_size
+    return 0.75 * size if horizontal else 0.6 * canvas.measure("0", size).height
+
+
+def _spacing(
+    canvas: Canvas, at: list[float], labels: list[Label], horizontal: bool
+) -> tuple[float, float]:
+    """The smallest space between two neighboring tick labels, and the smallest
+    distance between their ticks, which are ``at`` these places, in points."""
+    size = canvas.theme.tick_label_size
     if horizontal:
-        half = [canvas.measure(s, size).width / 2 for s in ticks.labels]
+        half = [canvas.measure(s, size).width / 2 for s in labels]
     else:
         line = canvas.measure("0", size).height
-        half = [line * max(len(plain(s).splitlines()), 1) / 2 for s in ticks.labels]
+        half = [line * max(len(plain(s).splitlines()), 1) / 2 for s in labels]
     ends = sorted(zip(at, half, strict=True))
     clear = min((q - n - p - m for (p, m), (q, n) in pairwise(ends)), default=math.inf)
     return clear, min((q - p for p, q in pairwise(sorted(at))), default=math.inf)
@@ -576,8 +642,7 @@ def _fit(canvas: Canvas, axis: Axis, cut: Cut, horizontal: bool) -> Ticks:
     """Ticks for one piece of an axis, using fewer ticks when the labels would
     crowd each other, but not fewer than two if there can be two."""
     r, _, length = cut
-    minus, size = canvas.theme.unicode_minus, canvas.theme.tick_label_size
-    room = 0.75 * size if horizontal else 0.6 * canvas.measure("0", size).height
+    minus, room = canvas.theme.unicode_minus, _room(canvas, horizontal)
     best = axis.locate(*r, minus=minus, length=length)
     if axis.ticks is not None or isinstance(axis.scale, _scales.Categorical):
         return best

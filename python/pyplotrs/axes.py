@@ -1287,6 +1287,9 @@ class Axes(AxesBase):
         levels: int | data.Floats | None = None,
         color: Colors = None,
         cmap: Cmap | None = None,
+        norm: NormLike = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
         linewidth: float | None = None,
         linestyle: str = "solid",
         alpha: float = 1.0,
@@ -1294,18 +1297,18 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> ContourSet:
         """Contour lines of ``Z`` (``contour(Z)`` or ``contour(x, y, Z)``).
-        ``levels`` is a count hint (levels land on round numbers) or the values.
-        Lines are colored by level through ``cmap``, unless ``color`` gives one
-        color for all or a list to go through level by level. 2D ``x`` and ``y`` may
-        describe a curvilinear grid.
+        ``levels`` is a count hint (levels land on round numbers, spread by decades
+        with ``norm="log"``) or the values. Lines are colored by level through
+        ``cmap``, unless ``color`` gives one color for all or a list to go through
+        level by level. 2D ``x`` and ``y`` may describe a curvilinear grid.
 
-        For ``linewidth``, ``linestyle``, ``alpha``, ``label`` and ``zorder``, see
-        `Axes`.
+        For ``norm``, ``vmin``, ``vmax`` (by default the first and last level),
+        ``linewidth``, ``linestyle``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
         """
         xs, ys, values, w, h, _ = _grid_args("contour", self._grid_dates(args), cells=False)
-        lv = data.levels(values, levels, filled=False)
-        cm = self._cmap(cmap)
-        nrm = _norms.Norm().autoscale(data.f64(lv))
+        nrm, cm = _norms.get(norm, vmin, vmax), self._cmap(cmap)
+        lv = data.levels(values, levels, filled=False, log=isinstance(nrm, _norms.LogNorm))
+        nrm = nrm.autoscale(data.f64(lv))
         if color is None:
             line_colors = [with_alpha(cm(nrm(v)), alpha) for v in lv]
         else:
@@ -1333,6 +1336,9 @@ class Axes(AxesBase):
         *args: Any,
         levels: int | data.Floats | None = None,
         cmap: Cmap | None = None,
+        norm: NormLike = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
         alpha: float = 1.0,
         zorder: float = 0.0,
     ) -> FilledContours:
@@ -1340,13 +1346,17 @@ class Axes(AxesBase):
         a level belongs to the band above it, except on the last one. Takes the
         same grids and ``levels`` as `contour`.
 
-        ``levels`` works as in `contour`.
+        The bands go through the colormap in even steps. With ``norm``, ``vmin`` or
+        ``vmax`` each takes the color of its values instead, for example to center a
+        diverging colormap; limits left out are the first and last level.
 
         For ``cmap``, ``alpha`` and ``zorder``, see `Axes`.
         """
         xs, ys, values, w, h, _ = _grid_args("contourf", self._grid_dates(args), cells=False)
-        edges = data.levels(values, levels, filled=True)
-        cm, nrm = self._cmap(cmap), _norms.BoundaryNorm(edges)
+        nrm, cm = _norms.get(norm, vmin, vmax), self._cmap(cmap)
+        edges = data.levels(values, levels, filled=True, log=isinstance(nrm, _norms.LogNorm))
+        even = norm is None and vmin is None and vmax is None
+        nrm = _norms.BoundaryNorm(edges) if even else nrm.autoscale(data.f64(edges))
         bands = FilledContours(values, w, h, xs, ys, edges, cm, nrm)
         return self._add(bands, None, zorder, alpha)
 
