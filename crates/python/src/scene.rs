@@ -10,8 +10,9 @@ use pyplotrs_engine::contour::Field;
 use pyplotrs_engine::draw::{self, Paint, SceneBuilder};
 use pyplotrs_engine::fields::{self, Mesh};
 use pyplotrs_engine::fonts::Fonts;
-use pyplotrs_engine::kurbo::Affine;
+use pyplotrs_engine::kurbo::{Affine, Rect};
 use pyplotrs_engine::math::{self, FaceStyle, FontSet};
+use pyplotrs_engine::occupancy;
 use pyplotrs_engine::render::{pdf, raster, svg};
 use pyplotrs_engine::resample::VECTOR_IMAGE_PPI;
 use pyplotrs_engine::scene::{self as ir, PathNode};
@@ -566,6 +567,24 @@ impl Scene {
     /// The regular body face's font file.
     fn font_data<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, &self.fonts.face(FaceStyle::default()).data.data)
+    }
+
+    // -- what is drawn so far ----------------------------------------------
+
+    /// How many marks are drawn so far; see `hidden`.
+    fn count(&self) -> usize {
+        self.builder.nodes().len()
+    }
+
+    /// How much of the marks drawn after the first `since` each `(x, y, w, h)`
+    /// box would hide, in points of line length (0 where nothing is drawn).
+    fn hidden(&self, py: Python<'_>, since: usize, boxes: Vec<(f64, f64, f64, f64)>) -> Vec<f64> {
+        let boxes: Vec<Rect> = boxes
+            .iter()
+            .map(|&(x, y, w, h)| Rect::new(x, y, x + w, y + h))
+            .collect();
+        let nodes = self.builder.nodes().get(since..).unwrap_or(&[]);
+        py.detach(|| occupancy::hidden(nodes, &boxes))
     }
 
     // -- groups ------------------------------------------------------------

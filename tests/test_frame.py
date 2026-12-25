@@ -278,14 +278,12 @@ def test_an_inset_sits_at_its_fractions():
     assert [data(inset, p) for p in line.points] == [
         pytest.approx(p, abs=0.02) for p in ((5, -1), (6, 1), (7, 0))
     ]
-    # It hides what lies beneath it.
+    # It hides what lies beneath it and its labels.
     order = shapes(fig)
-    cover = next(s for s in order if s.fill == (255, 255, 255, 255) and s.bounds == near_box(inset))
+    (cover,) = [s for s in order if s.fill == (255, 255, 255, 255)]
+    left, top, right, bottom = cover.bounds
+    assert left < x0 - 5 and top < y1 and right > x1 and bottom > y0 + 5
     assert order.index(cover) < order.index(line)
-
-
-def near_box(ax):
-    return pytest.approx(frame(ax), abs=0.02)
 
 
 # -- broken axes --------------------------------------------------------------------------------

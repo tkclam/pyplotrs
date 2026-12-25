@@ -22,7 +22,7 @@ c.line(x, np.sin(x), color="C2")
 d.scatter(rng.normal(size=200), rng.normal(size=200), color="C1", size=3, alpha=0.6)
 
 for ax, letter in zip((a, b, c, d), "abcd", strict=True):
-    ax.set(title=pp.bold(letter), title_loc="left")  # panel letters
+    ax.set(letter=letter)
 c.set(xlabel="time (s)")
 d.set(xlabel="z-score")
 fig.set(suptitle="Four panels, aligned automatically")

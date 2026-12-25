@@ -11,7 +11,38 @@ const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
 const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
 function rgba(c){ return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + ((c.length > 3 ? c[3] : 255)/255) + ")"; }
-function plainText(s){ return typeof s === "string" ? s.replace(/\$/g, "") : s; }
+const LINE = 1.15;  // line height, relative to the font size
+const GAP = 3.5;  // between an edge of the cube, its tick labels and its label
+
+function lines(s){ return String(s).replace(/\$/g, "").split(/\r\n|\r|\n/); }
+
+// Draw a label line by line; `y` is where the middle of the first line goes.
+function drawLines(ctx, text, x, y, size, align){
+  ctx.textAlign = align; ctx.textBaseline = "middle";
+  lines(text).forEach((s, i) => ctx.fillText(s, x, y + i*size*LINE));
+}
+
+const touch = (a, b, gap) =>
+  a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+
+// A box with sides 2*half, moved from `at` along `n` until it is past the edge
+// there and clear of `boxes`; see _boxed in axes3d.py.
+function boxed(at, n, half, boxes){
+  let out = GAP + Math.abs(n[0])*half[0] + Math.abs(n[1])*half[1];
+  const spans = boxes.map(b => {
+    let lo = 0, hi = Infinity;
+    [[b.x, b.w], [b.y, b.h]].forEach(([start, size], i) => {
+      const mid = start + size/2 - at[i], reach = size/2 + half[i] + GAP;
+      if (Math.abs(n[i]) > 1e-9){
+        const u = (mid - reach)/n[i], v = (mid + reach)/n[i];
+        lo = Math.max(lo, Math.min(u, v)); hi = Math.min(hi, Math.max(u, v));
+      } else if (Math.abs(mid) >= reach) hi = lo;
+    });
+    return [lo, hi];
+  });
+  for (const [lo, hi] of spans.sort((a, b) => a[0] - b[0])) if (lo < out && out < hi) out = hi;
+  return { x: at[0] + n[0]*out - half[0], y: at[1] + n[1]*out - half[1], w: 2*half[0], h: 2*half[1] };
+}
 
 function camera(elev, azim){
   const e = elev*Math.PI/180, a = azim*Math.PI/180;
@@ -141,53 +172,73 @@ class Plot3D {
   }
 
   _labels(ctx, d, P, zb){
-    // A label centered at the projected anchor, pushed `outward` px away from
-    // the cube center.
-    const place = (anchor, text, size, outward) => {
-      const p = P.projn(anchor); let vx = p[0]-P.center[0], vy = p[1]-P.center[1];
-      const vl = Math.hypot(vx, vy) || 1;
-      const px = p[0] + vx/vl*outward, py = p[1] + vy/vl*outward;
-      ctx.fillStyle = rgba(d.theme.text); ctx.font = size + "px " + FONT;
-      ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.fillText(plainText(text), px, py);
-    };
     const yEdge = P.projn([0,-0.5,zb])[1] >= P.projn([0,0.5,zb])[1] ? -0.5 : 0.5;
     const xEdge = P.projn([-0.5,0,zb])[1] >= P.projn([0.5,0,zb])[1] ? -0.5 : 0.5;
     let zc = [[-0.5,-0.5],[0.5,-0.5],[0.5,0.5],[-0.5,0.5]], zEdge = zc[0], best = Infinity;
     for (const c of zc){ const x = P.projn([c[0], c[1], 0])[0]; if (x < best){ best = x; zEdge = c; } }
-    const ts = d.theme.tick_size, as = d.theme.axis_size;
-    d.xticks.forEach(([nx, lab], i) => place([nx, yEdge, zb], lab, ts, 9, "xt" + i));
-    d.yticks.forEach(([ny, lab], i) => place([xEdge, ny, zb], lab, ts, 9, "yt" + i));
-    d.zticks.forEach(([nz, lab], i) => place([zEdge[0], zEdge[1], nz], lab, ts, 9, "zt" + i));
-    if (d.xlabel) place([0, yEdge, zb], d.xlabel, as, 26, "xlabel");
-    if (d.ylabel) place([xEdge, 0, zb], d.ylabel, as, 26, "ylabel");
-    if (d.zlabel) place([zEdge[0], zEdge[1], 0], d.zlabel, as, 30, "zlabel");
+    // As Axes3D._letters: each label is pushed out from its edge by its own
+    // size, and none stands over another.
+    const ts = d.theme.tick_size, as = d.theme.axis_size, shown = [], names = [];
+    ctx.fillStyle = rgba(d.theme.text);
+    const measured = (at, n, text, size, boxes) => {
+      ctx.font = size + "px " + FONT;
+      const rows = lines(text), w = Math.max(...rows.map(s => ctx.measureText(s).width));
+      return { text, size, n: rows.length, ...boxed(at, n, [w/2, rows.length*size*LINE/2], boxes) };
+    };
+    for (const [point, ticks, name] of [
+      [t => [t, yEdge, zb], d.xticks, d.xlabel],
+      [t => [xEdge, t, zb], d.yticks, d.ylabel],
+      [t => [zEdge[0], zEdge[1], t], d.zticks, d.zlabel],
+    ]){
+      const a = P.projn(point(-0.5)), b = P.projn(point(0.5)), mid = P.projn(point(0));
+      const length = Math.hypot(b[0]-a[0], b[1]-a[1]);
+      if (length < ts) continue;  // seen end on
+      let n = [(a[1]-b[1])/length, (b[0]-a[0])/length];
+      if (n[0]*(mid[0]-P.center[0]) + n[1]*(mid[1]-P.center[1]) < 0) n = [-n[0], -n[1]];
+      const row = ticks.map(([t, text]) => measured(P.projn(point(t)), n, text, ts, []));
+      let step = 1;
+      while (step < row.length && row.some((r, i) => i % step === 0 && row[i + step] && touch(r, row[i + step], 2))) step++;
+      const taken = shown.slice();
+      row.forEach((r, i) => { if (i % step === 0 && !taken.some(o => touch(r, o, 2.5))) shown.push(r); });
+      if (name) names.push([mid, n, name]);
+    }
+    for (const [at, n, name] of names) shown.push(measured(at, n, name, as, shown));
+    for (const s of shown){
+      ctx.font = s.size + "px " + FONT;
+      drawLines(ctx, s.text, s.x + s.w/2, s.y + s.size*LINE/2, s.size, "center");
+    }
     if (d.title){
       ctx.fillStyle = rgba(d.theme.text); ctx.font = d.theme.title_size + "px " + FONT;
-      ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.fillText(plainText(d.title), this.W/2, 4);
+      const at = { left: 4 + (d.letter ? 2*d.theme.title_size : 0), center: this.W/2, right: this.W - 4 };
+      drawLines(ctx, d.title, at[d.title_loc], 4 + d.theme.title_size/2, d.theme.title_size, d.title_loc);
+    }
+    if (d.letter){
+      ctx.fillStyle = rgba(d.theme.text); ctx.font = "bold " + d.theme.title_size + "px " + FONT;
+      drawLines(ctx, d.letter, 4, 4 + d.theme.title_size/2, d.theme.title_size, "left");
     }
   }
 
   _legend(ctx, lg){
     const pad = 6, gap = 5, sw = 22, fs = this.d.theme.tick_size + 1;
     ctx.font = fs + "px " + FONT; ctx.textBaseline = "middle";
-    const lw = i => ctx.measureText(plainText(lg.entries[i].label)).width;
-    const lh = i => fs;
-    let tw = 0, mh = fs;
-    for (let i = 0; i < lg.entries.length; i++){ tw = Math.max(tw, lw(i)); mh = Math.max(mh, lh(i)); }
-    const bw = pad*2 + sw + 6 + tw, rh = Math.max(fs + 5, mh + 3), bh = pad*2 + rh*lg.entries.length;
+    const rows = lg.entries.map(e => lines(e.label));
+    const tw = Math.max(0, ...rows.flat().map(s => ctx.measureText(s).width));
+    const rh = rows.map(r => fs*(1 + (r.length - 1)*LINE) + 5);
+    const bw = pad*2 + sw + 6 + tw, bh = pad*2 + rh.reduce((a, b) => a + b, 0);
     const inset = 6, loc = lg.loc || "upper right";
     const bx = loc.includes("left") ? inset : this.W - inset - bw;
     const by = loc.includes("lower") ? this.H - inset - bh : inset;
-    ctx.fillStyle = "rgba(255,255,255,0.85)"; ctx.strokeStyle = "rgba(0,0,0,0.25)"; ctx.lineWidth = 1;
+    ctx.fillStyle = rgba(this.d.theme.legend_fill); ctx.strokeStyle = rgba(this.d.theme.legend_edge); ctx.lineWidth = 1;
     ctx.beginPath(); ctx.rect(bx, by, bw, bh); ctx.fill(); ctx.stroke();
     ctx.setLineDash([]);
+    let top = by + pad;
     lg.entries.forEach((e, i) => {
-      const cy = by + pad + rh*i + rh/2, x = bx + pad;
+      const cy = top + (fs + 5)/2, x = bx + pad;
+      top += rh[i];
       if (e.kind === "marker"){ drawMarker(ctx, x + sw/2, cy, 9, e.marker || "o", e.color, null); }
       else if (e.kind === "patch"){ ctx.fillStyle = rgba(e.color); ctx.fillRect(x, cy - 4, sw, 8); }
       else { ctx.strokeStyle = rgba(e.color); ctx.lineWidth = 2; ctx.setLineDash(e.dash || []); ctx.beginPath(); ctx.moveTo(x, cy); ctx.lineTo(x + sw, cy); ctx.stroke(); ctx.setLineDash([]); }
-      ctx.fillStyle = rgba(this.d.theme.text); ctx.textAlign = "left"; ctx.fillText(plainText(e.label), x + sw + 6, cy);
+      ctx.fillStyle = rgba(this.d.theme.text); drawLines(ctx, e.label, x + sw + 6, cy, fs, "left");
     });
   }
 

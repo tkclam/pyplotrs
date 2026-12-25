@@ -5,7 +5,7 @@ import pytest
 import pyplotrs as pp
 from pyplotrs._legend import LOCATIONS
 
-from .conftest import decode_png, known, pixel
+from .conftest import decode_png, pixel
 from .drawn import RED, frame, shapes, texts
 
 GRID = [[0.0, 1.0], [2.0, 3.0]]
@@ -186,12 +186,10 @@ def test_entries_run_down_the_columns_in_order():
         lambda ax: ax.polygon([(0, 0), (3, 0), (0, 3)], color=RED),
         pytest.param(
             lambda ax: (ax.vlines([2.7], -9, 9, color=RED), ax.set(xlim=(0, 3), ylim=(0, 3))),
-            marks=known("VIS-10"),
             id="line crossing",
         ),
         pytest.param(
             lambda ax: ax.boxplot([[0, 1, 2], [0, 1, 2], [0, 5, 9]], color=RED, width=0.9),
-            marks=known("VIS-10"),
             id="boxplot",
         ),
     ],

@@ -13,15 +13,28 @@ from __future__ import annotations
 
 import math
 from array import array
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from . import _core, _hints, _legend
 from . import _data as data
 from . import norms as _norms
 from ._canvas import NO_LINE, Canvas, dash
-from ._frame import TITLE_GAP, Margins, draw_colorbar, measure_colorbars
+from ._frame import (
+    ANY,
+    Layout,
+    Place,
+    Rooms,
+    draw_colorbar,
+    draw_title,
+    measure_colorbars,
+    measure_title,
+    thinned,
+    touch,
+    within,
+)
+from ._legend import Rect
 from .artists import (
     BLACK,
     NONE,
@@ -42,10 +55,42 @@ from .theme import Theme
 
 __all__ = ["Axes3D"]
 
+Vec2 = tuple[float, float]
 Vec3 = tuple[float, float, float]
+Ticks3D = list[tuple[float, str]]  # position in the unit cube, label
 # How much of the text color the panes, their edges and grid lines take.
 PANE_FILL, PANE_EDGE, GRID = 0.05, 1 / 3, 0.16
 CUBE_FILL = 0.86  # fraction of the plot area the projected cube fills
+CUBE_MIN = 0.4  # how much of that it keeps when its labels need the room
+LABEL_GAP = 3.5  # between an edge of the cube, its tick labels and its label
+
+
+class _Lettering(NamedTuple):
+    text: Label
+    size: float
+    weight: str
+    box: Rect
+
+
+def _boxed(at: Vec2, n: Vec2, half: Vec2, boxes: list[Rect]) -> Rect:
+    """A box with sides ``2 * half``, moved from ``at`` along ``n`` until it is
+    past the edge there and clear of ``boxes``."""
+    out = LABEL_GAP + abs(n[0]) * half[0] + abs(n[1]) * half[1]
+    spans = []  # the distances at which it would touch each of the boxes
+    for b in boxes:
+        lo, hi = 0.0, math.inf
+        for i in (0, 1):
+            middle, reach = b[i] + b[i + 2] / 2 - at[i], b[i + 2] / 2 + half[i] + LABEL_GAP
+            if abs(n[i]) > 1e-9:
+                a, z = sorted(((middle - reach) / n[i], (middle + reach) / n[i]))
+                lo, hi = max(lo, a), min(hi, z)
+            elif abs(middle) >= reach:
+                hi = lo
+        spans.append((lo, hi))
+    for lo, hi in sorted(spans):
+        if lo < out < hi:
+            out = hi
+    return at[0] + n[0] * out - half[0], at[1] + n[1] * out - half[1], 2 * half[0], 2 * half[1]
 
 
 class Camera:
@@ -64,12 +109,15 @@ class Camera:
         )
         self.dir, self.right, self.up = d, right, up
 
+    def back(self) -> Vec3:
+        """Where along x, y and z the far faces of the unit cube are."""
+        x, y, z = self.dir
+        return (-0.5 if x > 0 else 0.5, -0.5 if y > 0 else 0.5, -0.5 if z > 0 else 0.5)
+
     def view(self, p: Vec3) -> Vec3:
-        return (
-            sum(a * b for a, b in zip(p, self.right, strict=True)),
-            sum(a * b for a, b in zip(p, self.up, strict=True)),
-            sum(a * b for a, b in zip(p, self.dir, strict=True)),
-        )
+        x, y, z = p
+        (rx, ry, rz), (ux, uy, uz), (dx, dy, dz) = self.right, self.up, self.dir
+        return x * rx + y * ry + z * rz, x * ux + y * uy + z * uz, x * dx + y * dy + z * dz
 
 
 @dataclass(eq=False)
@@ -117,11 +165,6 @@ class Mark3D(Artist, Mappable):
 
     def draw(self, canvas: Canvas, view: View) -> None:  # drawn by Axes3D
         pass
-
-
-@dataclass
-class _Plan:
-    margins: Margins
 
 
 def _grid3(X: Any, Y: Any, Z: Any) -> tuple[Any, Any, Any, int, int]:
@@ -573,6 +616,8 @@ class Axes3D(AxesBase):
         self,
         *,
         title: Label | None = None,
+        title_loc: Literal["left", "center", "right"] | None = None,
+        letter: Label | None = None,
         xlabel: Label | None = None,
         ylabel: Label | None = None,
         zlabel: Label | None = None,
@@ -582,9 +627,10 @@ class Axes3D(AxesBase):
         elev: float | None = None,
         azim: float | None = None,
     ) -> Axes3D:
-        """Labels, limits and the camera angle (``elev``/``azim`` in degrees)."""
-        if title is not None:
-            self.title = as_label(title)
+        """Labels, limits and the camera angle (``elev``/``azim`` in degrees).
+        ``title_loc`` aligns the title and ``letter`` is a panel letter, as in
+        `Axes.set`."""
+        self._set_title(title, title_loc, letter)
         for attr, value in (("xlabel", xlabel), ("ylabel", ylabel), ("zlabel", zlabel)):
             if value is not None:
                 setattr(self, attr, as_label(value))
@@ -638,15 +684,11 @@ class Axes3D(AxesBase):
 
     # -- rendering --------------------------------------------------------------
 
-    def _measure(self, canvas: Canvas, width: float, height: float) -> _Plan:
-        m = Margins()
-        if self.title:
-            m.top = (
-                canvas.measure(self.title, self.theme.title_size, self.theme.title_weight).height
-                + TITLE_GAP
-            )
-        m.top += measure_colorbars(canvas, self._colorbars, m, width, height)
-        return _Plan(m)
+    def _measure(self, canvas: Canvas, size: tuple[float, float], room: Rooms = ANY) -> Layout:
+        plan = Layout()
+        plan.margins.top += measure_colorbars(canvas, self._colorbars, plan, size, room)
+        measure_title(canvas, self, plan, room[0])
+        return plan
 
     def _ticks(self, lo: float, hi: float) -> list[tuple[float, str]]:
         span = (hi - lo) or 1.0
@@ -656,14 +698,109 @@ class Axes3D(AxesBase):
             if -1e-9 <= (v - lo) / span <= 1 + 1e-9
         ]
 
-    def _draw(self, canvas: Canvas, plan: _Plan, rect: tuple[float, float, float, float]) -> None:
-        th = canvas.theme
+    def _fit(
+        self,
+        canvas: Canvas,
+        cam: Camera,
+        rect: Rect,
+        bounds: tuple[float, float, float, float],
+        ticks: tuple[Ticks3D, Ticks3D, Ticks3D],
+    ) -> tuple[float, Vec2, list[_Lettering]]:
+        """The scale and middle of the cube at which it and its labels fit in
+        ``rect``, and those labels, placed relative to that middle."""
         x, y, w, h = rect
-        cam = Camera(self.elev, self.azim)
+        bw, bh = (bounds[1] - bounds[0]) or 1.0, (bounds[3] - bounds[2]) or 1.0
+        full = scale = min(w / bw, h / bh) * CUBE_FILL
+        while True:
+            letters = self._letters(canvas, cam, bounds, scale, w / 2, ticks)
+            boxes = [t.box for t in letters]
+            left = min([-bw / 2 * scale, *(b[0] for b in boxes)])
+            top = min([-bh / 2 * scale, *(b[1] for b in boxes)])
+            right = max([bw / 2 * scale, *(b[0] + b[2] for b in boxes)])
+            bottom = max([bh / 2 * scale, *(b[1] + b[3] for b in boxes)])
+            # Labels keep their size, so the cube gives way by what is missing.
+            over = max((right - left - w) / bw, (bottom - top - h) / bh)
+            if over <= 1e-6 or scale <= CUBE_MIN * full:
+                break
+            scale = max(scale - over - 1e-6, CUBE_MIN * full)
+        if over > 1e-6:
+            data.warn(
+                f"the labels of a 3D plot do not fit in {w:.0f} x {h:.0f} pt, so some stick out; "
+                "shorten them or make the figure larger"
+            )
+        cx = within(x + w / 2 + (left + right) / 2, right - left, (x, x + w)) - (left + right) / 2
+        cy = within(y + h / 2 + (top + bottom) / 2, bottom - top, (y, y + h)) - (top + bottom) / 2
+        return scale, (cx, cy), letters
+
+    def _letters(
+        self,
+        canvas: Canvas,
+        cam: Camera,
+        bounds: tuple[float, float, float, float],
+        scale: float,
+        wrap: float,
+        ticks: tuple[Ticks3D, Ticks3D, Ticks3D],
+    ) -> list[_Lettering]:
+        """The labels around a cube of this scale, relative to its middle: each
+        pushed out from its edge by its own size, and none over another."""
+        th, (bx0, bx1, by0, by1) = canvas.theme, bounds
+
+        def at(p: Vec3) -> Vec2:
+            sx, sy, _ = cam.view(p)
+            return (sx - (bx0 + bx1) / 2) * scale, ((by0 + by1) / 2 - sy) * scale
+
+        ends, zb = (-0.5, 0.5), cam.back()[2]
+        # The lower edges for x and y, and the leftmost one for z.
+        x_edge = max(ends, key=lambda v: at((0.0, v, zb))[1])
+        y_edge = max(ends, key=lambda v: at((v, 0.0, zb))[1])
+        z_edge = min(
+            ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)), key=lambda c: at((*c, 0.0))
+        )
+        edges: list[tuple[Callable[[float], Vec3], Ticks3D, Label | None]] = [
+            (lambda t: (t, x_edge, zb), ticks[0], self.xlabel),
+            (lambda t: (y_edge, t, zb), ticks[1], self.ylabel),
+            (lambda t: (*z_edge, t), ticks[2], self.zlabel),
+        ]
+        out: list[_Lettering] = []
+        names: list[tuple[Vec2, Vec2, Label]] = []
+        size = th.tick_label_size
+        for point, edge_ticks, name in edges:
+            (ax, ay), (bx, by), middle = at(point(-0.5)), at(point(0.5)), at(point(0.0))
+            nx, ny = ay - by, bx - ax
+            length = math.hypot(nx, ny)
+            if length < size:  # seen end on, so there is nothing to read off it
+                continue
+            if nx * middle[0] + ny * middle[1] < 0:  # must point away from the cube
+                nx, ny = -nx, -ny
+            normal = nx / length, ny / length
+            row = []
+            for t, text in edge_ticks:
+                e = canvas.measure(text, size)
+                row.append(_boxed(at(point(t)), normal, (e.width / 2, e.height / 2), []))
+            taken = [t.box for t in out]
+            for i in thinned(row, 2.0):
+                # Two edges meet at a corner, where one label must do.
+                if not any(touch(row[i], b, 2.5) for b in taken):
+                    out.append(_Lettering(edge_ticks[i][1], size, "normal", row[i]))
+            if name:
+                names.append((middle, normal, name))
+        size, weight = th.axis_label_size, th.axis_label_weight
+        for middle, normal, name in names:
+            name = canvas.wrap(name, wrap, size, weight)
+            e = canvas.measure(name, size, weight)
+            box = _boxed(middle, normal, (e.width / 2, e.height / 2), [t.box for t in out])
+            out.append(_Lettering(name, size, weight, box))
+        return out
+
+    def _draw(self, canvas: Canvas, plan: Layout, place: Place) -> None:
+        rect, cam = place.plot, Camera(self.elev, self.azim)
         (x0, x1), (y0, y1), (z0, z1) = self._limits()
         bx0, bx1, by0, by1 = _core.cube_bounds(self.elev, self.azim)
-        scale = min(w / ((bx1 - bx0) or 1), h / ((by1 - by0) or 1)) * CUBE_FILL
-        ccx, ccy, scx, scy = x + w / 2, y + h / 2, (bx0 + bx1) / 2, (by0 + by1) / 2
+        scx, scy = (bx0 + bx1) / 2, (by0 + by1) / 2
+        xt, yt, zt = self._ticks(x0, x1), self._ticks(y0, y1), self._ticks(z0, z1)
+        scale, (ccx, ccy), letters = self._fit(
+            canvas, cam, rect, (bx0, bx1, by0, by1), (xt, yt, zt)
+        )
         frame = (
             x0,
             (x1 - x0) or 1.0,
@@ -686,15 +823,9 @@ class Axes3D(AxesBase):
             px, py, pd = _core.project3d(xs, ys, zs, self.elev, self.azim, frame)
             return list(zip(px, py, pd, strict=True))
 
-        def back(axis: int) -> float:
-            lo, hi = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
-            lo[axis], hi[axis] = -0.5, 0.5
-            return -0.5 if cam.view(tuple(lo))[2] < cam.view(tuple(hi))[2] else 0.5  # type: ignore[arg-type]
+        xb, yb, zb = cam.back()
 
-        xb, yb, zb = back(0), back(1), back(2)
-        xt, yt, zt = self._ticks(x0, x1), self._ticks(y0, y1), self._ticks(z0, z1)
-
-        pane_fill, pane_edge, grid = _pane_colors(th)
+        pane_fill, pane_edge, grid = _pane_colors(canvas.theme)
 
         def pane(corners: list[Vec3], lines: list[tuple[Vec3, Vec3]]) -> None:
             pts = [unit(p) for p in corners]
@@ -755,73 +886,26 @@ class Axes3D(AxesBase):
                         color = part.colors[k] if part.colors else part.color
                         xy = ([p[0] for p in q], [p[1] for p in q], color)
                         prims.append((sum(p[2] for p in q) / len(q), key, xy))
+        since = canvas.scene.count()  # what the legend must keep clear of
         prims.sort(key=lambda p: p[0])
         batch = _Batcher(canvas)
         for _, key, item in prims:
             batch.add(key, item)
         batch.flush()
 
-        center = unit((0.0, 0.0, 0.0))
-
-        def place(
-            anchor: Vec3, text: Label, size: float, outward: float, weight: str = "normal"
-        ) -> None:
-            px, py, _ = unit(anchor)
-            vx, vy = px - center[0], py - center[1]
-            n = math.hypot(vx, vy) or 1.0
-            canvas.text(
-                px + vx / n * outward,
-                py + vy / n * outward,
-                text,
-                size,
-                weight=weight,
-                ha="center",
-                va="center",
-            )
-
-        x_edge = max((-0.5, 0.5), key=lambda v: unit((0.0, v, zb))[1])
-        y_edge = max((-0.5, 0.5), key=lambda v: unit((v, 0.0, zb))[1])
-        z_edge = min(
-            ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)),
-            key=lambda c: unit((c[0], c[1], 0.0))[0],
-        )
-        ts, ls, lw = th.tick_label_size, th.axis_label_size, th.axis_label_weight
-        for t, s in xt:
-            place((t, x_edge, zb), s, ts, 9.0)
-        for t, s in yt:
-            place((y_edge, t, zb), s, ts, 9.0)
-        for t, s in zt:
-            place((z_edge[0], z_edge[1], t), s, ts, 9.0)
-        if self.xlabel:
-            place((0.0, x_edge, zb), self.xlabel, ls, 26.0, lw)
-        if self.ylabel:
-            place((y_edge, 0.0, zb), self.ylabel, ls, 26.0, lw)
-        if self.zlabel:
-            place((z_edge[0], z_edge[1], 0.0), self.zlabel, ls, 30.0, lw)
-        if self.title:
-            e = canvas.measure(self.title, th.title_size, th.title_weight)
-            canvas.text(
-                x + w / 2,
-                y - TITLE_GAP - e.depth,
-                self.title,
-                th.title_size,
-                weight=th.title_weight,
-                ha="center",
-            )
-        for cb in self._colorbars:
-            draw_colorbar(canvas, cb, rect, cb.outset)
+        for t in letters:
+            left, top, wide, high = t.box
+            at = ccx + left + wide / 2, ccy + top + high / 2
+            canvas.text(*at, t.text, t.size, weight=t.weight, ha="center", va="center")
+        for cb, band, outset in plan.colorbars:
+            draw_colorbar(canvas, cb, band, rect, outset, place)
+        draw_title(canvas, self, plan, place, rect)
         if self._legend is not None:
             items = _legend.entries(self._artists)
             if items:
                 box = _legend.measure(canvas, items, self._legend)
-                loc = "upper right" if self._legend.loc == "best" else self._legend.loc
-                _legend.draw(
-                    canvas,
-                    box,
-                    *_legend.place(
-                        box, loc, View(_core.Transform(), x, y, w, h, (0, 1), (0, 1)), []
-                    ),
-                )
+                at = _legend.place(canvas, box, self._legend.loc, rect, since)
+                _legend.draw(canvas, box, *at)
 
     # -- interactive export -------------------------------------------------------
 
@@ -878,6 +962,8 @@ class Axes3D(AxesBase):
             }
         return {
             "title": str(self.title) if self.title else None,
+            "title_loc": self._title_loc,
+            "letter": str(self._letter) if self._letter else None,
             "xlabel": str(self.xlabel) if self.xlabel else None,
             "ylabel": str(self.ylabel) if self.ylabel else None,
             "zlabel": str(self.zlabel) if self.zlabel else None,
@@ -891,6 +977,8 @@ class Axes3D(AxesBase):
             "theme": {
                 **dict(zip(("pane_fill", "pane_edge", "grid"), _pane_colors(th), strict=True)),
                 "text": list(th.text_color),
+                "legend_fill": list(with_alpha(th.legend_facecolor, 0.85)),
+                "legend_edge": list(th.legend_edgecolor),
                 "tick_size": th.tick_label_size,
                 "axis_size": th.axis_label_size,
                 "title_size": th.title_size,

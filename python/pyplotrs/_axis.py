@@ -48,8 +48,6 @@ class Axis:
     max_ticks: int = 7
     #: Ranges cut out of the axis (a broken axis), sorted, each ``(lo, hi)``.
     breaks: list[Range] = field(default_factory=list)
-    #: The ticks of the last drawing.
-    drawn: Ticks | None = field(default=None, repr=False, compare=False)
 
     @property
     def placed(self) -> list[float] | None:

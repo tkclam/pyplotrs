@@ -35,6 +35,11 @@ impl SceneBuilder {
         }
     }
 
+    /// What is drawn so far where drawing goes on: in the innermost open group.
+    pub fn nodes(&self) -> &[Node] {
+        self.stack.last().map_or(&self.scene.nodes, |g| &g.children)
+    }
+
     pub fn push(&mut self, node: impl Into<Node>) {
         match self.stack.last_mut() {
             Some(group) => group.children.push(node.into()),

@@ -412,10 +412,13 @@ def test_a_short_piece_of_a_broken_axis_keeps_one_label():
 def colorbar(values: list[float], **kwargs) -> tuple[pp.Figure, Ticks]:
     fig, ax = pp.subplots()
     fig.colorbar(ax.imshow([values], **kwargs))
-    fig.to_bytes("svg")
-    (spec,) = ax._colorbars
-    assert spec is not None and spec.band is not None
-    return fig, spec.band.ticks
+    return fig, colorbar_ticks(fig)
+
+
+def colorbar_ticks(fig: pp.Figure) -> Ticks:
+    (plan,), _, _ = fig._arrange(fig._render(), (0, 0, *fig.size))
+    ((_, band, _),) = plan.colorbars
+    return band.ticks
 
 
 def test_colorbar_shares_the_axis_ticks():
@@ -435,13 +438,10 @@ def test_two_slope_colorbar_has_ticks_on_both_sides(orientation):
     fig, ax = pp.subplots()
     im = ax.imshow([[-1.0, 100.0]], norm=pp.norms.TwoSlopeNorm(0))
     fig.colorbar(im, orientation=orientation)
-    fig.to_bytes("svg")
-    (spec,) = ax._colorbars
-    assert spec is not None and spec.band is not None
-    values = spec.band.ticks.values
+    values = (ticks := colorbar_ticks(fig)).values
     assert sum(v < 0 for v in values) >= 2 and sum(v > 0 for v in values) >= 2
     assert values.count(0.0) == 1
-    assert [float(v) for v in read(spec.band.ticks)] == values
+    assert [float(v) for v in read(ticks)] == values
 
 
 def test_boundary_and_custom_norms_keep_their_ticks():

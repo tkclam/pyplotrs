@@ -58,10 +58,11 @@ from .artists import (
     SpanBand,
     Text,
     View,
+    WedgeLabel,
     stars,
 )
 from .colors import RGBA, ColorLike, is_number_color, with_alpha
-from .text import Label, as_label
+from .text import Label, as_label, plain
 from .theme import Theme
 from .theme import default as DEFAULT
 
@@ -143,6 +144,8 @@ class AxesBase(_hints.Strict):
         self.theme = theme
         self.figure = figure
         self.title: Label | None = None
+        self._title_loc: Literal["left", "center", "right"] = "center"
+        self._letter: Label | None = None
         self._artists: list[Artist] = []
         self._legend: LegendSpec | None = None
         #: The axes this one is a twin of, if any.
@@ -267,6 +270,16 @@ class AxesBase(_hints.Strict):
             return self
         return next(filter(None, (inset._holder(artist) for inset, _ in self._insets)), None)
 
+    def _set_title(
+        self, title: Label | None, loc: Literal["left", "center", "right"] | None, letter: Any
+    ) -> None:
+        if title is not None:
+            self.title = as_label(title)
+        if loc is not None:
+            self._title_loc = _check.choice("title_loc", loc, ("left", "center", "right"))
+        if letter is not None:
+            self._letter = as_label(letter)
+
     def get_title(self) -> Label | None:
         return self.title
 
@@ -293,12 +306,14 @@ class Axes(AxesBase):
         self._grid: bool | None = None
         self._aspect: str = "auto"
         self._xtickrotation: float | str = "auto"
-        self._title_loc: Literal["left", "center", "right"] = "center"
+        #: The limits a pie chose, which give way to its labels when drawn.
+        self._pie_view: Range | None = None
+        #: Where the last drawing put things, which is not part of the figure.
         self._last_view: View | None = None
+        self._last_ticks: tuple[Ticks, Ticks] | None = None
 
     def __getstate__(self) -> dict[str, Any]:
-        # Where the last drawing put things is not part of the figure.
-        return {**self.__dict__, "_last_view": None}
+        return {**self.__dict__, "_last_view": None, "_last_ticks": None}
 
     # -- input handling ----------------------------------------------------------
 
@@ -983,7 +998,7 @@ class Axes(AxesBase):
                 c, s = math.cos(mid), math.sin(mid)
                 ha = "left" if c > 0.1 else "right" if c < -0.1 else "center"
                 self._add(
-                    Text(
+                    WedgeLabel(
                         1.1 * radius * c,
                         1.1 * radius * s,
                         as_label(labels[i]),
@@ -1026,7 +1041,7 @@ class Axes(AxesBase):
         pad = 1.45 if labels else 1.05
         self._frame_on = False
         self._aspect = "equal"
-        self.xaxis.limits = self.yaxis.limits = (-pad * radius, pad * radius)
+        self.xaxis.limits = self.yaxis.limits = self._pie_view = (-pad * radius, pad * radius)
         return wedges
 
     # -- fields and images ---------------------------------------------------------
@@ -1754,7 +1769,8 @@ class Axes(AxesBase):
             t_top = t_hi if top is None else scale.transform(top)
             y = scale.inverse(t_top + 0.05 * span)
         y = float(y)
-        headroom = scale.inverse(scale.transform(y) + 0.09 * span) - y
+        room = 0.02 + 0.07 * max(len(plain(label).splitlines()), 1)
+        headroom = scale.inverse(scale.transform(y) + room * span) - y
         return self._add(
             Bracket(
                 a,
@@ -1845,6 +1861,7 @@ class Axes(AxesBase):
         *,
         title: Label | None = None,
         title_loc: Literal["left", "center", "right"] | None = None,
+        letter: Label | None = None,
         xlabel: Label | None = None,
         ylabel: Label | None = None,
         xlim: Limits = _UNSET,
@@ -1891,8 +1908,9 @@ class Axes(AxesBase):
         * ``margin`` (or ``xmargin``/``ymargin``) is the autoscale padding as a
           fraction of the data span (default 0.05).
         * ``xtickrotation`` is an angle, or ``"auto"`` to rotate only when labels collide.
-        * ``title_loc="left"`` aligns the title with the plot's left edge, the
-          usual place for a panel letter: ``set(title=pp.bold("a"), title_loc="left")``.
+        * ``letter="a"`` puts a bold panel letter in the upper left corner of the
+          axes' part of the figure, where the letters of a row line up.
+        * ``title_loc="left"`` aligns the title with the plot's left edge.
         * ``frame=False`` hides spines, ticks and tick labels.
         * ``ybreak=(lo, hi)`` cuts ``lo..hi`` out of the y axis, drawing the
           rest as separate pieces with break marks on the spines (a list of
@@ -1902,10 +1920,7 @@ class Axes(AxesBase):
         Returns the axes, so calls can be chained.
         """
         host = self._host or self  # twins share one frame: title, grid, aspect
-        if title is not None:
-            host.title = as_label(title)
-        if title_loc is not None:
-            host._title_loc = _check.choice("title_loc", title_loc, ("left", "center", "right"))
+        host._set_title(title, title_loc, letter)
         for k, axis, lab, lim, scale, ticks, labels, fmt, minor, mrg, inv in (
             (
                 "x",
@@ -2057,13 +2072,14 @@ class Axes(AxesBase):
     def _drawn_ticks(self, which: str) -> Ticks:
         """The ticks of one axis as the figure shows them. How many fit depends
         on the layout, so this lays the figure out."""
-        axis = self.xaxis if which == "x" else self.yaxis
-        figure = self.figure or (self._host.figure if self._host else None)
-        axis.drawn = None
-        if figure is not None:
+        k = "xy".index(which)
+        self._last_ticks = None
+        if figure := self.figure or (self._host.figure if self._host else None):
             figure._render()
-        view = self.get_xlim() if which == "x" else self.get_ylim()
-        return axis.drawn or axis.locate_view(view, self.theme.unicode_minus)
+        if self._last_ticks is not None:
+            return self._last_ticks[k]
+        axis = (self.xaxis, self.yaxis)[k]
+        return axis.locate_view(self._views()[k], self.theme.unicode_minus)
 
     def get_xticks(self) -> list[float]:
         """The major tick positions that will be drawn."""

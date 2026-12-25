@@ -8,7 +8,7 @@ import pytest
 
 import pyplotrs as pp
 from pyplotrs import _core
-from pyplotrs.axes3d import CUBE_FILL, Camera
+from pyplotrs.axes3d import Camera
 
 from .conftest import decode_png, pixel
 from .drawn import RED, red, shapes, texts
@@ -36,28 +36,25 @@ CORNERS = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0
 VIEWS = [(30, -60), (0, -90), (0, 0), (89, -90), (-20, 135), (60, 200)]
 
 
+def cube(fig):
+    """The outline of the cube on the page: that of its three far faces."""
+    xs, ys = zip(*(p for s in shapes(fig)[:3] for p in s.points), strict=True)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 def expected(fig, elev, azim, points):
-    """Page positions: the projected cube is centered and fills its share of the plot."""
+    """Page positions, given where the cube is and that it is drawn to scale."""
     us, vs, _ = zip(*(screen(elev, azim, c) for c in CORNERS), strict=True)
-    w, h = fig.size
-    # The plot area is the page less its margins, which are equal on both sides.
-    left, top, right, bottom = page_area(fig)
-    k = CUBE_FILL * min((right - left) / (max(us) - min(us)), (bottom - top) / (max(vs) - min(vs)))
+    left, top, right, bottom = cube(fig)
+    k = (right - left) / (max(us) - min(us))
+    assert k > 0 and bottom - top == pytest.approx(k * (max(vs) - min(vs)), abs=0.01)
     cx, cy = (left + right) / 2, (top + bottom) / 2
     mid = (max(us) + min(us)) / 2, (max(vs) + min(vs)) / 2
-    assert 0 < left < right < w and 0 < top < bottom < h
     out = []
     for p in points:
         u, v, _ = screen(elev, azim, unit(p))
         out.append((cx + k * (u - mid[0]), cy - k * (v - mid[1])))
     return out
-
-
-def page_area(fig):
-    from pyplotrs.figure import OUTER
-
-    w, h = fig.size
-    return OUTER, OUTER, w - OUTER, h - OUTER
 
 
 @pytest.mark.parametrize(("elev", "azim"), VIEWS)
@@ -151,10 +148,11 @@ def test_tick_labels_name_the_limits():
     ax.set(xlabel="along", ylabel="across", zlabel="up", title="cube", **LIMITS)
     drawn = [s for s, _ in texts(fig)]
     assert {"along", "across", "up", "cube"} <= set(drawn)
-    assert {"0.0", "10.0", "100", "200"} <= set(drawn)
+    # The z axis meets the y axis at 100, where one label must do.
+    assert {"0.0", "10.0", "125", "200"} <= set(drawn)
     # At this view x grows to the right along the front, and z upward.
     at = dict(texts(fig))
-    assert at["2.5"][0] < at["10.0"][0] and at["200"][1] < at["100"][1]
+    assert at["2.5"][0] < at["10.0"][0] and at["200"][1] < at["125"][1]
 
 
 @pytest.mark.parametrize("mark", ["scatter", "line", "surface", "wireframe", "bar3d"])
@@ -310,10 +308,9 @@ def test_tick_labels_stand_outside_the_box():
         e = measure(f"along {label}", size)
         at = (x + e.width / 2, y - (e.ascent - e.depth) / 2)
         (edge,), (center,) = (expected(fig, 30, -60, [q]) for q in (p, (5, 0, 150)))
-        away = math.dist(edge, center)
-        distance = 30 if label == "z" else 26
-        want = [b + (b - a) / away * distance for a, b in zip(center, edge, strict=True)]
-        assert at == pytest.approx(want, abs=0.1), label
+        out = [b - a for a, b in zip(edge, at, strict=True)]
+        away = [b - a for a, b in zip(center, edge, strict=True)]
+        assert 10 < math.hypot(*out) < 60 and math.sumprod(out, away) > 0, label
 
 
 def test_grid_lines_run_across_the_panes_at_the_ticks():
@@ -355,3 +352,5 @@ def test_the_box_fits_a_narrow_page(size):
     drawn = sorted(s.points[0] for s in red(fig))
     want = sorted(expected(fig, 30, -60, [(0, -1, 100), (10, 1, 200)]))
     assert all(math.dist(p, q) < 0.05 for p, q in zip(drawn, want, strict=True))
+    left, top, right, bottom = cube(fig)
+    assert 0 < left < right < size[0] and 0 < top < bottom < size[1]

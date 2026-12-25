@@ -11,12 +11,11 @@ import re
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
 from . import _core
 from .colors import RGBA
-from .text import Label, Span, flatten
+from .text import Label, Span, flatten, rich
 from .theme import Theme
 
 HAlign = Literal["left", "center", "right"]
@@ -97,16 +96,38 @@ class Extent(NamedTuple):
         return self.ascent + self.depth
 
 
-@dataclass(frozen=True, slots=True)
-class _Run:
+class _Run(NamedTuple):
     text: str
     size: float
     bold: bool
     italic: bool
-    color: RGBA | None
-    bgcolor: RGBA | None
-    underline: bool
-    strike: bool
+    color: RGBA | None = None
+    bgcolor: RGBA | None = None
+    underline: bool = False
+    strike: bool = False
+
+
+class _Line(NamedTuple):
+    runs: list[_Run]
+    widths: list[float]
+    extent: Extent
+
+
+def _stack(lines: list[_Line]) -> Extent:
+    """The extent of lines set below each other: each starts where the one
+    above it ends."""
+    if len(lines) == 1:
+        return lines[0].extent
+    first, *rest = (line.extent for line in lines)
+    return Extent(
+        max(line.extent.width for line in lines),
+        first.ascent,
+        first.depth + sum(e.height for e in rest),
+    )
+
+
+_BREAK = re.compile(r"\r\n|\r|\n")
+_WORD = re.compile(r"(?:\$[^$\r\n]*\$|[^\s])+")  # math is one word, spaces and all
 
 
 _MATH_COLOR = re.compile(r"\\(textcolor|colorbox)\{([^{}]*)\}")
@@ -120,6 +141,7 @@ class Canvas:
         self.width, self.height, self.theme = width, height, theme
         self.scene = _core.Scene(width, height, list(theme.font_family), theme.math_fontset)
         self._extents: dict[tuple, Extent] = {}
+        self._typeset_plain: dict[tuple, tuple[list[_Line], Extent]] = {}
         self._metrics: dict[tuple, tuple[float, ...]] = {}
         s = self.scene
         self.path, self.segments, self.rects = s.path, s.segments, s.rects
@@ -144,7 +166,10 @@ class Canvas:
         a, d, *_ = self.font_metrics(size)
         return a, d
 
-    def _math_colors(self, s: str) -> str:
+    def _prepare(self, s: str) -> str:
+        """``s`` with theme colors resolved, and tabs (which fonts cannot draw)
+        turned into spaces."""
+        s = s.replace("\t", " ")
         if "\\textcolor" not in s and "\\colorbox" not in s:
             return s
 
@@ -176,45 +201,98 @@ class Canvas:
         self._extents[key] = ext
         return ext
 
-    def _runs(self, s: Span, size: float, bold: bool, italic: bool) -> list[_Run]:
-        runs = []
-        for text, st in flatten(s):
-            run_size = float(st["size"]) if "size" in st else size * float(st.get("scale", 1.0))
-            runs.append(
-                _Run(
-                    self._math_colors(text),
-                    run_size,
-                    bold if "weight" not in st else st["weight"] == "bold",
-                    italic if "style" not in st else st["style"] == "italic",
-                    None if st.get("color") is None else self.theme.color(st["color"]),
-                    None if st.get("bgcolor") is None else self.theme.color(st["bgcolor"]),
-                    bool(st.get("underline")),
-                    bool(st.get("strike")),
-                )
-            )
-        return runs
+    def _typeset(
+        self, s: Label, size: float, bold: bool, italic: bool
+    ) -> tuple[list[_Line], Extent]:
+        """A label's lines and its extent, remembered for plain text."""
+        if isinstance(s, Span):
+            lines = self._lines(s, size, bold, italic)
+            return lines, _stack(lines)
+        key = (s, size, bold, italic)
+        hit = self._typeset_plain.get(key)
+        if hit is None:
+            lines = self._lines(s, size, bold, italic)
+            hit = self._typeset_plain[key] = lines, _stack(lines)
+        return hit
 
-    def _layout(
-        self, s: Span, size: float, bold: bool, italic: bool
-    ) -> tuple[list[_Run], list[float], Extent]:
-        runs = self._runs(s, size, bold, italic)
-        widths, ascent, depth, pad = [], 0.0, 0.0, 0.0
-        for r in runs:
-            e = self._measure_plain(r.text, r.size, r.bold, r.italic)
-            widths.append(e.width)
-            ascent, depth = max(ascent, e.ascent), max(depth, e.depth)
-            if r.bgcolor is not None:
-                pad = max(pad, r.size * _PAD_Y)
-        return runs, widths, Extent(sum(widths), ascent + pad, depth + pad)
+    def _lines(self, s: Label, size: float, bold: bool, italic: bool) -> list[_Line]:
+        """The lines of a label, each split into runs of one style."""
+        if isinstance(s, str) and not _BREAK.search(s):
+            run = _Run(self._prepare(s), size, bold, italic)
+            e = self._measure_plain(run.text, size, bold, italic)
+            return [_Line([run], [e.width], e)]
+        lines: list[list[_Run]] = [[]]
+        for text, st in flatten(s) if isinstance(s, Span) else [(str(s), {})]:
+            run_size = float(st["size"]) if "size" in st else size * float(st.get("scale", 1.0))
+            style = (
+                run_size,
+                bold if "weight" not in st else st["weight"] == "bold",
+                italic if "style" not in st else st["style"] == "italic",
+                None if st.get("color") is None else self.theme.color(st["color"]),
+                None if st.get("bgcolor") is None else self.theme.color(st["bgcolor"]),
+                bool(st.get("underline")),
+                bool(st.get("strike")),
+            )
+            for i, part in enumerate(_BREAK.split(text)):
+                if i:
+                    lines.append([])
+                if part or i:  # an empty part still gives its line a height
+                    lines[-1].append(_Run(self._prepare(part), *style))
+        out = []
+        for runs in lines:
+            widths, ascent, depth, pad = [], 0.0, 0.0, 0.0
+            for r in runs:
+                e = self._measure_plain(r.text, r.size, r.bold, r.italic)
+                widths.append(e.width)
+                ascent, depth = max(ascent, e.ascent), max(depth, e.depth)
+                if r.bgcolor is not None:
+                    pad = max(pad, r.size * _PAD_Y)
+            if len(lines) > 1:  # keep empty lines and lines of math apart from the next
+                a, d = self.line_height(max((r.size for r in runs), default=size))
+                ascent, depth = max(ascent, a), max(depth, d)
+            out.append(_Line(runs, widths, Extent(sum(widths), ascent + pad, depth + pad)))
+        return out
 
     def measure(
         self, s: Label, size: float, weight: str = "normal", style: str = "normal"
     ) -> Extent:
-        """``(width, ascent, depth)`` of a label in points."""
-        bold, italic = weight == "bold", style == "italic"
-        if isinstance(s, Span):
-            return self._layout(s, size, bold, italic)[2]
-        return self._measure_plain(self._math_colors(str(s)), size, bold, italic)
+        """``(width, ascent, depth)`` of a label in points. The ascent is that
+        of the first line; the lines after it count as depth."""
+        return self._typeset(s, size, weight == "bold", style == "italic")[1]
+
+    def wrap(self, s: Label, width: float, size: float, weight: str = "normal") -> Label:
+        """``s`` with line breaks added between words, so that no line is
+        wider than ``width`` points unless a single word is."""
+        if self.measure(s, size, weight).width <= width:
+            return s
+        leaves = [(_BREAK.sub("\n", t), st) for t, st in flatten(s)]
+
+        def piece(start: int, end: int) -> Label:
+            """The characters ``start..end`` of the label, in their styles."""
+            parts, at = [], 0
+            for text, st in leaves:
+                if part := text[max(start - at, 0) : max(end - at, 0)]:
+                    parts.append(rich(part, **st) if st else part)
+                at += len(text)
+            return rich(*parts) if isinstance(s, Span) else "".join(map(str, parts))
+
+        lines, begin = [], 0
+        whole = "".join(text for text, _ in leaves)
+        for paragraph in _BREAK.split(whole):
+            start = end = begin
+            for word in _WORD.finditer(whole, begin, begin + len(paragraph)):
+                if (
+                    end > start
+                    and self.measure(piece(start, word.end()), size, weight).width > width
+                ):
+                    lines.append(piece(start, end))
+                    start = word.start()
+                end = word.end()
+            lines.append(piece(start, end))
+            begin += len(paragraph) + 1
+        if not isinstance(s, Span):
+            return "\n".join(map(str, lines))
+        return rich(*(p for i, line in enumerate(lines) for p in (["\n", line] if i else [line])))
 
     def text(
         self,
@@ -233,10 +311,9 @@ class Canvas:
         """Draw a label anchored at ``(x, y)``; ``rotation`` is degrees
         counter-clockwise about the anchor. Returns its extent."""
         color = self.theme.text_color if color is None else color
-        ext = self.measure(s, size, weight, style)
+        lines, ext = self._typeset(s, size, weight == "bold", style == "italic")
         if not (abs(x) <= FAR and abs(y) <= FAR):
             return ext
-        dx = {"left": 0.0, "center": -ext.width / 2, "right": -ext.width}[ha]
         dy = {
             "baseline": 0.0,
             "top": ext.ascent,
@@ -247,41 +324,44 @@ class Canvas:
             t = math.radians(rotation)
             c, s_ = math.cos(t), math.sin(t)
             with self.group((c, -s_, s_, c, x, y)):
-                self._draw_label(dx, dy, s, size, color, weight, style)
+                self._draw_lines(0.0, dy, lines, color, ha)
         else:
-            self._draw_label(x + dx, y + dy, s, size, color, weight, style)
+            self._draw_lines(x, y + dy, lines, color, ha)
         return ext
 
-    def _draw_label(
-        self, x: float, y: float, s: Label, size: float, color: RGBA, weight: str, style: str
-    ) -> None:
-        bold, italic = weight == "bold", style == "italic"
-        if not isinstance(s, Span):
-            self.scene.text(x, y, self._math_colors(str(s)), size, color, bold=bold, italic=italic)
-            return
-        runs, widths, ext = self._layout(s, size, bold, italic)
+    def _draw_lines(self, x: float, y: float, lines: list[_Line], color: RGBA, ha: HAlign) -> None:
+        """Draw ``lines`` below each other, the first with its baseline at
+        ``y``, each aligned with ``x`` by ``ha``."""
+        for i, line in enumerate(lines):
+            if i:
+                y += lines[i - 1].extent.depth + line.extent.ascent
+            w = line.extent.width
+            self._draw_line(x - {"left": 0.0, "center": w / 2, "right": w}[ha], y, line, color)
+
+    def _draw_line(self, x: float, y: float, line: _Line, color: RGBA) -> None:
         # Panels first, then glyphs, then rules, so later runs never cover
         # earlier ones.
         cursor = x
-        for r, w in zip(runs, widths, strict=True):
+        for r, w in zip(line.runs, line.widths, strict=True):
             if r.bgcolor is not None:
                 px = r.size * _PAD_X
                 self.rects(
                     [cursor - px],
-                    [y - ext.ascent],
+                    [y - line.extent.ascent],
                     [cursor + w + px],
-                    [y + ext.depth],
+                    [y + line.extent.depth],
                     fill=r.bgcolor,
                 )
             cursor += w
         cursor = x
-        for r, w in zip(runs, widths, strict=True):
-            self.scene.text(
-                cursor, y, r.text, r.size, r.color or color, bold=r.bold, italic=r.italic
-            )
+        for r, w in zip(line.runs, line.widths, strict=True):
+            if r.text:
+                self.scene.text(
+                    cursor, y, r.text, r.size, r.color or color, bold=r.bold, italic=r.italic
+                )
             cursor += w
         cursor = x
-        for r, w in zip(runs, widths, strict=True):
+        for r, w in zip(line.runs, line.widths, strict=True):
             if r.underline or r.strike:
                 _, _, uo, uw, so, sw = self.font_metrics(r.size, r.bold, r.italic)
                 for on, off, width in ((r.underline, uo, uw), (r.strike, so, sw)):

@@ -1525,6 +1525,12 @@ class Text(Artist):
 
 
 @dataclass(eq=False)
+class WedgeLabel(Text):
+    """The name of a pie wedge, just outside its rim. The layout shrinks the
+    pie, and wraps the names, until they fit in the plot."""
+
+
+@dataclass(eq=False)
 class Annotation(Text):
     """Text at ``xytext`` with an arrow pointing at ``xy`` (data coordinates)."""
 

@@ -145,10 +145,16 @@ def test_radial_labels_run_along_their_angle(name):
     ax.set(rmin=2, rmax=10, rticks=[1, 2, 5, 8, 12], rlabel_angle=60, **settings)
     drawn = {s: p for s, p in texts(fig) if not s.endswith("°")}
     assert set(drawn) == {"5", "8"}  # none at or inside the center, none past the rim
-    for s, (x, y) in drawn.items():
-        radius, angle = polar(fig, (x - 2, y))
-        assert radius == pytest.approx((float(s) - 2) / 8, abs=1e-3)
-        assert angle == pytest.approx((zero + direction * 60) % 360, abs=0.1)
+    (cx, cy, rim_radius), measure = rim(fig), fig._render().measure
+    angle = math.radians(zero + direction * 60)
+    c, s = math.cos(angle), math.sin(angle)
+    for text, (x, y) in drawn.items():
+        e = measure(text, ax.theme.tick_label_size)
+        # Its corner nearest to the center is beside the circle, 2 pt to the outside.
+        corner = x if c > 0 else x + e.width, y if s > 0 else y - e.ascent
+        r = (float(text) - 2) / 8 * rim_radius
+        want = cx + r * c + math.copysign(2, c), cy - r * s
+        assert corner == pytest.approx(want, abs=0.01)
 
 
 def test_marks_stack_by_zorder():

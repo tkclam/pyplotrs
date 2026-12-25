@@ -14,6 +14,7 @@ pub mod fonts;
 pub mod geometry;
 pub mod kernels;
 pub mod math;
+pub mod occupancy;
 mod parallel;
 pub mod render;
 pub mod resample;

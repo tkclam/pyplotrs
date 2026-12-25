@@ -11,7 +11,6 @@ import pyplotrs as pp
 from pyplotrs._canvas import Canvas
 from pyplotrs.text import flatten
 
-from .conftest import known
 from .drawn import RED, frame, page, red, shapes, texts
 from .test_output import fonts
 
@@ -170,7 +169,6 @@ def test_descriptions_use_the_plain_text():
     assert fig._description() == ("A B", "A B; y versus x")
 
 
-@known("UX-07/VIS-05")
 def test_a_newline_starts_a_line(measure):
     assert measure("Rate\n(Hz)", 10).height > 1.8 * measure("Rate", 10).height
     assert measure("Rate\n(Hz)", 10).width == pytest.approx(measure("Rate", 10).width, rel=0.05)
@@ -282,14 +280,12 @@ def test_long_categories_turn_instead_of_colliding():
     assert "matrix" not in fig.to_bytes("svg").decode()
 
 
-@known("QLT-05")
 def test_pie_labels_stay_on_the_page():
     fig, ax = pp.subplots(figsize=(240, 180))
     ax.pie([1, 1, 1], labels=["Gastrointestinal tract"] * 3)
     assert not on_page(fig)
 
 
-@known("VIS-06")
 def test_a_long_title_stays_on_the_page():
     fig, ax = pp.subplots()
     ax.set(title="a title that is much too long to fit on a single line of this small page")
