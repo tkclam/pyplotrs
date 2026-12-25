@@ -248,7 +248,9 @@ def measure_band(
     size = th.tick_label_size
     tick_out = th.tick_length if th.tick_direction == "out" else 0.0
     thick = 0.0
-    if show_ticks:
+    if show_ticks and not any(band.ticks.labels):  # the marks alone
+        thick = tick_out if band.ticks.values or band.ticks.minor else 0.0
+    elif show_ticks:
         sizes = [_label_box(canvas, s, size) for s in band.ticks.labels]
         if band.side in ("top", "bottom"):
             a, _ = canvas.line_height(size)
@@ -316,6 +318,8 @@ def draw_band(
                 )
         start = edge + sign * (max(out, 0.0) * tl + TICK_LABEL_GAP)
         for pos, label in zip(majors, band.ticks.labels, strict=False):
+            if not label:
+                continue
             width, height = _label_box(canvas, label, size)
             below = height - a  # from the first baseline down
             if side == "bottom":
@@ -472,6 +476,7 @@ class Plan(Layout):
     bottom: AxisBand
     left: AxisBand
     twins: list[tuple[Axes, AxisBand, Range]] = field(default_factory=list)
+    inner: frozenset[str] = frozenset()
     colorbar: AxisBand | None = None
     colorbar_outset: float = 0.0
 
@@ -598,9 +603,12 @@ def measure(
     width_hint: float = 200.0,
     height_hint: float = 160.0,
     room: Rooms = ANY,
+    inner: frozenset[str] = frozenset(),
 ) -> Plan:
     """Work out the space the frame needs. The hints are the size the plot is
-    expected to have; labels are fitted to ``room``."""
+    expected to have; labels are fitted to ``room``. ``inner`` names what a
+    neighbor that shares the axis already shows: any of "x ticks", "x label",
+    "y ticks" and "y label"."""
     th = canvas.theme
     minus = th.unicode_minus
     frame = ax._frame_on
@@ -611,14 +619,18 @@ def measure(
         raise ValueError("an axes with a broken axis can't have twin axes")
     xticks = _fit_pieces(canvas, ax.xaxis, xr, width_hint, True)
     yticks = _fit_pieces(canvas, ax.yaxis, yr, height_hint, False)
+    if "x ticks" in inner:
+        xticks = Ticks(xticks.values, [""] * len(xticks.values), xticks.minor)
+    if "y ticks" in inner:
+        yticks = Ticks(yticks.values, [""] * len(yticks.values), yticks.minor)
+    xlabel = None if "x label" in inner else ax.xaxis.label
+    ylabel = None if "y label" in inner else ax.yaxis.label
     rot = _x_rotation(canvas, ax, xticks, width_hint) if frame else 0.0
-    bottom = measure_band(canvas, AxisBand("bottom", xticks, ax.xaxis.label, rot), frame, room[0])
-    left = measure_band(
-        canvas, AxisBand("left", yticks, ax.yaxis.label), frame, room[1].less(taken)
-    )
+    bottom = measure_band(canvas, AxisBand("bottom", xticks, xlabel, rot), frame, room[0])
+    left = measure_band(canvas, AxisBand("left", yticks, ylabel), frame, room[1].less(taken))
     m = Margins(left=left.thickness, bottom=bottom.thickness)
 
-    plan = Plan(xr=xr, yr=yr, bottom=bottom, left=left, margins=m)
+    plan = Plan(xr=xr, yr=yr, bottom=bottom, left=left, margins=m, inner=inner)
     # Tick labels near the ends of the axis hang past the plot.
     if frame and xticks.values:
         cuts = _cuts(ax.xaxis, xr, 0.0, width_hint, True)

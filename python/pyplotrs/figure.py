@@ -37,6 +37,7 @@ DEFAULT_FIGSIZE = (250.0, 200.0)
 OUTER = 6.0  # page margin
 WSPACE = 16.0  # between one plot's frame and the next one's
 HSPACE = 14.0
+TIGHT = 8.0  # the same, where a shared axis has no labels in between
 SUPTITLE_GAP = 6.0
 LEGEND_GAP = 10.0
 MIN_PLOT = 10.0  # no plot is drawn smaller than this, whatever the page
@@ -86,6 +87,7 @@ class Figure:
         self.height_ratios = _ratios(height_ratios, self.nrows, "height_ratios")
         self.sharex, self.sharey = sharex, sharey
         self.suptitle: Label | None = None
+        self._inner_labels = False
         self._slots: list[tuple[Any, Span]] = []
         self._legend: _legend.LegendSpec | None = None
         self._legend_ncols: int | None = None
@@ -154,10 +156,14 @@ class Figure:
         self._slots.append((ax, (row, col, rowspan, colspan)))
         return ax
 
-    def set(self, *, suptitle: Label | None = None) -> Figure:
-        """Set the figure title."""
+    def set(self, *, suptitle: Label | None = None, inner_labels: bool | None = None) -> Figure:
+        """Set the figure title. Axes that share an axis with the one below
+        them (or to their left) leave its tick labels and axis label to that
+        one; ``inner_labels=True`` shows them on every axes."""
         if suptitle is not None:
             self.suptitle = as_label(suptitle)
+        if inner_labels is not None:
+            self._inner_labels = bool(inner_labels)
         return self
 
     def legend(
@@ -264,19 +270,20 @@ class Figure:
         ratios: list[float],
         before: list[float],
         after: list[float],
-        gap: float,
+        gaps: list[float],
     ) -> tuple[list[tuple[float, float]], float]:
         """``(offset, size)`` of each plot along one direction, leaving every
         track the margins its axes need; and how much longer the page must be
         for that to work (0 if it does)."""
-        spacing = before[0] + after[-1] + sum(after[i] + gap + before[i + 1] for i in range(n - 1))
+        gaps = [after[i] + gaps[i] + before[i + 1] for i in range(n - 1)]
+        spacing = before[0] + after[-1] + sum(gaps)
         avail = max(total - spacing, MIN_PLOT * n)
         missing = SMALL_PLOT * n - (total - spacing) if total - spacing < MIN_PLOT * n else 0.0
         at, out = start + before[0], []
         for i in range(n):
             size = avail * ratios[i] / sum(ratios)
             out.append((at, size))
-            at += size + (after[i] + gap + before[i + 1] if i < n - 1 else 0.0)
+            at += size + (gaps[i] if i < n - 1 else 0.0)
         return out, missing
 
     def _arrange(
@@ -292,11 +299,14 @@ class Figure:
             max((bottom - top) / self.nrows - 40.0, MIN_PLOT),
         )
 
+        inner: dict[int, frozenset[str]] = {}
+
         def measure(ax: Any, span: Span, room: _frame.Rooms, width: float = 0.0) -> Any:
             if not isinstance(ax, Axes):
                 return ax._measure(canvas, room)
             (_, _, rs, cs), (xr, yr) = span, views[id(ax)]
-            return _frame.measure(ax, canvas, xr, yr, width or hint[0] * cs, hint[1] * rs, room)
+            size = (width or hint[0] * cs, hint[1] * rs)
+            return _frame.measure(ax, canvas, xr, yr, *size, room, inner.get(id(ax), frozenset()))
 
         def tight(plan: Any, place: Place) -> bool:
             """Whether a label is longer than the room it has."""
@@ -311,6 +321,11 @@ class Figure:
             return left > before + OUTER / 2 or right > after + OUTER / 2
 
         plans = [measure(ax, span, _frame.ANY) for ax, span in self._slots]
+        inner = self._inner(plans)
+        plans = [
+            measure(ax, span, _frame.ANY) if id(ax) in inner else plan
+            for (ax, span), plan in zip(self._slots, plans, strict=True)
+        ]
         places, more = self._place(area, plans)
         # Wrapping a label takes space from the plots, which can make another
         # one too long; this settles at once in practice.
@@ -339,6 +354,48 @@ class Figure:
             )
         return plans, places, more
 
+    def _inner(self, plans: list[Any]) -> dict[int, frozenset[str]]:
+        """What each axes can leave to the one at the edge of the grid that
+        shares its axis: tick labels and an axis label that read the same."""
+        out: dict[int, frozenset[str]] = {}
+        if self._inner_labels:
+            return out
+        slots = {id(ax): (span, plan) for (ax, span), plan in zip(self._slots, plans, strict=True)}
+        for k, which in enumerate("xy"):
+            band = ("bottom", "left")[k]
+            for group in self._share_groups(which):
+                # Axes covering the same columns (for y: rows) form a stack;
+                # the bottom one (for y: the leftmost) keeps its labels.
+                stacks: dict[tuple[int, int], list[Axes]] = {}
+                for ax in group:
+                    span, _ = slots[id(ax)]
+                    stacks.setdefault((span[1 - k], span[3 - k]), []).append(ax)
+                for stack in stacks.values():
+                    outer = max(stack, key=lambda ax: slots[id(ax)][0][k] * (1, -1)[k])
+                    if not outer._frame_on:
+                        continue
+                    shown = getattr(slots[id(outer)][1], band)
+                    for ax in stack:
+                        own = getattr(slots[id(ax)][1], band)
+                        if ax is outer or own.ticks != shown.ticks:
+                            continue
+                        same = {f"{which} ticks"}
+                        if own.label == shown.label:
+                            same.add(f"{which} label")
+                        out[id(ax)] = out.get(id(ax), frozenset()) | same
+        return out
+
+    def _gaps(self, plans: list[Any], axis: int) -> list[float]:
+        """The space between neighboring rows (0) or columns (1) of plots,
+        less where no axes has tick labels in between."""
+        n, wide = ((self.nrows, HSPACE), (self.ncols, WSPACE))[axis]
+        bare: dict[int, bool] = {}  # per track: every axes leaves its labels to another
+        for (_, span), plan in zip(self._slots, plans, strict=True):
+            track = span[0] + span[2] - 1 if axis == 0 else span[1]
+            hidden = isinstance(plan, _frame.Plan) and f"{'xy'[axis]} ticks" in plan.inner
+            bare[track] = bare.get(track, True) and hidden
+        return [TIGHT if bare.get(i + axis) else wide for i in range(n - 1)]
+
     def _place(
         self, area: tuple[float, float, float, float], plans: list[Any]
     ) -> tuple[list[Place], tuple[float, float]]:
@@ -355,15 +412,17 @@ class Figure:
 
         lefts, rights = edges("left", 1, True), edges("right", 1, False)
         tops, bottoms = edges("top", 0, True), edges("bottom", 0, False)
-        for r in range(self.nrows):  # the titles of a row share a baseline
-            row = [p for (_, s), p in zip(self._slots, plans, strict=True) if s[0] == r and p.title]
-            if row:
-                tops[r] = max(tops[r], max(p.above for p in row) + max(p.title_h for p in row))
+        beside: dict[tuple[int, int], list[Any]] = {}  # titles that share a baseline
+        for (_, (r, _, rs, _)), plan in zip(self._slots, plans, strict=True):
+            if plan.title is not None:
+                beside.setdefault((r, rs), []).append(plan)
+        for (r, _), row in beside.items():
+            tops[r] = max(tops[r], max(p.above for p in row) + max(p.title_h for p in row))
         cols, more_w = self._tracks(
-            left, right - left, self.ncols, self.width_ratios, lefts, rights, WSPACE
+            left, right - left, self.ncols, self.width_ratios, lefts, rights, self._gaps(plans, 1)
         )
         rows, more_h = self._tracks(
-            top, bottom - top, self.nrows, self.height_ratios, tops, bottoms, HSPACE
+            top, bottom - top, self.nrows, self.height_ratios, tops, bottoms, self._gaps(plans, 0)
         )
         places = []
         for _, (r, c, rs, cs) in self._slots:
@@ -373,19 +432,16 @@ class Figure:
             cx, cy = x0 - lefts[c], y0 - tops[r]
             cell = (cx, cy, x1 + rights[c1] - cx, y1 + bottoms[r1] - cy)
             places.append(Place((x0, y0, x1 - x0, y1 - y0), cell))
-        self._align_titles(plans, places)
-        return places, (more_w, more_h)
-
-    def _align_titles(self, plans: list[Any], places: list[Place]) -> None:
-        """Give the titles of a row one baseline: that of the highest."""
-        highest: dict[int, float] = {}
-        rows = [span[0] for _, span in self._slots]
-        for ax, row, plan, place in zip(self.axes, rows, plans, places, strict=True):
+        # Titles beside each other take the baseline of the highest.
+        highest: dict[tuple[int, int], float] = {}
+        spans = [(r, rs) for _, (r, _, rs, _) in self._slots]
+        for ax, row, plan, place in zip(self.axes, spans, plans, places, strict=True):
             if plan.title is not None:
                 y = _frame.title_bottom(ax, plan, place.plot)
                 highest[row] = min(y, highest.get(row, y))
-        for row, place in zip(rows, places, strict=True):
+        for row, place in zip(spans, places, strict=True):
             place.title_bottom = highest.get(row)
+        return places, (more_w, more_h)
 
     def _fit_legend(
         self, canvas: Canvas, items: list[_legend.Entry], room: tuple[float, float]
@@ -727,7 +783,9 @@ def subplots(
 
     Returns ``(fig, ax)`` for one axes, ``(fig, [ax, ...])`` for a single row
     or column, and ``(fig, [[ax, ...], ...])`` otherwise. ``sharex``/``sharey``
-    (``True``, ``"row"`` or ``"col"``) give axes the same limits.
+    (``True``, ``"row"`` or ``"col"``) give axes the same limits; tick labels
+    they have in common are then only shown at the edge of the grid (see
+    ``inner_labels`` in `Figure.set`).
     ``width_ratios``/``height_ratios`` size the plots relative to each other.
     """
     fig = Figure(

@@ -109,3 +109,14 @@ def test_letters_take_styled_text():
     fig, ax = pp.subplots()
     ax.set(letter=pp.rich("a", color="C3"))
     assert corner(find(fig, "a"))[0] == 6
+
+
+def test_a_panel_spanning_rows_keeps_its_title_by_its_plot():
+    fig = pp.figure(nrows=2, ncols=2)
+    a, b, tall = fig.add_axes(0, 0), fig.add_axes(1, 0), fig.add_axes(0, 1, rowspan=2)
+    a.set(title="upper")
+    b.set(title="lower")
+    tall.imshow(np.zeros((4, 4)))
+    tall.set(title="image")
+    _, baseline = corner(find(fig, "image"))
+    assert 0 < frame(tall)[1] - baseline < 10
