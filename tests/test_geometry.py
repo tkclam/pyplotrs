@@ -364,7 +364,9 @@ def test_hatching_stays_inside_its_bar(angle):
 def test_violins_trace_their_density():
     values = [1.0, 2.0, 2.5, 4.0, 7.0]
     fig, ax = pp.subplots()
-    ax.violinplot([values, [v + 1 for v in values]], widths=0.8, bandwidth=0.5, color=RED)
+    ax.violinplot(
+        [values, [v + 1 for v in values]], positions=[1, 2], widths=0.8, bandwidth=0.5, color=RED
+    )
     bodies = [s for s in red(fig) if s.stroke]
     assert len(bodies) == 2
 
