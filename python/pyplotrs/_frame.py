@@ -565,6 +565,7 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
                     [cx] * n, gy, [cx + cw] * n, gy, color=th.grid_color, width=th.grid_width
                 )
 
+    since = canvas.scene.count()  # what the legend must keep clear of
     for _, cell_view, region in cells:
         draw_artists(canvas, ax._artists, cell_view, region)
     for twin, band, r in plan.twins:
@@ -619,12 +620,6 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
             weight=th.title_weight,
             ha=loc,
         )  # type: ignore[arg-type]
-    if ax._legend is not None:
-        everything = ax._artists + [a for t, _ in ax._twins for a in t._artists]
-        items = _legend.entries(everything)
-        if items:
-            box = _legend.measure(canvas, items, ax._legend)
-            _legend.draw(canvas, box, *_legend.place(box, ax._legend.loc, view, ax._artists))
     for inset, bounds in ax._insets:
         bx, by, bw, bh = bounds
         inset_rect = (x + bx * w, y + (1 - by - bh) * h, bw * w, bh * h)
@@ -632,6 +627,12 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
         ix, iy, iw, ih = inset_rect
         canvas.rects([ix], [iy], [ix + iw], [iy + ih], fill=th.background)
         draw(inset, canvas, measure(inset, canvas, ixr, iyr, iw, ih), inset_rect)
+    if ax._legend is not None:
+        everything = ax._artists + [a for t, _ in ax._twins for a in t._artists]
+        items = _legend.entries(everything)
+        if items:
+            box = _legend.measure(canvas, items, ax._legend)
+            _legend.draw(canvas, box, *_legend.place(canvas, box, ax._legend.loc, rect, since))
     ax._last_view = view
     return view
 

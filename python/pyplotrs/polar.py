@@ -254,6 +254,7 @@ class PolarAxes(AxesBase):
             width=th.spine_width,
         )
 
+        since = canvas.scene.count()  # what the legend must keep clear of
         for m in self._marks:
             xs, ys = [], []
             art = m.artist
@@ -298,6 +299,5 @@ class PolarAxes(AxesBase):
             items = _legend.entries(self._artists)
             if items:
                 box = _legend.measure(canvas, items, self._legend)
-                loc = "upper right" if self._legend.loc == "best" else self._legend.loc
-                full = View(tf, x, y, w, h, (0, 1), (0, 1))
-                _legend.draw(canvas, box, *_legend.place(box, loc, full, []))
+                at = _legend.place(canvas, box, self._legend.loc, rect, since)
+                _legend.draw(canvas, box, *at)

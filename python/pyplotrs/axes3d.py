@@ -722,6 +722,7 @@ class Axes3D(AxesBase):
                         color = part.colors[k] if part.colors else part.color
                         xy = ([p[0] for p in q], [p[1] for p in q], color)
                         prims.append((sum(p[2] for p in q) / len(q), key, xy))
+        since = canvas.scene.count()  # what the legend must keep clear of
         prims.sort(key=lambda p: p[0])
         batch = _Batcher(canvas)
         for _, key, item in prims:
@@ -779,14 +780,8 @@ class Axes3D(AxesBase):
             items = _legend.entries(self._artists)
             if items:
                 box = _legend.measure(canvas, items, self._legend)
-                loc = "upper right" if self._legend.loc == "best" else self._legend.loc
-                _legend.draw(
-                    canvas,
-                    box,
-                    *_legend.place(
-                        box, loc, View(_core.Transform(), x, y, w, h, (0, 1), (0, 1)), []
-                    ),
-                )
+                at = _legend.place(canvas, box, self._legend.loc, rect, since)
+                _legend.draw(canvas, box, *at)
 
     # -- interactive export -------------------------------------------------------
 
