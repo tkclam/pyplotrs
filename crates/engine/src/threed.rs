@@ -1,6 +1,12 @@
 //! Orthographic camera and batch vertex projection for 3D axes. 3D marks are
 //! projected to ordinary 2D shapes, so every backend draws them as usual.
 
+use kurbo::Point;
+
+use crate::draw::{Paint, SceneBuilder, markers, polygons, segments};
+use crate::geometry::Transform;
+use crate::scene::{Color, Stroke};
+
 /// A 3D point.
 pub type Vec3 = (f64, f64, f64);
 
@@ -91,30 +97,108 @@ impl Frame {
     }
 }
 
-/// Project `n` data-space vertices to device space in one pass.
-///
-/// Returns `(device_x, device_y, depth)`, each of length `n`. `depth` is in
-/// eye space and is only ever compared, never drawn, so it stays unscaled.
-pub fn project_batch(
-    xs: &[f64],
-    ys: &[f64],
-    zs: &[f64],
-    cam: &Camera3D,
-    frame: &Frame,
-) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-    let n = xs.len().min(ys.len()).min(zs.len());
-    let mut dx = Vec::with_capacity(n);
-    let mut dy = Vec::with_capacity(n);
-    let mut dz = Vec::with_capacity(n);
-    for i in 0..n {
-        let p = frame.normalize_point(xs[i], ys[i], zs[i]);
-        let (sx, sy, depth) = cam.view(p);
-        let (px, py) = frame.to_device(sx, sy);
-        dx.push(px);
-        dy.push(py);
-        dz.push(depth);
+/// Points, segments or faces that look alike, each given by the vertices it joins.
+pub struct Part {
+    pub xs: Vec<f64>,
+    pub ys: Vec<f64>,
+    pub zs: Vec<f64>,
+    pub items: Vec<Vec<u32>>,
+    pub look: Look,
+}
+
+pub enum Look {
+    Points {
+        marker: String,
+        size: f64,
+        fill: Color,
+        edge: Option<Stroke>,
+    },
+    /// Item after item, dashes run on.
+    Segments(Stroke),
+    /// `fills` holds four bytes a face.
+    Faces {
+        fills: Vec<u8>,
+        edge: Option<Stroke>,
+    },
+}
+
+/// Draw `parts` as `cam` sees them, whatever is furthest away first. What is
+/// equally far keeps its order.
+pub fn draw(out: &mut SceneBuilder, parts: &[Part], cam: &Camera3D, frame: &Frame) {
+    // The vertices of each part on the page, and how far into a dashed line its
+    // items start.
+    let mut pages: Vec<(Vec<Point>, Vec<f64>)> = Vec::new();
+    let mut order: Vec<(f64, usize, usize)> = Vec::new();
+    for (k, part) in parts.iter().enumerate() {
+        let vertices = part.xs.iter().zip(&part.ys).zip(&part.zs);
+        let (points, depths): (Vec<Point>, Vec<f64>) = vertices
+            .map(|((&x, &y), &z)| {
+                let (sx, sy, depth) = cam.view(frame.normalize_point(x, y, z));
+                (Point::from(frame.to_device(sx, sy)), depth)
+            })
+            .unzip();
+        let (mut starts, mut along) = (Vec::new(), 0.0);
+        for (i, item) in part.items.iter().enumerate() {
+            let sum: f64 = item.iter().map(|&v| depths[v as usize]).sum();
+            order.push((sum / item.len() as f64, k, i));
+            if let (Look::Segments(_), &[a, b]) = (&part.look, &item[..]) {
+                starts.push(along);
+                along += points[a as usize].distance(points[b as usize]);
+            }
+        }
+        pages.push((points, starts));
     }
-    (dx, dy, dz)
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let page = Transform::IDENTITY;
+    for run in order.chunk_by(|a, b| a.1 == b.1) {
+        let (part, (points, starts)) = (&parts[run[0].1], &pages[run[0].1]);
+        let items = || run.iter().map(|&(_, _, i)| &part.items[i]);
+        // Vertex `nth` of every item, or all of them in a row.
+        let column = |nth: usize| -> (Vec<f64>, Vec<f64>) {
+            let at = |item: &Vec<u32>| points[item[nth] as usize].into();
+            items().map(at).unzip()
+        };
+        match &part.look {
+            Look::Points {
+                marker,
+                size,
+                fill,
+                edge,
+            } => {
+                let (xs, ys) = column(0);
+                let fill = Some(*fill);
+                out.push(markers(
+                    &xs,
+                    &ys,
+                    &page,
+                    marker,
+                    *size,
+                    fill,
+                    &[],
+                    edge.clone(),
+                ));
+            }
+            Look::Segments(stroke) => {
+                let ((x0, y0), (x1, y1)) = (column(0), column(1));
+                let along: Vec<f64> = run.iter().map(|&(_, _, i)| starts[i]).collect();
+                segments(out, &x0, &y0, &x1, &y1, &page, stroke, &along);
+            }
+            Look::Faces { fills, edge } => {
+                let corners = items().flatten().map(|&v| points[v as usize].into());
+                let (xs, ys): (Vec<f64>, Vec<f64>) = corners.unzip();
+                let counts: Vec<u32> = items().map(|item| item.len() as u32).collect();
+                let colors = run.iter().flat_map(|&(_, _, i)| &fills[4 * i..4 * i + 4]);
+                let colors: Vec<u8> = colors.copied().collect();
+                let paint = Paint {
+                    fill: None,
+                    stroke: edge.clone(),
+                };
+                let sealed = edge.is_none();
+                polygons(out, &xs, &ys, &counts, &page, &paint, &colors, sealed);
+            }
+        }
+    }
 }
 
 /// The 8 corners of the normalized unit cube, used to fit the projection into
@@ -151,6 +235,8 @@ pub fn cube_screen_bbox(cam: &Camera3D) -> (f64, f64, f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::{Node, PathNode};
+    use kurbo::Shape;
 
     fn approx(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9, "{a} != {b}");
@@ -228,33 +314,56 @@ mod tests {
     }
 
     #[test]
-    fn batch_matches_point_by_point() {
-        let cam = Camera3D::new(30.0, -60.0);
+    fn the_furthest_comes_first_and_a_dashed_line_keeps_its_pattern() {
+        // Seen from +x: depth is x, and y runs to the right.
+        let cam = Camera3D::new(0.0, 0.0);
         let frame = Frame {
             xmin: 0.0,
-            xspan: 2.0,
+            xspan: 1.0,
             ymin: 0.0,
-            yspan: 2.0,
+            yspan: 1.0,
             zmin: 0.0,
-            zspan: 2.0,
-            ccx: 50.0,
-            ccy: 40.0,
-            scx: 0.1,
-            scy: 0.2,
-            scale: 30.0,
+            zspan: 1.0,
+            ccx: 0.0,
+            ccy: 0.0,
+            scx: -0.5,
+            scy: -0.5,
+            scale: 100.0,
         };
-        let xs = [0.0, 1.0, 2.0];
-        let ys = [2.0, 1.0, 0.0];
-        let zs = [1.0, 0.0, 2.0];
-        let (dx, dy, dz) = project_batch(&xs, &ys, &zs, &cam, &frame);
-        for i in 0..3 {
-            let p = frame.normalize_point(xs[i], ys[i], zs[i]);
-            let (sx, sy, d) = cam.view(p);
-            let (ex, ey) = frame.to_device(sx, sy);
-            approx(dx[i], ex);
-            approx(dy[i], ey);
-            approx(dz[i], d);
-        }
+        let line = Part {
+            xs: vec![0.9, 0.7, 0.1],
+            ys: vec![0.0, 0.1, 0.3],
+            zs: vec![0.0; 3],
+            items: vec![vec![0, 1], vec![1, 2]],
+            look: Look::Segments(Stroke {
+                dash: Some(vec![12.0, 100.0]),
+                ..Stroke::default()
+            }),
+        };
+        let dot = Part {
+            xs: vec![0.6],
+            ys: vec![0.5],
+            zs: vec![0.5],
+            items: vec![vec![0]],
+            look: Look::Points {
+                marker: "o".into(),
+                size: 4.0,
+                fill: Color::BLACK,
+                edge: None,
+            },
+        };
+        let mut out = SceneBuilder::new(100.0, 100.0);
+        draw(&mut out, &[line, dot], &cam, &frame);
+        let [Node::Path(far), Node::Markers(dot), Node::Path(near)] = out.nodes() else {
+            panic!("{:?}", out.nodes());
+        };
+        // The dash is 12 points long: 10 in the near part and 2 in the far one.
+        let ends = |p: &PathNode| (p.geometry.bounding_box().x0, p.geometry.bounding_box().x1);
+        approx(ends(near).1 - ends(near).0, 10.0);
+        approx(ends(far).0, 10.0);
+        approx(ends(far).1, 12.0);
+        approx(dot.positions[0].x, 50.0);
+        approx(dot.positions[0].y, -50.0);
     }
 
     #[test]

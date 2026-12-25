@@ -86,18 +86,11 @@ def test_points_are_projected_onto_the_page(mark, elev, azim):
     assert len(got) == len(pairs)
 
 
-def test_the_batch_projection_agrees_with_the_camera():
-    frame = (0.0, 2.0, -1.0, 4.0, 0.0, 1.0, 120.0, 90.0, 0.05, -0.1, 44.0)
-    xs, ys, zs = [0.0, 1.0, 2.0, 0.5], [-1.0, 0.0, 3.0, 1.0], [0.0, 0.5, 1.0, 0.25]
+def test_the_cube_seen_by_the_camera_has_the_bounds_the_engine_gives():
     for elev, azim in VIEWS:
         cam = Camera(elev, azim)
-        got = zip(*_core.project3d(xs, ys, zs, elev, azim, frame), strict=True)
-        for p, x, y, z in zip(got, xs, ys, zs, strict=True):
-            u, v, depth = cam.view((x / 2 - 0.5, (y + 1) / 4 - 0.5, z - 0.5))
-            assert p == pytest.approx((120 + (u - 0.05) * 44, 90 - (v + 0.1) * 44, depth))
         us, vs, _ = zip(*map(cam.view, CORNERS), strict=True)
         assert _core.cube_bounds(elev, azim) == pytest.approx((min(us), max(us), min(vs), max(vs)))
-    assert [list(c) for c in _core.project3d([], [], [], 30, -60, frame)] == [[], [], []]
 
 
 def test_surface_cells_join_their_corners():

@@ -206,6 +206,10 @@ class _Pieces:
     marker: str | None = None
     size: float = 0.0
 
+    @property
+    def dash(self) -> list[float] | None:
+        return dash(self.linestyle, self.width) if self.kind == "seg" else None
+
 
 def _cut_polygon(pts: list[Vec3], box: Box) -> list[Vec3]:
     """A planar polygon cut to the box, one side at a time."""
@@ -300,7 +304,8 @@ def _pieces(m: Mark3D, box: Box) -> list[_Pieces]:
         ]
         colors = None
         if m.cmap is not None:
-            mean = data.f64([sum(m.zs[i] for i in f) / 4 for f in faces])
+            z = m.zs
+            mean = data.f64([(z[a] + z[b] + z[c] + z[d]) / 4 for a, b, c, d in faces])
             rgba = m.norm.colors(mean, m.cmap, m.alpha)
             colors = list(zip(*[iter(rgba)] * 4, strict=True))
         out = [_Pieces("poly", cols, faces, m.color, colors)]
@@ -329,53 +334,6 @@ def _pieces(m: Mark3D, box: Box) -> list[_Pieces]:
             _Pieces("pt", both, [(n + i,) for i in range(n)], m.color, marker="o", size=3.0),
         ]
     return [_cut(p, box) for p in out]
-
-
-class _Batcher:
-    """Draws depth-sorted primitives, merging runs with the same style into one
-    engine call."""
-
-    def __init__(self, canvas: Canvas) -> None:
-        self.canvas = canvas
-        self.key: Any = None
-        self.buf: list[Any] = []
-
-    def add(self, key: tuple, item: Any) -> None:
-        if key != self.key:
-            self.flush()
-            self.key = key
-        self.buf.append(item)
-
-    def flush(self) -> None:
-        if not self.buf:
-            return
-        kind, *style = self.key
-        c, buf = self.canvas, self.buf
-        if kind == "poly":
-            edge, width = style
-            xs = [v for item in buf for v in item[0]]
-            ys = [v for item in buf for v in item[1]]
-            fills = b"".join(bytes(item[2]) for item in buf)
-            counts = [len(item[0]) for item in buf]
-            c.polygons(xs, ys, counts, fills=fills, stroke=edge, width=width, sealed=edge is None)
-        elif kind == "seg":
-            color, width, ls = style
-            x0, y0, x1, y1, along = (list(col) for col in zip(*buf, strict=True))
-            pattern = dash(ls, width)
-            c.segments(
-                x0, y0, x1, y1, color=color, width=width, dash=pattern, phase=along, cap="round"
-            )
-        else:
-            marker, size, fill, edge = style
-            c.markers(
-                [p[0] for p in buf],
-                [p[1] for p in buf],
-                marker=marker,
-                size=size,
-                fill=fill,
-                edge=edge,
-            )
-        self.buf = []
 
 
 def _place(v: float, lo: float, span: float) -> float:
@@ -849,10 +807,6 @@ class Axes3D(AxesBase):
             sx, sy, d = cam.view(p)
             return ccx + (sx - scx) * scale, ccy - (sy - scy) * scale, d
 
-        def project(xs: Any, ys: Any, zs: Any) -> list[tuple[float, float, float]]:
-            px, py, pd = _core.project3d(xs, ys, zs, self.elev, self.azim, frame)
-            return list(zip(px, py, pd, strict=True))
-
         xb, yb, zb = cam.back()
 
         pane_fill, pane_edge, grid = _pane_colors(canvas.theme)
@@ -894,34 +848,10 @@ class Axes3D(AxesBase):
             + [((-0.5, yb, t), (0.5, yb, t)) for t, _ in zt],
         )
 
-        prims: list[tuple[float, tuple, Any]] = []
-        for m in sorted(self._artists, key=lambda a: a.zorder):
-            assert isinstance(m, Mark3D)
-            for part in _pieces(m, self._box()):
-                pts = project(*part.cols)
-                if part.kind == "pt":
-                    key = ("pt", part.marker, part.size, part.color, part.edge)
-                    prims += [(pts[i][2], key, pts[i]) for (i,) in part.items]
-                elif part.kind == "seg":
-                    key = ("seg", part.color, part.width, part.linestyle)
-                    along = 0.0  # the segments are drawn out of order, so each knows its place
-                    for i, j in part.items:
-                        a, b = pts[i], pts[j]
-                        prims.append(((a[2] + b[2]) / 2, key, (*a[:2], *b[:2], along)))
-                        along += math.dist(a[:2], b[:2])
-                else:
-                    key = ("poly", part.edge, part.width)
-                    for k, item in enumerate(part.items):
-                        q = [pts[i] for i in item]
-                        color = part.colors[k] if part.colors else part.color
-                        xy = ([p[0] for p in q], [p[1] for p in q], color)
-                        prims.append((sum(p[2] for p in q) / len(q), key, xy))
         since = canvas.scene.count()  # what the legend must keep clear of
-        prims.sort(key=lambda p: p[0])
-        batch = _Batcher(canvas)
-        for _, key, item in prims:
-            batch.add(key, item)
-        batch.flush()
+        marks = sorted(self._artists, key=lambda a: a.zorder)
+        parts = [part for m in marks for part in _pieces(m, self._box())]  # type: ignore[arg-type]
+        canvas.scene.solids(parts, self.elev, self.azim, frame)
 
         for t in letters:
             left, top, wide, high = t.box
@@ -988,7 +918,7 @@ class Axes3D(AxesBase):
                 "colors": part.colors,
                 "edge": part.edge,
                 "width": part.width,
-                "dash": dash(part.linestyle, part.width),
+                "dash": part.dash,
                 "marker": part.marker,
                 "size": part.size,
             }

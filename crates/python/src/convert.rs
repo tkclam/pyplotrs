@@ -10,6 +10,7 @@ use pyplotrs_engine::geometry::{self, MARGIN, Scale};
 use pyplotrs_engine::kernels::{self, ColorMapper, Norm};
 use pyplotrs_engine::kurbo::Rect;
 use pyplotrs_engine::scene::{Color, LineCap, LineJoin, Stroke};
+use pyplotrs_engine::threed;
 
 /// A column of floats. Anything exporting a 1-D contiguous float64 buffer
 /// (NumPy arrays, `array.array("d")`) is copied in at memcpy speed; other
@@ -183,6 +184,75 @@ pub fn marker(name: &str) -> PyResult<&str> {
             "unknown marker {name:?}; expected one of {:?}",
             geometry::MARKERS
         )))
+    }
+}
+
+/// Part of a 3D mark, as the `_Pieces` of `axes3d.py` hold it.
+#[derive(FromPyObject)]
+pub struct Pieces {
+    kind: String,
+    cols: (F64s, F64s, F64s),
+    items: Vec<Vec<u32>>,
+    color: Rgba,
+    colors: Option<Vec<Rgba>>,
+    edge: Option<Rgba>,
+    width: f64,
+    dash: Option<Vec<f32>>,
+    marker: Option<String>,
+    size: f64,
+}
+
+impl Pieces {
+    pub fn part(mut self) -> PyResult<threed::Part> {
+        let n = self
+            .cols
+            .0
+            .len()
+            .min(self.cols.1.len())
+            .min(self.cols.2.len());
+        let least = match &self.kind[..] {
+            "pt" => 1,
+            "seg" => 2,
+            _ => 3,
+        };
+        let fits = |item: &Vec<u32>| item.len() >= least && item.iter().all(|&v| (v as usize) < n);
+        if !self.items.iter().all(fits) {
+            return Err(PyValueError::new_err("an item lacks some of its vertices"));
+        }
+        let look = match &self.kind[..] {
+            "pt" => threed::Look::Points {
+                marker: marker(self.marker.as_deref().unwrap_or("o"))?.to_string(),
+                size: size("marker size", self.size)?,
+                fill: color(self.color),
+                edge: stroke(self.edge, 1.0, None, "round", "round")?,
+            },
+            "seg" => {
+                let line = stroke(Some(self.color), self.width, self.dash, "round", "miter")?;
+                if line.is_none() {
+                    self.items.clear();
+                }
+                threed::Look::Segments(line.unwrap_or_default())
+            }
+            _ => {
+                let one = vec![self.color; self.items.len()];
+                let colors = self.colors.unwrap_or(one);
+                if colors.len() != self.items.len() {
+                    return Err(PyValueError::new_err("each face needs a color"));
+                }
+                threed::Look::Faces {
+                    fills: colors.iter().flat_map(|c| [c.0, c.1, c.2, c.3]).collect(),
+                    edge: stroke(self.edge, self.width, None, "butt", "round")?,
+                }
+            }
+        };
+        let (xs, ys, zs) = self.cols;
+        Ok(threed::Part {
+            xs: xs.0,
+            ys: ys.0,
+            zs: zs.0,
+            items: self.items,
+            look,
+        })
     }
 }
 

@@ -17,9 +17,11 @@ use pyplotrs_engine::render::{self, pdf, raster, svg};
 use pyplotrs_engine::resample::VECTOR_IMAGE_PPI;
 use pyplotrs_engine::scene::{self as ir, PathNode};
 use pyplotrs_engine::text;
+use pyplotrs_engine::threed;
 
 use crate::convert::{
-    Bytes, F64s, Rgba, Transform, Xywh, color, mapper, page, rect, stroke, transform, value_err,
+    Bytes, F64s, Pieces, Rgba, Transform, Xywh, color, mapper, page, rect, stroke, transform,
+    value_err,
 };
 
 /// A figure being drawn: device coordinates are points, y down.
@@ -323,6 +325,38 @@ impl Scene {
         let (tf, fill) = (transform(tf), fill.map(color));
         let node = py.detach(|| draw::markers(&xs, &ys, &tf, marker, size, fill, &fills, edge));
         self.builder.push(node);
+        Ok(())
+    }
+
+    /// The `parts` of 3D marks seen from `(elev, azim)` degrees, furthest first.
+    /// `frame` is `(xmin, xspan, ymin, yspan, zmin, zspan, cx, cy, sx, sy, scale)`.
+    #[allow(clippy::type_complexity)]
+    fn solids(
+        &mut self,
+        py: Python<'_>,
+        parts: Vec<Pieces>,
+        elev: f64,
+        azim: f64,
+        frame: (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64),
+    ) -> PyResult<()> {
+        let parts = parts.into_iter().map(Pieces::part);
+        let parts = parts.collect::<PyResult<Vec<_>>>()?;
+        let (xmin, xspan, ymin, yspan, zmin, zspan, ccx, ccy, scx, scy, scale) = frame;
+        let frame = threed::Frame {
+            xmin,
+            xspan,
+            ymin,
+            yspan,
+            zmin,
+            zspan,
+            ccx,
+            ccy,
+            scx,
+            scy,
+            scale,
+        };
+        let (out, cam) = (&mut self.builder, threed::Camera3D::new(elev, azim));
+        py.detach(|| threed::draw(out, &parts, &cam, &frame));
         Ok(())
     }
 

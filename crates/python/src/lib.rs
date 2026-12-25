@@ -266,35 +266,6 @@ fn palette_names() -> Vec<&'static str> {
     color::list_palettes()
 }
 
-/// Device `(xs, ys, depths)` for 3D points seen from `(elev, azim)` degrees.
-/// `frame` is `(xmin, xspan, ymin, yspan, zmin, zspan, cx, cy, sx, sy, scale)`.
-#[pyfunction]
-#[allow(clippy::type_complexity)]
-fn project3d(
-    xs: F64s,
-    ys: F64s,
-    zs: F64s,
-    elev: f64,
-    azim: f64,
-    frame: (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64),
-) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-    let (xmin, xspan, ymin, yspan, zmin, zspan, ccx, ccy, scx, scy, scale) = frame;
-    let frame = threed::Frame {
-        xmin,
-        xspan,
-        ymin,
-        yspan,
-        zmin,
-        zspan,
-        ccx,
-        ccy,
-        scx,
-        scy,
-        scale,
-    };
-    threed::project_batch(&xs, &ys, &zs, &threed::Camera3D::new(elev, azim), &frame)
-}
-
 /// Screen-space `(xmin, xmax, ymin, ymax)` of the unit cube seen from
 /// `(elev, azim)` degrees.
 #[pyfunction]
@@ -395,7 +366,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(palette, m)?)?;
     m.add_function(wrap_pyfunction!(colormap_names, m)?)?;
     m.add_function(wrap_pyfunction!(palette_names, m)?)?;
-    m.add_function(wrap_pyfunction!(project3d, m)?)?;
     m.add_function(wrap_pyfunction!(cube_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(font_families, m)?)?;
     m.add_function(wrap_pyfunction!(visual_runs, m)?)?;
