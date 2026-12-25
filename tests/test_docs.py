@@ -24,15 +24,15 @@ def namespace() -> dict:
     x = np.linspace(0.5, 9.5, 40)
     X, Y = np.meshgrid(x, x)
     fig, ax = pp.subplots()
-    ax3 = pp.subplots(projection="3d")[1]
+    axp, ax3 = pp.subplots(projection="polar")[1], pp.subplots(projection="3d")[1]
     z = np.exp(-((X - 5) ** 2 + (Y - 5) ** 2) / 9)
     a, b, c = (rng.normal(m, 1, 30) for m in (1, 2, 3))
     return {
-        "pp": pp, "np": np, "fig": fig, "ax": ax, "ax3": ax3, "axs": pp.subplots(2, 2)[1],
+        "pp": pp, "np": np, "fig": fig, "ax": ax, "ax3": ax3, "axp": axp, "axs": pp.subplots(2, 2)[1],
         "x": x, "y": 2 + np.sin(x), "t": x, "v": np.cos(x), "e": [0.1, 0.2, 0.3],
         "z": z, "X": X, "Y": Y, "Z": z, "im": ax.imshow(z), "a": a, "b": b,
         "control": a, "drug_a": b, "drug_b": c, "names": ["a", "b", "c"], "h": [1, 2, 3],
-        "theta": x, "r": x, "anomaly": z - 0.5,
+        "theta": x, "r": x, "anomaly": z - 0.5, "f": lambda i: fig,
     }  # fmt: skip
 
 
@@ -112,7 +112,9 @@ def translations(page: str) -> list[str]:
     return [code for row in rows for code in re.findall(r"`([^`]+)`", row)]
 
 
-@pytest.mark.parametrize("code", translations("migrating-from-matplotlib.md"))
+@pytest.mark.parametrize(
+    "code", translations("migrating-from-matplotlib.md") + translations("changelog.md")
+)
 def test_every_translation_runs(code, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     exec(code, namespace())

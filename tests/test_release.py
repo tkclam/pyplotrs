@@ -139,3 +139,8 @@ def test_every_linked_crate_has_its_license_text():
     files = project()["project"]["license-files"]
     assert "THIRD-PARTY-NOTICES.md" in files
     assert [f for f in files if not list(ROOT.glob(f))] == []
+
+
+def test_the_changelog_covers_this_version():
+    first = re.search(r"^## (.*)$", read("docs/changelog.md"), flags=re.M)
+    assert first and first[1].split()[0] == pp.__version__  # nothing above it, such as Unreleased
