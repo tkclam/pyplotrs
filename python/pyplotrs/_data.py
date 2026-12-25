@@ -273,39 +273,11 @@ def union(
 # -- statistics ------------------------------------------------------------------
 
 
-def quantile(sorted_vals: Sequence[float], q: float) -> float:
-    """Linearly interpolated quantile of sorted values."""
-    pos = q * (len(sorted_vals) - 1)
-    lo = math.floor(pos)
-    hi = min(lo + 1, len(sorted_vals) - 1)
-    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
-
-
 def boxstats(values: Any, whis: float = 1.5) -> dict[str, Any]:
     """Quartiles, median, whisker ends (furthest points within ``whis`` IQRs)
     and the outliers beyond them."""
-    s = sorted(v for v in f64(values) if math.isfinite(v))
-    if not s:
-        return {
-            "q1": math.nan,
-            "med": math.nan,
-            "q3": math.nan,
-            "lo": math.nan,
-            "hi": math.nan,
-            "fliers": [],
-        }
-    q1, med, q3 = quantile(s, 0.25), quantile(s, 0.5), quantile(s, 0.75)
-    lo_fence, hi_fence = q1 - whis * (q3 - q1), q3 + whis * (q3 - q1)
-    inside = [v for v in s if lo_fence <= v <= hi_fence]
-    return {
-        "q1": q1,
-        "med": med,
-        "q3": q3,
-        # The whiskers never end inside the box, even if no data lie outside it.
-        "lo": min(inside[0], q1) if inside else q1,
-        "hi": max(inside[-1], q3) if inside else q3,
-        "fliers": [v for v in s if v < lo_fence or v > hi_fence],
-    }
+    q1, med, q3, lo, hi, fliers = _core.box_stats(f64(values), whis) or (*[math.nan] * 5, [])
+    return {"q1": q1, "med": med, "q3": q3, "lo": lo, "hi": hi, "fliers": fliers}
 
 
 def steps(xs: Sequence[float], ys: Sequence[float], where: str) -> tuple[list[float], list[float]]:

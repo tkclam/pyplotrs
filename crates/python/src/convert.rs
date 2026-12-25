@@ -1,13 +1,13 @@
 //! Argument conversion between Python and the engine.
 
-use pyo3::buffer::PyBuffer;
+use pyo3::buffer::{PyBuffer, ReadOnlyCell};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use pyplotrs_engine::fields::Page;
 use pyplotrs_engine::geometry::{self, MARGIN, Scale};
-use pyplotrs_engine::kernels::{ColorMapper, Norm};
+use pyplotrs_engine::kernels::{self, ColorMapper, Norm};
 use pyplotrs_engine::kurbo::Rect;
 use pyplotrs_engine::scene::{Color, LineCap, LineJoin, Stroke};
 
@@ -35,6 +35,64 @@ impl<'a, 'py> FromPyObject<'a, 'py> for F64s {
         }
         Ok(F64s(obj.extract()?))
     }
+}
+
+/// A column of floats to look through while holding the GIL, which takes no copy
+/// of one that exports a buffer.
+pub enum Column {
+    Shared(PyBuffer<f64>),
+    Own(Vec<f64>),
+}
+
+impl Column {
+    fn shared<'a>(&'a self, py: Python<'a>) -> Option<&'a [ReadOnlyCell<f64>]> {
+        match self {
+            Column::Shared(buf) => buf.as_slice(py),
+            Column::Own(_) => None,
+        }
+    }
+
+    fn copied(&self, py: Python<'_>) -> PyResult<Vec<f64>> {
+        match self {
+            Column::Shared(buf) => buf.to_vec(py),
+            Column::Own(v) => Ok(v.clone()),
+        }
+    }
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for Column {
+    type Error = PyErr;
+
+    fn extract(obj: pyo3::Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        match PyBuffer::<f64>::get(&obj) {
+            Ok(buf) if buf.dimensions() == 1 && buf.is_c_contiguous() => Ok(Column::Shared(buf)),
+            _ => Ok(Column::Own(obj.extract()?)),
+        }
+    }
+}
+
+/// [`kernels::ranges`] over the values that `scales` can place.
+pub fn ranges<const N: usize>(
+    py: Python<'_>,
+    columns: [&Column; N],
+    scales: [Scale; N],
+) -> PyResult<Option<[(f64, f64); N]>> {
+    let domains = scales.map(Scale::domain);
+    let shared = columns.map(|c| c.shared(py));
+    if shared.iter().all(Option::is_some) {
+        let cells = shared.map(Option::unwrap_or_default);
+        return Ok(kernels::ranges(cells, ReadOnlyCell::get, domains));
+    }
+    let own = columns.map(|c| c.copied(py));
+    if let Some(e) = own.iter().find_map(|c| c.as_ref().err()) {
+        return Err(e.clone_ref(py));
+    }
+    let own = own.map(Result::unwrap_or_default);
+    Ok(kernels::ranges(
+        own.each_ref().map(|c| &c[..]),
+        |v| *v,
+        domains,
+    ))
 }
 
 /// Raw bytes from `bytes`, `bytearray` or any byte buffer.

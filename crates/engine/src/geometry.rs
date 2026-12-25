@@ -39,6 +39,15 @@ impl Scale {
         })
     }
 
+    /// The ends of the open interval of values that the scale can place.
+    pub fn domain(self) -> (f64, f64) {
+        match self {
+            Scale::Linear | Scale::Symlog(_) => (f64::NEG_INFINITY, f64::INFINITY),
+            Scale::Log => (0.0, f64::INFINITY),
+            Scale::Logit => (0.0, 1.0),
+        }
+    }
+
     #[inline]
     pub fn apply(self, v: f64) -> f64 {
         match self {

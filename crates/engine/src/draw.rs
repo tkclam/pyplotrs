@@ -489,6 +489,131 @@ pub fn polygons(
     }
 }
 
+/// The two sides of a band on the page, with fewer vertices where they are dense.
+///
+/// A line may go to its extremes and on, as its width covers the rest. An area
+/// may not: an edge with rare spikes would come out as dark as one that is up
+/// half of the time. So where many points share a [`COLUMN`], both sides are put
+/// in order of size there, which moves nothing further than that and leaves as
+/// much of every height covered as before. A few points then trace them.
+struct Sides {
+    swap: bool,
+    lo: Vec<Point>,
+    hi: Vec<Point>,
+    /// The points of the open column: where along the band, and its two sides.
+    column: Vec<(f64, f64, f64)>,
+    /// Whether the sides are to rise in the next column put in order.
+    rise: bool,
+}
+
+/// The width in points of the parts in which a band's sides may be reordered.
+const COLUMN: f64 = 0.2;
+/// Up to this many points in one stay as they are.
+const FEW: usize = 16;
+/// How far, in points, a side traced by fewer points may be off.
+const OFF: f64 = 0.05;
+
+impl Sides {
+    fn new(swap: bool) -> Self {
+        Self {
+            swap,
+            lo: Vec::new(),
+            hi: Vec::new(),
+            column: Vec::new(),
+            rise: true,
+        }
+    }
+
+    fn push(&mut self, lo: Point, hi: Point) {
+        let (at, lo, hi) = if self.swap {
+            (lo.y, lo.x, hi.x)
+        } else {
+            (lo.x, lo.y, hi.y)
+        };
+        let first = self.column.first();
+        if first.is_some_and(|c| (at - c.0).abs() > COLUMN) {
+            self.close();
+        }
+        self.column.push((at, lo, hi));
+    }
+
+    /// Add the open column to the sides.
+    fn close(&mut self) {
+        let column = std::mem::take(&mut self.column);
+        let steps = column.windows(2).map(|w| w[1].0 - w[0].0);
+        let dense = column.len() > FEW
+            && one_way(steps)
+            // Where the sides cross, each has to stay beside the other.
+            && one_way(column.iter().map(|c| c.2 - c.1));
+        let lo = column.iter().map(|c| (c.0, c.1)).collect();
+        let hi = column.iter().map(|c| (c.0, c.2)).collect();
+        for (side, points) in [(&mut self.lo, lo), (&mut self.hi, hi)] {
+            let points = if dense {
+                ordered(points, self.rise)
+            } else {
+                points
+            };
+            let place = |(at, v)| if self.swap { (v, at) } else { (at, v) };
+            side.extend(points.into_iter().map(|p| Point::from(place(p))));
+        }
+        self.rise ^= dense;
+    }
+
+    /// The outline of the band so far, leaving nothing.
+    fn take(&mut self) -> Vec<Point> {
+        self.close();
+        self.rise = true;
+        let mut outline = std::mem::take(&mut self.lo);
+        outline.extend(self.hi.drain(..).rev());
+        outline
+    }
+}
+
+/// Whether no two of these differ in sign.
+fn one_way(steps: impl Iterator<Item = f64>) -> bool {
+    let (mut up, mut down) = (false, false);
+    for step in steps {
+        up |= step > 0.0;
+        down |= step < 0.0;
+    }
+    !(up && down)
+}
+
+/// The values of `(position, value)` points in order of size, traced by few
+/// points: the smallest and largest values and ever fewer of those between them,
+/// without those that a straight line does as well.
+fn ordered(points: Vec<(f64, f64)>, rise: bool) -> Vec<(f64, f64)> {
+    let last = points.len() - 1;
+    let (from, to) = (points[0].0, points[last].0);
+    let mut values: Vec<f64> = points.into_iter().map(|p| p.1).collect();
+    values.sort_unstable_by(f64::total_cmp);
+    if !rise {
+        values.reverse();
+    }
+    let near = std::iter::successors(Some(1), |i| Some(i * 2)).take_while(|i| i * 2 < last);
+    let mut ranks: Vec<usize> = near.flat_map(|i| [i, last - i]).chain([0, last]).collect();
+    ranks.sort_unstable();
+    let line = |a: usize, b: usize, i: usize| {
+        values[a] + (values[b] - values[a]) * (i - a) as f64 / (b - a) as f64
+    };
+    let mut kept = vec![0];
+    for (k, &rank) in ranks.iter().enumerate().skip(1) {
+        // Go on to the next one while a line there passes the ones between.
+        let start = kept[kept.len() - 1];
+        let passes = |to: usize| {
+            let between = ranks.iter().filter(|&&i| i > start && i < to);
+            between
+                .into_iter()
+                .all(|&i| (line(start, to, i) - values[i]).abs() <= OFF)
+        };
+        if !ranks.get(k + 1).is_some_and(|&next| passes(next)) {
+            kept.push(rank);
+        }
+    }
+    let along = |i: usize| from + (to - from) * i as f64 / last as f64;
+    kept.into_iter().map(|i| (along(i), values[i])).collect()
+}
+
 /// The region between `lo` and `hi` along `seq` (filled band), split wherever
 /// one of the three is missing. With `swap`, `seq` runs along y and the band
 /// extends in x.
@@ -512,17 +637,15 @@ pub fn band(
         along.is_finite().then(|| settle(p, edge))
     };
     let mut geometry = BezPath::new();
-    let (mut front, mut back) = (Vec::new(), Vec::new());
+    let mut sides = Sides::new(swap);
     let n = seq.len().min(lo.len()).min(hi.len());
     for i in 0..=n {
         let ends = (i < n).then(|| at(seq[i], lo[i]).zip(at(seq[i], hi[i])));
         if let Some(Some((a, b))) = ends {
-            front.push(a);
-            back.push(b);
+            sides.push(a, b);
             continue;
         }
-        front.extend(back.drain(..).rev());
-        let area = clip_polygon(std::mem::take(&mut front), cut);
+        let area = clip_polygon(sides.take(), cut);
         if area.len() >= 3 {
             geometry.extend(polyline(area, true));
         }
@@ -772,6 +895,44 @@ mod tests {
         assert_eq!(bands.len(), 1);
         assert_eq!(subpaths(&bands[0]), 2);
         assert_eq!(bands[0].geometry.area().abs(), 2.0 * 10.0 * 12.5);
+    }
+
+    /// A dense band keeps its area, one that shares a side with it meets it
+    /// without a gap, and rare spikes stay as faint as they are.
+    #[test]
+    fn dense_bands_are_traced_by_few_points() {
+        let seq: Vec<f64> = (0..50_000).map(|i| 1.0 + f64::from(i) * 1e-4).collect();
+        let spikes = seq.iter().enumerate();
+        let spikes: Vec<f64> = spikes
+            .map(|(i, x)| if i % 97 == 0 { 9.0 } else { 2.0 + x.sin() })
+            .collect();
+        let flat = |v: f64| vec![v; seq.len()];
+        for swap in [false, true] {
+            let size = |lo: &[f64], hi: &[f64]| {
+                let tf = Transform {
+                    ax: 10.0,
+                    ay: 10.0,
+                    ..Transform::IDENTITY
+                };
+                let mut out = SceneBuilder::new(100.0, 100.0);
+                band(&mut out, &seq, lo, hi, &tf, Color::BLACK, swap);
+                let Node::Path(p) = &out.nodes()[0] else {
+                    panic!("not a path")
+                };
+                (p.geometry.area().abs(), p.geometry.elements().len())
+            };
+            let (below, n) = size(&flat(0.0), &spikes);
+            let (above, _) = size(&spikes, &flat(10.0));
+            let whole = 100.0 * (seq[seq.len() - 1] - seq[0]) * 10.0;
+            assert!(n < 6_000, "{n} vertices");
+            assert!(
+                (below + above - whole).abs() < 1e-6 * whole,
+                "{below} + {above} {whole} {swap}"
+            );
+            let mean = spikes.iter().sum::<f64>() / spikes.len() as f64;
+            let want = whole * mean / 10.0;
+            assert!((below - want).abs() < 5e-3 * want, "{below} {want}");
+        }
     }
 
     /// Whatever the data, what is stored stays near the plot.

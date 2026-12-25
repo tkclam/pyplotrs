@@ -12,12 +12,12 @@ Every figure is an explicit object: there is no current-figure state. The
 default style comes from the theme (see `set_theme`).
 """
 
-from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
 from . import _hints, colormaps, colors, norms, scales, ticker
 from . import theme as themes
 from ._canvas import MathTextWarning
+from ._core import __version__
 from .animation import Animation, animate
 from .artists import Artist
 from .axes import Axes
@@ -25,11 +25,6 @@ from .colormaps import Colormap
 from .figure import Figure, figure, subplot_mosaic, subplots
 from .text import Span, bold, italic, mark, plain, rich, strike, underline
 from .theme import Theme, get_theme, set_theme
-
-try:
-    __version__ = version("pyplotrs")
-except PackageNotFoundError:  # pragma: no cover - source tree without metadata
-    __version__ = "0.0.0"
 
 __all__ = [
     "Animation",

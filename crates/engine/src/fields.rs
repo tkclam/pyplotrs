@@ -9,6 +9,7 @@ use kurbo::{BezPath, Point, Rect, Shape};
 use crate::contour::{Field, Tracer};
 use crate::geometry::{Scale, Transform, polyline, simplify_polyline};
 use crate::kernels::{ColorMapper, Result, finite_range};
+use crate::parallel;
 use crate::scene::{Cells, Color, FillRule, ImageData, ImageNode, PathNode};
 
 /// How far past the visible area, in points, shapes are cut off. Out of sight,
@@ -302,23 +303,30 @@ impl Mesh<'_> {
         mapper: &ColorMapper,
         page: &Page,
     ) -> Option<ImageNode> {
-        let mapped = |cells: &mut dyn Iterator<Item = usize>, w: usize, h: usize| {
-            let mut rgba = Vec::with_capacity(w * h * 4);
-            let mut plane = Vec::with_capacity(w * h);
-            for i in cells {
-                let t = mapper.position(values[i]);
-                rgba.extend_from_slice(&mapper.color(t));
-                plane.push(t.unwrap_or(f32::NAN));
-            }
-            ImageData::from_rgba8(rgba, w as u32, h as u32).with_field(plane, mapper.lut().to_vec())
+        let position = |v: &f64| mapper.position(*v).unwrap_or(f32::NAN);
+        let field = |t: Vec<f32>, w: usize, h: usize| {
+            ImageData::from_field(t, mapper.lut().to_vec(), w as u32, h as u32)
         };
         if !self.is_curvilinear() {
             let (x, y) = self.tracks(page)?;
-            let mut cells = y
-                .cells()
-                .flat_map(|row| x.cells().map(move |col| row * self.w + col));
-            let data = mapped(&mut cells, x.len(), y.len());
-            return Some(self.node(data, &x, &y));
+            let mut plane = vec![0.0; x.len() * y.len()];
+            let rows: Vec<_> = y.cells().zip(plane.chunks_exact_mut(x.len())).collect();
+            let threads = parallel::threads_for(x.len() * y.len(), 1 << 18);
+            parallel::map(
+                rows.into_iter(),
+                threads,
+                || (),
+                |(), (row, out)| {
+                    let row = &values[row * self.w..][x.first..=x.last];
+                    for (out, v) in out.iter_mut().zip(row) {
+                        *out = position(v);
+                    }
+                    if x.flipped {
+                        out.reverse();
+                    }
+                },
+            );
+            return Some(self.node(field(plane, x.len(), y.len()), &x, &y));
         }
         let Corners { mut xs, mut ys } = self.corners(page);
         let points = xs.iter().zip(&ys).map(|(&x, &y)| Point::new(x, y));
@@ -334,7 +342,8 @@ impl Mesh<'_> {
             *x = (*x - rect.x0) / rect.width();
             *y = (*y - rect.y0) / rect.height();
         }
-        let mut data = mapped(&mut (0..self.w * self.h), self.w, self.h);
+        let plane = values[..self.w * self.h].iter().map(position).collect();
+        let mut data = field(plane, self.w, self.h);
         data.nearest = self.nearest;
         data.cells = Cells::Quads {
             xs: xs.into(),

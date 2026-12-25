@@ -200,16 +200,21 @@ pub enum Cells {
     },
 }
 
-/// Raw RGBA8 pixel data for an image, shared by reference.
+/// What an image shows in each of its cells, row by row.
+#[derive(Debug, Clone)]
+pub enum Samples {
+    /// Four bytes a cell, non-premultiplied RGBA.
+    Pixels(Arc<Vec<u8>>),
+    /// Data and the colors to show them in; see [`ColorField`].
+    Field(ColorField),
+}
+
+/// An image, shared by reference.
 #[derive(Debug, Clone)]
 pub struct ImageData {
-    /// `width * height * 4` bytes, row-major, non-premultiplied RGBA.
-    pub rgba: Arc<Vec<u8>>,
+    pub samples: Samples,
     pub width: u32,
     pub height: u32,
-    /// Present for a colormapped image; see [`ColorField`]. `None` for a raw
-    /// RGBA image, which has no data behind its pixels to average instead.
-    pub field: Option<ColorField>,
     pub cells: Cells,
     /// Show the sample at each output pixel's center, never an average of
     /// several: for classes, whose averages mean nothing.
@@ -217,31 +222,35 @@ pub struct ImageData {
 }
 
 impl ImageData {
-    pub fn from_rgba8(rgba: Vec<u8>, width: u32, height: u32) -> Self {
-        debug_assert_eq!(rgba.len(), (width as usize) * (height as usize) * 4);
+    fn new(samples: Samples, width: u32, height: u32) -> Self {
         Self {
-            rgba: Arc::new(rgba),
+            samples,
             width,
             height,
-            field: None,
             cells: Cells::Even,
             nearest: false,
         }
     }
 
-    /// Same pixels, plus the field they were colormapped from.
-    pub fn with_field(mut self, t: Vec<f32>, lut: Vec<u8>) -> Self {
-        debug_assert_eq!(t.len(), (self.width as usize) * (self.height as usize));
-        debug_assert_eq!(lut.len(), 256 * 4);
-        self.field = Some(ColorField {
-            t: Arc::new(t),
-            lut: Arc::new(lut),
-        });
-        self
+    pub fn from_rgba8(rgba: Vec<u8>, width: u32, height: u32) -> Self {
+        debug_assert_eq!(rgba.len(), (width as usize) * (height as usize) * 4);
+        Self::new(Samples::Pixels(Arc::new(rgba)), width, height)
     }
 
-    pub fn key(&self) -> *const Vec<u8> {
-        Arc::as_ptr(&self.rgba)
+    /// The positions `t` on the 256-entry RGBA table `lut`.
+    pub fn from_field(t: Vec<f32>, lut: Vec<u8>, width: u32, height: u32) -> Self {
+        debug_assert_eq!(t.len(), (width as usize) * (height as usize));
+        debug_assert_eq!(lut.len(), 256 * 4);
+        let (t, lut) = (Arc::new(t), Arc::new(lut));
+        Self::new(Samples::Field(ColorField { t, lut }), width, height)
+    }
+
+    /// Tells images with different samples apart.
+    pub fn key(&self) -> usize {
+        match &self.samples {
+            Samples::Pixels(rgba) => Arc::as_ptr(rgba) as usize,
+            Samples::Field(field) => Arc::as_ptr(&field.t) as usize,
+        }
     }
 }
 

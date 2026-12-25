@@ -2,6 +2,7 @@
 //! estimates and colormapping.
 
 use crate::geometry::Scale;
+use crate::parallel;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -20,31 +21,61 @@ pub(crate) fn check_alloc(bytes: f64, who: &str, shape: &str) -> Result<()> {
     Ok(())
 }
 
-/// `(min, max)` over the finite values for which `keep` holds.
-fn range_where(
-    values: impl IntoIterator<Item = f64>,
-    keep: impl Fn(f64) -> bool,
-) -> Option<(f64, f64)> {
-    let mut out: Option<(f64, f64)> = None;
-    for v in values {
-        if v.is_finite() && keep(v) {
-            out = Some(match out {
-                Some((lo, hi)) => (lo.min(v), hi.max(v)),
-                None => (v, v),
-            });
+/// `(min, max)` of each of the `N` columns over the rows in which every value lies
+/// strictly inside its column's `domain`, or `None` if there is no such row. `get`
+/// reads a cell.
+///
+/// This runs over all data each time a figure is drawn, so it is written for the
+/// compiler to turn into vector instructions: no branches, and several rows at once.
+pub fn ranges<T, const N: usize>(
+    columns: [&[T]; N],
+    get: impl Fn(&T) -> f64 + Copy,
+    domain: [(f64, f64); N],
+) -> Option<[(f64, f64); N]> {
+    const ROWS: usize = 8;
+    let n = columns.iter().map(|c| c.len()).min().unwrap_or(0);
+    let mut lo = [[f64::INFINITY; ROWS]; N];
+    let mut hi = [[f64::NEG_INFINITY; ROWS]; N];
+    let mut take = |rows: [&[T]; N], len: usize| {
+        let mut v = [[f64::NAN; ROWS]; N];
+        for c in 0..N {
+            for (v, cell) in v[c].iter_mut().zip(&rows[c][..len]) {
+                *v = get(cell);
+            }
         }
+        let mut shown = [true; ROWS];
+        for c in 0..N {
+            for (shown, v) in shown.iter_mut().zip(v[c]) {
+                *shown &= (v > domain[c].0) & (v < domain[c].1); // false for NaN
+            }
+        }
+        for c in 0..N {
+            for i in 0..ROWS {
+                let (low, high) = if shown[i] {
+                    (v[c][i], v[c][i])
+                } else {
+                    (f64::INFINITY, f64::NEG_INFINITY)
+                };
+                lo[c][i] = if low < lo[c][i] { low } else { lo[c][i] };
+                hi[c][i] = if high > hi[c][i] { high } else { hi[c][i] };
+            }
+        }
+    };
+    let whole = n - n % ROWS;
+    for at in (0..whole).step_by(ROWS) {
+        take(columns.map(|c| &c[at..at + ROWS]), ROWS);
     }
-    out
+    take(columns.map(|c| &c[whole..n]), n - whole);
+    let out = std::array::from_fn(|c| {
+        let least = lo[c].into_iter().fold(f64::INFINITY, f64::min);
+        (least, hi[c].into_iter().fold(f64::NEG_INFINITY, f64::max))
+    });
+    out.iter().all(|(lo, hi)| lo <= hi).then_some(out)
 }
 
 /// `(min, max)` of the finite values.
 pub fn finite_range(values: &[f64]) -> Option<(f64, f64)> {
-    range_where(values.iter().copied(), |_| true)
-}
-
-/// `(min, max)` of the finite values in `scale`'s domain (positive for log).
-pub fn scaled_range(values: &[f64], scale: Scale) -> Option<(f64, f64)> {
-    range_where(values.iter().copied(), |v| scale.apply(v).is_finite())
+    ranges([values], |v| *v, [Scale::Linear.domain()]).map(|[r]| r)
 }
 
 /// The largest finite `ys[i]` whose `xs[i]` lies in `lo..=hi`.
@@ -263,13 +294,20 @@ pub fn hist2d(xs: &[f64], ys: &[f64], xedges: &[f64], yedges: &[f64]) -> Result<
     Ok(counts)
 }
 
-/// Gaussian kernel density of `samples` at `grid`. A `bandwidth` of 0 means
-/// Scott's rule on the sample standard deviation.
+/// Samples from which [`gaussian_kde`] works on counts instead of single samples.
+const KDE_MANY: usize = 10_000;
+/// Counting bins per bandwidth. Moving samples to the nearest two bins changes a
+/// density by at most 1 / 8 / 64^2 = 3e-5 of the peak of a kernel.
+const KDE_FINE: f64 = 64.0;
+
+/// Gaussian kernel density of the finite `samples` at `grid`. A `bandwidth` of 0
+/// means Scott's rule on the sample standard deviation.
 pub fn gaussian_kde(samples: &[f64], grid: &[f64], bandwidth: f64) -> Vec<f64> {
+    let samples: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
     let n = samples.len();
-    if n == 0 {
+    let Some((lo, hi)) = finite_range(&samples) else {
         return vec![0.0; grid.len()];
-    }
+    };
     let mean = samples.iter().sum::<f64>() / n as f64;
     let var = samples.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / (n.max(2) - 1) as f64;
     let std = var.sqrt();
@@ -280,40 +318,74 @@ pub fn gaussian_kde(samples: &[f64], grid: &[f64], bandwidth: f64) -> Vec<f64> {
         if b > 0.0 { b } else { 1.0 }
     };
     let norm = 1.0 / (n as f64 * bw * (2.0 * std::f64::consts::PI).sqrt());
-    grid.iter()
-        .map(|&g| {
-            let s: f64 = samples
-                .iter()
-                .map(|&x| {
-                    let z = (g - x) / bw;
-                    (-0.5 * z * z).exp()
-                })
-                .sum();
-            s * norm
-        })
-        .collect()
+    let kernel = |z: f64| (-0.5 * z * z).exp();
+    let step = bw / KDE_FINE;
+    let bins = (hi - lo) / step;
+    if n < KDE_MANY || bins > 1e6 {
+        let threads = parallel::threads_for(n * grid.len(), 1 << 18);
+        let at = |(): &mut (), &g: &f64| samples.iter().map(|&x| kernel((g - x) / bw)).sum::<f64>();
+        let sums = parallel::map(grid.iter(), threads, || (), at);
+        return sums.into_iter().map(|s| s * norm).collect();
+    }
+    let mut weights = vec![0.0; bins as usize + 2];
+    for &x in &samples {
+        let at = (x - lo) / step;
+        let (i, part) = (at as usize, at.fract());
+        weights[i] += 1.0 - part;
+        weights[i + 1] += part;
+    }
+    let density = |&g: &f64| {
+        let center = (g - lo) / step;
+        let reach = 9.0 * KDE_FINE; // beyond this the kernel is below 1e-17
+        let end = weights.len() as f64;
+        let from = (center - reach).clamp(0.0, end) as usize;
+        let to = (center + reach + 1.0).clamp(0.0, end) as usize;
+        let near = weights[from..to].iter().zip(from..);
+        near.map(|(w, i)| w * kernel((i as f64 - center) / KDE_FINE))
+            .sum::<f64>()
+            * norm
+    };
+    grid.iter().map(density).collect()
 }
 
-/// `(min, max)` of x and of y over the points that `scales` can place: those
-/// with two finite coordinates, both of them positive on log scales.
-pub fn point_ranges(
-    xs: &[f64],
-    ys: &[f64],
-    scales: [Scale; 2],
-) -> Option<((f64, f64), (f64, f64))> {
-    let shown = |v: f64, scale: Scale| match scale {
-        Scale::Linear => v.is_finite(),
-        _ => v.is_finite() && scale.apply(v).is_finite(),
+/// What a box plot shows of a sample.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoxStats {
+    pub q1: f64,
+    pub median: f64,
+    pub q3: f64,
+    /// The furthest points within `whis` interquartile ranges of the box, which
+    /// are never inside it.
+    pub whiskers: (f64, f64),
+    /// The points beyond them, in order.
+    pub fliers: Vec<f64>,
+}
+
+/// The [`BoxStats`] of the finite `values`, with the quartiles of
+/// `numpy.quantile`; `None` if there are none.
+pub fn box_stats(values: &[f64], whis: f64) -> Option<BoxStats> {
+    let mut s: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    s.sort_unstable_by(f64::total_cmp);
+    let last = s.len().checked_sub(1)?;
+    let quantile = |q: f64| {
+        let at = q * last as f64;
+        let i = at as usize;
+        s[i] + (s[(i + 1).min(last)] - s[i]) * at.fract()
     };
-    const EMPTY: (f64, f64) = (f64::INFINITY, f64::NEG_INFINITY);
-    let (mut a, mut b) = (EMPTY, EMPTY);
-    for (&x, &y) in xs.iter().zip(ys) {
-        if shown(x, scales[0]) && shown(y, scales[1]) {
-            a = (a.0.min(x), a.1.max(x));
-            b = (b.0.min(y), b.1.max(y));
-        }
-    }
-    (a.0 <= a.1).then_some((a, b))
+    let (q1, median, q3) = (quantile(0.25), quantile(0.5), quantile(0.75));
+    let reach = whis * (q3 - q1);
+    let from = s.partition_point(|&v| v < q1 - reach);
+    let to = s.partition_point(|&v| v <= q3 + reach).max(from);
+    let ends = s[from..to].first().zip(s[from..to].last());
+    let whiskers = ends.map_or((q1, q3), |(lo, hi)| (lo.min(q1), hi.max(q3)));
+    let fliers = [&s[..from], &s[to..]].concat();
+    Some(BoxStats {
+        q1,
+        median,
+        q3,
+        whiskers,
+        fliers,
+    })
 }
 
 /// Hexagonal binning: `(centers with counts, column pitch, row pitch)` for the
@@ -336,7 +408,7 @@ pub fn hexbin(
         "hexbin",
         &format!("about {nx} x {} cells", 2 * ny),
     )?;
-    let (x, y) = point_ranges(xs, ys, [Scale::Linear; 2]).unwrap_or(((0.0, 1.0), (0.0, 1.0)));
+    let [x, y] = ranges([xs, ys], |v| *v, [Scale::Linear.domain(); 2]).unwrap_or([(0.0, 1.0); 2]);
     let (xlo, xhi) = expand_if_singular(x.0, x.1);
     let (ylo, yhi) = expand_if_singular(y.0, y.1);
     let pad = 1e-9 * (xhi - xlo);
@@ -399,6 +471,44 @@ mod tests {
         assert_eq!(super::peak(&xs, &ys, 0.5, 2.5), Some(1.0));
         assert_eq!(super::peak(&xs, &ys, 0.0, 3.0), Some(9.0));
         assert_eq!(super::peak(&xs, &ys, 10.0, 11.0), None);
+    }
+
+    #[test]
+    fn ranges_take_whole_rows_inside_the_domains() {
+        let xs: Vec<f64> = (0..19).map(f64::from).collect();
+        let mut ys: Vec<f64> = xs.iter().map(|x| 100.0 - x).collect();
+        (ys[0], ys[1], ys[18]) = (f64::NAN, f64::INFINITY, -1.0);
+        let (any, positive) = (Scale::Linear.domain(), Scale::Log.domain());
+        let of = |domain| ranges([&xs[..], &ys[..]], |v| *v, domain);
+        assert_eq!(of([any, any]), Some([(2.0, 18.0), (-1.0, 98.0)]));
+        assert_eq!(of([any, positive]), Some([(2.0, 17.0), (83.0, 98.0)]));
+        assert_eq!(of([any, Scale::Logit.domain()]), None);
+        assert_eq!(finite_range(&ys[..3]), Some((98.0, 98.0)));
+        assert_eq!(finite_range(&[]), None);
+    }
+
+    /// Whether counted or summed one by one, a density is the same to the eye.
+    #[test]
+    fn densities_of_many_samples_match_the_sum() {
+        let samples: Vec<f64> = (0..KDE_MANY)
+            .map(|i| ((i * 7919 % 10_007) as f64 / 10_007.0).powi(3) * 5.0)
+            .collect();
+        let grid: Vec<f64> = (-20..=120).map(|i| f64::from(i) * 0.05).collect();
+        let counted = gaussian_kde(&samples, &grid, 0.1);
+        let each = |g: &f64| {
+            let k = samples
+                .iter()
+                .map(|x| (-0.5 * ((g - x) / 0.1).powi(2)).exp());
+            k.sum::<f64>() / (samples.len() as f64 * 0.1 * (2.0 * std::f64::consts::PI).sqrt())
+        };
+        let peak = counted.iter().copied().fold(0.0, f64::max);
+        for (g, got) in grid.iter().zip(&counted) {
+            assert!(
+                (got - each(g)).abs() < 3e-5 * peak,
+                "at {g}: {got}, not {}",
+                each(g)
+            );
+        }
     }
 
     #[test]

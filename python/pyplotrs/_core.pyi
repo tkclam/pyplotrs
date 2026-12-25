@@ -12,6 +12,8 @@ _Rect = tuple[float, float, float, float]
 _Cap = Literal["butt", "round", "square"]
 _Join = Literal["miter", "round", "bevel"]
 
+__version__: str
+
 class Transform:
     def __init__(
         self,
@@ -267,6 +269,9 @@ def gaussian_kde(samples: _Floats, grid: _Floats, bandwidth: float) -> list[floa
 def point_ranges(
     xs: _Floats, ys: _Floats, xscale: str = "linear", yscale: str = "linear"
 ) -> tuple[tuple[float, float], tuple[float, float]] | None: ...
+def box_stats(
+    values: _Floats, whis: float
+) -> tuple[float, float, float, float, float, list[float]] | None: ...
 def hexbin(
     xs: _Floats, ys: _Floats, gridsize: int, mincount: float
 ) -> tuple[list[tuple[float, float, float]], float, float]: ...

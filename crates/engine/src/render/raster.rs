@@ -529,12 +529,10 @@ fn image_grid(im: &ImageNode, transform: Affine) -> Option<(u32, u32)> {
 
 /// Resample `im` onto `grid` (per axis, see [`resample`]) and premultiply it.
 fn image_pixmap(im: &ImageNode, grid: Option<(u32, u32)>) -> Option<Pixmap> {
-    let resampled = grid.map(|(w, h)| im.data.resampled_to(w, h));
-    let data = resampled.as_ref().unwrap_or(&im.data);
-    let size = IntSize::from_wh(data.width, data.height)?;
+    let (mut px, w, h) = im.data.pixels(grid);
+    let size = IntSize::from_wh(w, h)?;
     // tiny-skia wants premultiplied RGBA; round rather than truncate so pixels
     // match the PDF and SVG output.
-    let mut px = (*data.rgba).clone();
     for p in px.chunks_exact_mut(4) {
         let a = p[3] as u16;
         p[0] = ((p[0] as u16 * a + 127) / 255) as u8;
@@ -555,7 +553,7 @@ fn render_image(
     let built;
     // When rendering in bands, this pixmap was built once for the whole canvas
     // (see [`ImageCache`]); without a cache this call builds its own.
-    let key = (im.data.key() as usize, grid);
+    let key = (im.data.key(), grid);
     let src = match images.and_then(|c| c.get(&key)) {
         Some(p) => p,
         None => {
@@ -746,7 +744,7 @@ fn build_render_cache(nodes: &[Node], transform: Affine, out: &mut RenderCache) 
             Node::Image(im) => {
                 let grid = image_grid(im, transform);
                 if let Some(pm) = image_pixmap(im, grid) {
-                    out.images.insert((im.data.key() as usize, grid), pm);
+                    out.images.insert((im.data.key(), grid), pm);
                 }
             }
             Node::Markers(m) if m.positions.len() >= STAMP_MIN_COUNT => {

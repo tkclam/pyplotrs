@@ -16,16 +16,16 @@ use pyplotrs_engine::kernels::Bins;
 use pyplotrs_engine::render::raster;
 use pyplotrs_engine::{bidi, color, contour, fields, fonts, kernels, threed};
 
-use convert::{Bytes, F64s, Transform, f64_bytes, mapper, value_err};
+use convert::{Bytes, Column, F64s, Transform, f64_bytes, mapper, ranges, value_err};
 use scene::Scene;
 
 /// `(min, max)` of the finite values that `scale` can place (positive values
 /// for `"log"`), or `None` if there are none.
 #[pyfunction]
 #[pyo3(signature = (values, scale="linear"))]
-fn finite_range(values: F64s, scale: &str) -> PyResult<Option<(f64, f64)>> {
+fn finite_range(py: Python<'_>, values: Column, scale: &str) -> PyResult<Option<(f64, f64)>> {
     let scale = Scale::parse(scale).map_err(value_err)?;
-    Ok(kernels::scaled_range(&values, scale))
+    Ok(ranges(py, [&values], [scale])?.map(|[r]| r))
 }
 
 /// The largest finite `ys[i]` with `xs[i]` in `lo..=hi`, or `None`.
@@ -101,19 +101,33 @@ fn gaussian_kde(py: Python<'_>, samples: F64s, grid: F64s, bandwidth: f64) -> Ve
     py.detach(|| kernels::gaussian_kde(&samples, &grid, bandwidth))
 }
 
+/// `(q1, median, q3, low whisker, high whisker, fliers)` of the finite `values`, or
+/// `None` if there are none.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn box_stats(
+    py: Python<'_>,
+    values: F64s,
+    whis: f64,
+) -> Option<(f64, f64, f64, f64, f64, Vec<f64>)> {
+    let s = py.detach(|| kernels::box_stats(&values, whis))?;
+    Some((s.q1, s.median, s.q3, s.whiskers.0, s.whiskers.1, s.fliers))
+}
+
 /// `((xmin, xmax), (ymin, ymax))` of the points that the two scales can place.
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 #[pyo3(signature = (xs, ys, xscale="linear", yscale="linear"))]
 fn point_ranges(
-    xs: F64s,
-    ys: F64s,
+    py: Python<'_>,
+    xs: Column,
+    ys: Column,
     xscale: &str,
     yscale: &str,
 ) -> PyResult<Option<((f64, f64), (f64, f64))>> {
     let scale = |code| Scale::parse(code).map_err(value_err);
     let scales = [scale(xscale)?, scale(yscale)?];
-    Ok(kernels::point_ranges(&xs, &ys, scales))
+    Ok(ranges(py, [&xs, &ys], scales)?.map(|[x, y]| (x, y)))
 }
 
 /// `([(x, y, count), ...], column_pitch, row_pitch)` of the hexagonal bins
@@ -359,6 +373,7 @@ fn visual_runs(text: &str) -> Vec<(usize, usize, bool)> {
 
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<Scene>()?;
     m.add_class::<Transform>()?;
     m.add_function(wrap_pyfunction!(finite_range, m)?)?;
@@ -367,6 +382,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(histogram, m)?)?;
     m.add_function(wrap_pyfunction!(hist2d, m)?)?;
     m.add_function(wrap_pyfunction!(gaussian_kde, m)?)?;
+    m.add_function(wrap_pyfunction!(box_stats, m)?)?;
     m.add_function(wrap_pyfunction!(hexbin, m)?)?;
     m.add_function(wrap_pyfunction!(contour_lines, m)?)?;
     m.add_function(wrap_pyfunction!(point_ranges, m)?)?;

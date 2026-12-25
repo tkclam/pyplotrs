@@ -1069,10 +1069,11 @@ class Axes(AxesBase):
         col = self._color(color, kind="area")
         xs, ys, counts = array("d"), array("d"), []
         for p, s in zip(pos, sets, strict=True):
-            vals = data.f64([v for v in s if math.isfinite(v)])
-            if not len(vals):
+            vals = data.f64(s)
+            span = _core.finite_range(vals)
+            if span is None:
                 continue
-            lo, hi = min(vals), max(vals)
+            lo, hi = span
             if lo == hi:  # no spread: a flat line of the full width
                 grid, half = [lo, lo], [width / 2] * 2
             else:

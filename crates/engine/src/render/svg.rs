@@ -368,9 +368,8 @@ impl SvgWriter {
         let rect = im.rect.abs();
         let (ex, ey) = resample::device_extent(rect, self.transform);
         let grid = im.data.vector_grid(ex, ey, self.ppi);
-        let resampled = grid.map(|(w, h)| im.data.resampled_to(w, h));
-        let data = resampled.as_ref().unwrap_or(&im.data);
-        let png = rgba_to_png(&data.rgba, data.width, data.height);
+        let (rgba, w, h) = im.data.pixels(grid);
+        let png = rgba_to_png(&rgba, w, h);
         let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
         writeln!(
             self.body,

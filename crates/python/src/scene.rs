@@ -80,6 +80,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn path(
         &mut self,
+        py: Python<'_>,
         xs: F64s,
         ys: F64s,
         tf: Option<&Transform>,
@@ -99,15 +100,8 @@ impl Scene {
             fill: fill.map(color),
             stroke: crate::convert::stroke(stroke, width, dash, cap, join)?,
         };
-        draw::path(
-            &mut self.builder,
-            &xs,
-            &ys,
-            &transform(tf),
-            &paint,
-            close,
-            simplify,
-        );
+        let (out, tf) = (&mut self.builder, transform(tf));
+        py.detach(|| draw::path(out, &xs, &ys, &tf, &paint, close, simplify));
         Ok(())
     }
 
@@ -160,6 +154,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn segments(
         &mut self,
+        py: Python<'_>,
         x0: F64s,
         y0: F64s,
         x1: F64s,
@@ -174,16 +169,9 @@ impl Scene {
         let Some(stroke) = stroke(Some(color), width, dash, cap, "miter")? else {
             return Ok(());
         };
-        draw::segments(
-            &mut self.builder,
-            &x0,
-            &y0,
-            &x1,
-            &y1,
-            &transform(tf),
-            &stroke,
-            &phase.map(|p| p.0).unwrap_or_default(),
-        );
+        let phase = phase.map(|p| p.0).unwrap_or_default();
+        let (out, tf) = (&mut self.builder, transform(tf));
+        py.detach(|| draw::segments(out, &x0, &y0, &x1, &y1, &tf, &stroke, &phase));
         Ok(())
     }
 
@@ -194,6 +182,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn rects(
         &mut self,
+        py: Python<'_>,
         x0: F64s,
         y0: F64s,
         x1: F64s,
@@ -210,17 +199,8 @@ impl Scene {
             stroke: crate::convert::stroke(stroke, width, None, "butt", "miter")?,
         };
         let fills = fills.map(|b| b.0).unwrap_or_default();
-        draw::rects(
-            &mut self.builder,
-            &x0,
-            &y0,
-            &x1,
-            &y1,
-            &transform(tf),
-            &paint,
-            &fills,
-            sealed,
-        );
+        let (out, tf) = (&mut self.builder, transform(tf));
+        py.detach(|| draw::rects(out, &x0, &y0, &x1, &y1, &tf, &paint, &fills, sealed));
         Ok(())
     }
 
@@ -231,6 +211,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn polygons(
         &mut self,
+        py: Python<'_>,
         xs: F64s,
         ys: F64s,
         counts: Vec<u32>,
@@ -247,24 +228,18 @@ impl Scene {
             stroke: crate::convert::stroke(stroke, width, dash, "butt", "round")?,
         };
         let fills = fills.map(|b| b.0).unwrap_or_default();
-        draw::polygons(
-            &mut self.builder,
-            &xs,
-            &ys,
-            &counts,
-            &transform(tf),
-            &paint,
-            &fills,
-            sealed,
-        );
+        let (out, tf) = (&mut self.builder, transform(tf));
+        py.detach(|| draw::polygons(out, &xs, &ys, &counts, &tf, &paint, &fills, sealed));
         Ok(())
     }
 
     /// The filled region between `lo` and `hi` along `seq`, split where one of
     /// them is NaN; with `swap`, `seq` runs along y.
     #[pyo3(signature = (seq, lo, hi, tf=None, *, fill, swap=false))]
+    #[allow(clippy::too_many_arguments)]
     fn band(
         &mut self,
+        py: Python<'_>,
         seq: F64s,
         lo: F64s,
         hi: F64s,
@@ -272,15 +247,8 @@ impl Scene {
         fill: Rgba,
         swap: bool,
     ) {
-        draw::band(
-            &mut self.builder,
-            &seq,
-            &lo,
-            &hi,
-            &transform(tf),
-            color(fill),
-            swap,
-        );
+        let (out, tf, fill) = (&mut self.builder, transform(tf), color(fill));
+        py.detach(|| draw::band(out, &seq, &lo, &hi, &tf, fill, swap));
     }
 
     /// A marker of diameter `size` points at every point. `fills` (flat RGBA
@@ -290,6 +258,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn markers(
         &mut self,
+        py: Python<'_>,
         xs: F64s,
         ys: F64s,
         tf: Option<&Transform>,
@@ -303,16 +272,9 @@ impl Scene {
         let marker = crate::convert::marker(marker)?;
         let edge = stroke(edge, edge_width, None, "round", "round")?;
         let fills = fills.map(|b| b.0).unwrap_or_default();
-        let node = draw::markers(
-            &xs,
-            &ys,
-            &transform(tf),
-            marker,
-            crate::convert::size("marker size", size)?,
-            fill.map(color),
-            &fills,
-            edge,
-        );
+        let size = crate::convert::size("marker size", size)?;
+        let (tf, fill) = (transform(tf), fill.map(color));
+        let node = py.detach(|| draw::markers(&xs, &ys, &tf, marker, size, fill, &fills, edge));
         self.builder.push(node);
         Ok(())
     }
@@ -328,6 +290,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn image(
         &mut self,
+        py: Python<'_>,
         rgba: Bytes,
         width: usize,
         height: usize,
@@ -349,7 +312,8 @@ impl Scene {
             ys: &ys,
             nearest,
         };
-        if let Some(node) = mesh.image(&rgba.0, &page(tf, view)) {
+        let page = page(tf, view);
+        if let Some(node) = py.detach(|| mesh.image(&rgba.0, &page)) {
             self.builder.push(node);
         }
         Ok(())
@@ -364,6 +328,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn colormapped_image(
         &mut self,
+        py: Python<'_>,
         values: F64s,
         width: usize,
         height: usize,
@@ -393,7 +358,7 @@ impl Scene {
             ys: &ys,
             nearest,
         };
-        if let Some(node) = mesh.colormapped(&values, &mapper, &page) {
+        if let Some(node) = py.detach(|| mesh.colormapped(&values, &mapper, &page)) {
             self.builder.push(node);
         }
         if let Some(stroke) = stroke(edge, edge_width, None, "butt", "round")? {
@@ -411,6 +376,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn bars(
         &mut self,
+        py: Python<'_>,
         x0: F64s,
         y0: F64s,
         x1: F64s,
@@ -420,7 +386,8 @@ impl Scene {
         fill: Rgba,
         separator: Option<Rgba>,
     ) -> PyResult<()> {
-        let (shape, between) = fields::bars(&x0, &y0, &x1, &y1, &page(tf, view));
+        let page = page(tf, view);
+        let (shape, between) = py.detach(|| fields::bars(&x0, &y0, &x1, &y1, &page));
         self.builder.push(PathNode {
             fill: Some(color(fill)),
             ..PathNode::new(shape)

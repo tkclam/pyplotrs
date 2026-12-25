@@ -15,7 +15,8 @@
 //! and so magnified axes are resampled too.
 
 use crate::kernels::color_index;
-use crate::scene::{Cells, ImageData};
+use crate::parallel;
+use crate::scene::{Cells, ColorField, ImageData, Samples};
 
 /// Default resolution, in pixels per inch, of images embedded in PDF and SVG.
 /// Matches the default PNG dpi; `Figure.save(dpi=...)` overrides it.
@@ -107,12 +108,23 @@ impl ImageData {
         }
     }
 
-    /// This image as evenly spaced samples on a `w` x `h` grid. A colormapped
-    /// image (one carrying a [`crate::scene::ColorField`]) resamples its
-    /// **data** and then applies the colormap, so every output pixel is a color
-    /// on the colormap; averaging colors would invent some that are not on the
-    /// colorbar. Anything else resamples its pixels.
-    pub fn resampled_to(&self, w: u32, h: u32) -> ImageData {
+    /// The RGBA bytes of this image, resampled onto `grid` if one is given, and
+    /// their width and height.
+    ///
+    /// A colormapped image resamples its **data** and then applies the colormap,
+    /// so every output pixel is a color on the colormap; averaging colors would
+    /// invent some that are not on the colorbar. Anything else resamples its pixels.
+    pub fn pixels(&self, grid: Option<(u32, u32)>) -> (Vec<u8>, u32, u32) {
+        let Some((w, h)) = grid else {
+            let rgba = match &self.samples {
+                Samples::Pixels(rgba) => rgba.to_vec(),
+                Samples::Field(ColorField { t, lut }) => {
+                    let color = |t: &f32| (!t.is_nan()).then(|| table_entry(lut, *t));
+                    t.iter().flat_map(|t| color(t).unwrap_or([0; 4])).collect()
+                }
+            };
+            return (rgba, self.width, self.height);
+        };
         let taps = |src: u32, dst: u32, edges: Option<&Vec<f64>>| {
             let edges: Vec<f64> = match edges {
                 Some(edges) => edges.iter().map(|e| e * f64::from(dst)).collect(),
@@ -124,8 +136,8 @@ impl ImageData {
             Cells::Grid { xs, ys } => (Some(&**xs), Some(&**ys)),
             _ => (None, None),
         };
-        let rgba = match (&self.field, &self.cells) {
-            (Some(field), Cells::Quads { xs, ys }) => {
+        let rgba = match (&self.samples, &self.cells) {
+            (Samples::Field(field), Cells::Quads { xs, ys }) => {
                 let fine = if self.nearest { 1 } else { supersampling(w, h) };
                 let size = (self.width as usize, self.height as usize);
                 let t = paint_quads(&field.t, size, xs, ys, (w * fine, h * fine));
@@ -136,20 +148,24 @@ impl ImageData {
                     &field.lut,
                 )
             }
-            (Some(field), _) => resample_field(
+            (Samples::Field(field), _) => resample_field(
                 &field.t,
                 &taps(self.width, w, ex),
                 &taps(self.height, h, ey),
                 &field.lut,
             ),
-            (None, _) => resample_rgba(
-                &self.rgba,
-                &taps(self.width, w, ex),
-                &taps(self.height, h, ey),
-            ),
+            (Samples::Pixels(rgba), _) => {
+                resample_rgba(rgba, &taps(self.width, w, ex), &taps(self.height, h, ey))
+            }
         };
-        ImageData::from_rgba8(rgba, w, h)
+        (rgba, w, h)
     }
+}
+
+/// The RGBA entry of a 256-entry table at a position in `0..=1`.
+fn table_entry(lut: &[u8], t: f32) -> [u8; 4] {
+    let k = color_index(t) * 4;
+    [lut[k], lut[k + 1], lut[k + 2], lut[k + 3]]
 }
 
 /// The edges of `src` equal cells across `dst` pixels.
@@ -294,102 +310,120 @@ fn premultiplied(src: &[u8], i: usize) -> [f32; 4] {
     ]
 }
 
-/// Undo [`premultiplied`], writing the straight RGBA8 the IR carries.
+/// Undo [`premultiplied`], writing the straight RGBA8 that images carry.
 ///
 /// The *last* pass writes through this rather than filling another `f32`
 /// plane for a whole separate conversion sweep: at 16 bytes a pixel that plane
 /// is the largest allocation in the resample (288 MB for a small image blown
 /// up onto a poster-sized canvas), and it exists only to be read once.
-fn store_straight(out: &mut [u8], i: usize, p: [f32; 4]) {
+fn store_straight(o: &mut [u8], p: [f32; 4]) {
     let a = p[3];
     if a <= 0.0 {
         return; // fully transparent stays RGBA = 0
     }
     let inv = 255.0 / a;
-    let o = &mut out[i * 4..i * 4 + 4];
     o[0] = (p[0] * inv + 0.5).clamp(0.0, 255.0) as u8;
     o[1] = (p[1] * inv + 0.5).clamp(0.0, 255.0) as u8;
     o[2] = (p[2] * inv + 0.5).clamp(0.0, 255.0) as u8;
     o[3] = (a + 0.5).clamp(0.0, 255.0) as u8;
 }
 
-/// The weighted sum of the samples that `taps` names.
-#[inline]
-fn sum<const N: usize>(taps: &[(u32, f32)], sample: impl Fn(usize) -> [f32; N]) -> [f32; N] {
-    let mut acc = [0.0f32; N];
-    for &(i, weight) in taps {
-        for (a, v) in acc.iter_mut().zip(sample(i as usize)) {
-            *a += v * weight;
+/// Each sample of `out` as the weighted sum of those that `taps` names in a row.
+fn along<const N: usize>(out: &mut [[f32; N]], taps: &Taps, sample: impl Fn(usize) -> [f32; N]) {
+    for (x, acc) in out.iter_mut().enumerate() {
+        *acc = [0.0; N];
+        for &(i, weight) in taps.of(x) {
+            for (a, v) in acc.iter_mut().zip(sample(i as usize)) {
+                *a += v * weight;
+            }
         }
     }
-    acc
 }
 
-/// Resample a grid of `N`-channel samples along both axes. Reads through `get`
-/// and writes through `put`, so that neither end needs a plane of its own.
+/// `out` as the weighted sum of whole rows. `sample(i, x)` reads column `x` of row `i`.
+fn across<const N: usize>(
+    out: &mut [[f32; N]],
+    rows: &[(u32, f32)],
+    sample: impl Fn(usize, usize) -> [f32; N],
+) {
+    out.fill([0.0; N]);
+    for &(i, weight) in rows {
+        for (x, acc) in out.iter_mut().enumerate() {
+            for (a, v) in acc.iter_mut().zip(sample(i as usize, x)) {
+                *a += v * weight;
+            }
+        }
+    }
+}
+
+/// Resample a grid of `N`-channel samples along both axes into RGBA bytes. Reads
+/// through `get` and writes through `put`, so that neither end needs a plane of
+/// its own.
 fn resample<const N: usize>(
     tx: &Taps,
     ty: &Taps,
-    get: impl Fn(usize) -> [f32; N],
-    mut put: impl FnMut(usize, [f32; N]),
-) {
+    get: impl Fn(usize) -> [f32; N] + Sync,
+    put: impl Fn(&mut [u8], [f32; N]) + Sync,
+) -> Vec<u8> {
     let (sw, sh, dw, dh) = (tx.src, ty.src, tx.dst(), ty.dst());
+    let mut out = vec![0u8; dw * dh * 4];
+    let empty = || vec![[0.0f32; N]; dw];
+    let store = |line: &[[f32; N]], row: &mut [u8]| {
+        for (pixel, value) in row.chunks_exact_mut(4).zip(line) {
+            put(pixel, *value);
+        }
+    };
+    let threads = |work: usize| parallel::threads_for(work, 1 << 18);
     // Run whichever pass shrinks the buffer first, so the plane between them
     // is the smaller of the two it could be.
-    if dw * sh <= sw * dh {
-        let mut mid = Vec::with_capacity(dw * sh);
-        for y in 0..sh {
-            mid.extend((0..dw).map(|x| sum(tx.of(x), |i| get(y * sw + i))));
-        }
-        for y in 0..dh {
-            for x in 0..dw {
-                put(y * dw + x, sum(ty.of(y), |i| mid[i * dw + x]));
+    let across_first = dw * sh > sw * dh;
+    let columns = if across_first { sw } else { dw };
+    let mut mid = vec![[0.0f32; N]; columns * if across_first { dh } else { sh }];
+    let rows = mid.chunks_exact_mut(columns).enumerate();
+    parallel::map(
+        rows,
+        threads(sw * sh),
+        || (),
+        |(), (y, row)| {
+            if across_first {
+                across(row, ty.of(y), |i, x| get(i * sw + x));
+            } else {
+                along(row, tx, |i| get(y * sw + i));
             }
+        },
+    );
+    let rows = out.chunks_exact_mut(dw * 4).enumerate();
+    parallel::map(rows, threads(mid.len()), empty, |line, (y, row)| {
+        if across_first {
+            along(line, tx, |i| mid[y * sw + i]);
+        } else {
+            across(line, ty.of(y), |i, x| mid[i * dw + x]);
         }
-    } else {
-        let mut mid = Vec::with_capacity(sw * dh);
-        for y in 0..dh {
-            mid.extend((0..sw).map(|x| sum(ty.of(y), |i| get(i * sw + x))));
-        }
-        for y in 0..dh {
-            for x in 0..dw {
-                put(y * dw + x, sum(tx.of(x), |i| mid[y * sw + i]));
-            }
-        }
-    }
+        store(line, row);
+    });
+    out
 }
 
 /// Resample straight RGBA8 pixels.
 fn resample_rgba(src: &[u8], tx: &Taps, ty: &Taps) -> Vec<u8> {
-    let mut out = vec![0u8; tx.dst() * ty.dst() * 4];
-    resample(
-        tx,
-        ty,
-        |i| premultiplied(src, i),
-        |i, p| store_straight(&mut out, i, p),
-    );
-    out
+    resample(tx, ty, |i| premultiplied(src, i), store_straight)
 }
 
 /// Resample a field of colormap positions, then look the colors up. NaN samples
 /// are masked and lower the coverage.
 fn resample_field(t: &[f32], tx: &Taps, ty: &Taps, lut: &[u8]) -> Vec<u8> {
-    let mut out = vec![0u8; tx.dst() * ty.dst() * 4];
     resample(
         tx,
         ty,
         // Position weighted by coverage, and the coverage.
         |i| if t[i].is_nan() { [0.0; 2] } else { [t[i], 1.0] },
-        |i, [sum, coverage]| {
+        |pixel, [sum, coverage]| {
             if coverage > 0.0 {
-                let k = color_index((sum / coverage).min(1.0)) * 4;
-                let pixel = &mut out[i * 4..i * 4 + 4];
-                pixel.copy_from_slice(&lut[k..k + 4]);
-                pixel[3] = (f32::from(lut[k + 3]) * coverage + 0.5) as u8;
+                pixel.copy_from_slice(&table_entry(lut, (sum / coverage).min(1.0)));
+                pixel[3] = (f32::from(pixel[3]) * coverage + 0.5) as u8;
             }
         },
-    );
-    out
+    )
 }
 
 /// The device lengths of `rect`'s own x and y edges under `transform`.
@@ -426,11 +460,11 @@ mod tests {
     /// `src` on a `dw` x `dh` grid.
     fn resample_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
         let image = ImageData::from_rgba8(src.to_vec(), sw, sh);
-        (*image.resampled_to(dw, dh).rgba).clone()
+        image.pixels(Some((dw, dh))).0
     }
 
     fn mapped(t: &[f32], w: u32, h: u32) -> ImageData {
-        ImageData::from_rgba8(vec![0; t.len() * 4], w, h).with_field(t.to_vec(), two_tone_lut())
+        ImageData::from_field(t.to_vec(), two_tone_lut(), w, h)
     }
 
     /// An image whose samples do not matter, only their number.
@@ -665,7 +699,7 @@ mod tests {
     fn reducing_a_field_stays_on_the_colormap() {
         // Two source samples straddling the step, reduced onto one pixel.
         let t = vec![0.0f32, 1.0];
-        let out = mapped(&t, 2, 1).resampled_to(1, 1).rgba;
+        let out = mapped(&t, 2, 1).pixels(Some((1, 1))).0;
         assert_eq!(out.len(), 4);
         let px = (out[0], out[1], out[2]);
         // Mean t = 0.5 -> index 128 -> the upper entry, which is on the map.
@@ -690,7 +724,7 @@ mod tests {
     #[test]
     fn a_masked_field_sample_only_lowers_coverage() {
         let t = vec![1.0f32, f32::NAN];
-        let out = mapped(&t, 2, 1).resampled_to(1, 1).rgba;
+        let out = mapped(&t, 2, 1).pixels(Some((1, 1))).0;
         assert_eq!((out[0], out[1], out[2]), (255, 255, 0), "value was dragged");
         assert!(
             (120..=134).contains(&out[3]),
@@ -700,13 +734,13 @@ mod tests {
 
         // Fully masked stays clear.
         let all_nan = vec![f32::NAN; 2];
-        let out = mapped(&all_nan, 2, 1).resampled_to(1, 1).rgba;
+        let out = mapped(&all_nan, 2, 1).pixels(Some((1, 1))).0;
         assert_eq!(out[3], 0, "a fully masked pixel must stay transparent");
     }
 
     /// Which entry of the two-tone table each pixel shows; `None` where clear.
-    fn tones(image: &ImageData) -> Vec<Option<bool>> {
-        let px = image.rgba.chunks_exact(4);
+    fn tones(rgba: &[u8]) -> Vec<Option<bool>> {
+        let px = rgba.chunks_exact(4);
         px.map(|p| (p[3] > 0).then_some(p[0] == 255)).collect()
     }
 
@@ -718,7 +752,7 @@ mod tests {
         let mut image = mapped(&t, 70, 1);
         image.nearest = true;
         for width in [9, 33, 70, 400] {
-            let out = image.resampled_to(width, 1);
+            let (out, ..) = image.pixels(Some((width, 1)));
             for (j, tone) in tones(&out).into_iter().enumerate() {
                 let source = ((j as f64 + 0.5) * 70.0 / f64::from(width)) as usize;
                 assert_eq!(tone, Some(t[source] == 1.0), "pixel {j} of {width}");
@@ -736,7 +770,7 @@ mod tests {
         };
         // Even a grid of the image's own size has to move the samples.
         assert_eq!(image.raster_grid(3.0, 1.0), Some((3, 1)));
-        let got = tones(&image.resampled_to(20, 1));
+        let got = tones(&image.pixels(Some((20, 1))).0);
         let want = (0..20).map(|j| Some(!(2..13).contains(&j)));
         assert_eq!(got, want.collect::<Vec<_>>());
     }
@@ -751,15 +785,15 @@ mod tests {
             ys: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0].into(),
         };
         image.nearest = true;
-        let got = tones(&image.resampled_to(50, 40));
+        let got = tones(&image.pixels(Some((50, 40))).0);
         for (i, tone) in got.into_iter().enumerate() {
             let (x, y) = ((i % 50) as f64 + 0.5, (i / 50) as f64 + 0.5);
             assert_eq!(tone, Some(x / 50.0 >= 0.3 + 0.4 * y / 40.0), "pixel {i}");
         }
         // Averaged, every pixel is still fully covered.
         image.nearest = false;
-        let out = image.resampled_to(50, 40);
-        assert!(out.rgba.chunks_exact(4).all(|p| p[3] == 255));
+        let (out, ..) = image.pixels(Some((50, 40)));
+        assert!(out.chunks_exact(4).all(|p| p[3] == 255));
     }
 
     #[test]

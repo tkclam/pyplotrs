@@ -223,9 +223,8 @@ impl PdfRenderer {
         let rect = image.rect.abs();
         let (ex, ey) = resample::device_extent(rect, self.transform);
         let grid = image.data.vector_grid(ex, ey, self.ppi);
-        let resampled = grid.map(|(w, h)| image.data.resampled_to(w, h));
-        let data = resampled.as_ref().unwrap_or(&image.data);
-        let img = krilla::image::Image::from_rgba8((*data.rgba).clone(), data.width, data.height);
+        let (rgba, w, h) = image.data.pixels(grid);
+        let img = krilla::image::Image::from_rgba8(rgba, w, h);
         // `draw_image` covers (0,0)..(w,h) in the current space; translate to
         // the destination rect's top-left and let `size` scale it to fill.
         surface.push_transform(&Transform::from_translate(rect.x0 as f32, rect.y0 as f32));
