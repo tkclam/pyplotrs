@@ -31,6 +31,7 @@ Side = Literal["left", "right", "top", "bottom"]
 
 TICK_LABEL_GAP = 2.5
 AXIS_LABEL_GAP = 3.0
+TWIN_GAP = 6.0  # between a twin axis' label and the spine of the next
 TITLE_GAP = 4.0
 LETTER_GAP = 6.0  # between a panel letter and a title next to it
 OFFSET_GAP = 3.0
@@ -38,6 +39,7 @@ CBAR_GAP = 8.0
 CBAR_WIDTH = 11.0
 PIE_WRAP = 0.8  # the names of wedges wrap before the pie gets smaller than this
 PIE_MIN = 0.5  # and warn before it gets smaller than this
+INSET_PAD = 2.0  # kept free around an inset and its labels
 MINOR_TICK = 0.6  # minor tick length relative to major
 BREAK_GAP = 5.0  # between the pieces of a broken axis
 BREAK_MARK = 3.0  # half-length of a break mark across its spine
@@ -67,6 +69,7 @@ class AxisBand:
     rotation: float = 0.0
     thickness: float = 0.0
     tick_thickness: float = 0.0  # tick marks + tick labels, without the axis label
+    outset: float = 0.0  # how far outside the plot it starts
 
 
 @dataclass(kw_only=True)
@@ -278,12 +281,11 @@ def draw_band(
     rect: tuple[float, float, float, float],
     majors: list[float],
     minors: list[float],
-    outset: float = 0.0,
     show_ticks: bool = True,
     reach: tuple[float, float] = (-math.inf, math.inf),
 ) -> None:
     """Draw ``band`` along ``rect`` (x, y, w, h). ``majors``/``minors`` are
-    device positions along the side; ``outset`` moves the band outward. The
+    device positions along the side. The
     label is centered on the side, but kept inside the span ``reach``."""
     th = canvas.theme
     x, y, w, h = rect
@@ -293,7 +295,7 @@ def draw_band(
     tl = th.tick_length
     side = band.side
     sign = {"left": -1.0, "top": -1.0, "right": 1.0, "bottom": 1.0}[side]
-    edge = {"left": x, "right": x + w, "top": y, "bottom": y + h}[side] + sign * outset
+    edge = {"left": x, "right": x + w, "top": y, "bottom": y + h}[side] + sign * band.outset
     horizontal = side in ("top", "bottom")
     if show_ticks:
         for positions, length in ((majors, tl), (minors, tl * MINOR_TICK)):
@@ -643,10 +645,11 @@ def measure(
             if math.isfinite(f):
                 g = hang(*_label_box(canvas, label, th.tick_label_size), ascent, rot)
                 plan.hanging.append((f, g.left, g.right))
-        over_left, over_right = plan.overhang(width_hint)
-        m.left, m.right = max(m.left, over_left), max(m.right, over_right)
+        over = plan.overhang(width_hint)
+        m.left, m.right = max(m.left, over[0]), max(m.right, over[1])
     if frame and yticks.offset:
         m.top += OFFSET_GAP + canvas.measure(yticks.offset, th.tick_label_size).height
+    outsets, over_right = {"right": 0.0, "top": m.top}, m.right
     for twin, which in ax._twins:
         txr, tyr = twin._data_view()
         if which == "x":  # twinx: shares x, own y axis on the right
@@ -655,7 +658,6 @@ def measure(
                 AxisBand("right", twin.yaxis.locate(*tyr, minus=minus), twin.yaxis.label),
                 room=room[1],
             )
-            m.right += band.thickness
             plan.twins.append((twin, band, tyr))
         else:
             band = measure_band(
@@ -663,8 +665,11 @@ def measure(
                 AxisBand("top", twin.xaxis.locate(*txr, minus=minus), twin.xaxis.label),
                 room=room[0],
             )
-            m.top += band.thickness
             plan.twins.append((twin, band, txr))
+        band.outset = outsets[band.side]
+        end = band.outset + band.thickness
+        outsets[band.side] = end + TWIN_GAP
+        m.right, m.top = (over_right + end, m.top) if which == "x" else (m.right, end)
     if ax._colorbar is not None:
         plan.colorbar = measure_colorbar(canvas, ax._colorbar, room)
         thick = CBAR_GAP + CBAR_WIDTH + plan.colorbar.thickness
@@ -816,7 +821,7 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
         twin_views.append(twin_view)
 
     if ax._frame_on:
-        spines = set(th.spines) | {band.side for _, band, _ in plan.twins}
+        spines: set[str] = {*th.spines, *(b.side for _, b, _ in plan.twins if not b.outset)}
         if broken:
             _draw_broken_spines(canvas, spines, xcuts, ycuts)
         else:
@@ -826,25 +831,15 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
     shown = ax._frame_on
     draw_band(canvas, plan.bottom, rect, xs, xm, show_ticks=shown, reach=along_x)
     draw_band(canvas, plan.left, rect, ys, ym, show_ticks=shown, reach=below_letter)
-    top_outset = (
-        canvas.measure(yt.offset, th.tick_label_size).height + OFFSET_GAP
-        if yt.offset and ax._frame_on
-        else 0.0
-    )
-    right_outset = 0.0
     for (_, band, _), tv in zip(plan.twins, twin_views, strict=True):
-        if band.side == "right":
-            majors, minors = (
-                [tv.tf.y(v) for v in t] for t in (band.ticks.values, band.ticks.minor)
-            )
-            draw_band(canvas, band, rect, majors, minors, right_outset, reach=along_y)
-            right_outset += band.thickness
-        else:
-            majors, minors = (
-                [tv.tf.x(v) for v in t] for t in (band.ticks.values, band.ticks.minor)
-            )
-            draw_band(canvas, band, rect, majors, minors, top_outset, reach=along_x)
-            top_outset += band.thickness
+        across = band.side == "right"
+        place_at = tv.tf.y if across else tv.tf.x
+        majors, minors = ([place_at(v) for v in t] for t in (band.ticks.values, band.ticks.minor))
+        draw_band(canvas, band, rect, majors, minors, reach=along_y if across else along_x)
+        if band.outset:  # beyond another twin, so it needs a spine of its own
+            out = band.outset
+            grown = (x, y, w + out, h) if across else (x, y - out, w, h + out)
+            _draw_spines(canvas, {band.side}, grown)
     if ax._colorbar is not None and plan.colorbar is not None:
         draw_colorbar(canvas, ax._colorbar, plan.colorbar, rect, plan.colorbar_outset, place)
     draw_title(canvas, ax, plan, place, rect)
@@ -853,11 +848,25 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
         inset_rect = (x + bx * w, y + (1 - by - bh) * h, bw * w, bh * h)
         ixr, iyr = inset._data_view()
         ix, iy, iw, ih = inset_rect
-        canvas.rects([ix], [iy], [ix + iw], [iy + ih], fill=th.background)
         iplan = measure(inset, canvas, ixr, iyr, iw, ih)
         im = iplan.margins
-        cell = (ix - im.left, iy - im.top, iw + im.left + im.right, ih + im.top + im.bottom)
-        draw(inset, canvas, iplan, Place(inset_rect, cell))
+        cw, ch = iw + im.left + im.right, ih + im.top + im.bottom
+        cx, cy = ix - im.left, iy - im.top
+        # The labels of an inset belong in this plot too, so an inset near an
+        # edge moves in to keep them there, unless it was meant to stick out.
+        if min(bx, by) >= 0 and max(bx + bw, by + bh) <= 1:
+            edge = 2 * INSET_PAD
+            cx = within(cx + cw / 2, cw, (x + edge, x + w - edge)) - cw / 2
+            cy = within(cy + ch / 2, ch, (y + edge, y + h - edge)) - ch / 2
+        cell = (cx, cy, cw, ch)
+        canvas.rects(
+            [cx - INSET_PAD],
+            [cy - INSET_PAD],
+            [cx + cw + INSET_PAD],
+            [cy + ch + INSET_PAD],
+            fill=th.background,
+        )
+        draw(inset, canvas, iplan, Place((cx + im.left, cy + im.top, iw, ih), cell))
     if ax._legend is not None:
         everything = ax._artists + [a for t, _ in ax._twins for a in t._artists]
         items = _legend.entries(everything)
