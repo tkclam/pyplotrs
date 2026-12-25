@@ -59,6 +59,12 @@ features = ["pyo3/extension-module"]
 include = [
     { path = "crates/engine/fonts/*", format = "sdist" },
     { path = "vendor/krilla-0.8.2/**/*", format = "sdist" },
+    # What the tests read, so that a packager can check a build from the sdist.
+    { path = "tests/*.py", format = "sdist" },
+    { path = "examples/*.py", format = "sdist" },
+    { path = "tools/*", format = "sdist" },
+    { path = "docs/*.md", format = "sdist" },
+    { path = "mkdocs.yml", format = "sdist" },
 ]
 
 [tool.pytest.ini_options]
