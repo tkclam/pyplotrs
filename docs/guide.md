@@ -1,5 +1,8 @@
 # Guide
 
+The examples assume `import pyplotrs as pp`, an axes `ax` and data of your own.
+For complete panels to copy, see the [recipes](recipes.md).
+
 ## Figures and axes
 
 A **figure** is the page; an **axes** is one plot on it. Make both with
@@ -48,7 +51,7 @@ passed on (for example to `fig.colorbar`).
 | Events | `eventplot`, `hlines`, `vlines` |
 | Guides | `axhline`, `axvline`, `axhspan`, `axvspan`, `axline` |
 | Shapes | `rectangle`, `circle`, `ellipse`, `polygon`, `arrow` |
-| Text | `text`, `annotate` |
+| Text | `text`, `annotate`; `coords="axes"` places text by fractions of the plot |
 | Figure marks | `scalebar`, `bracket` |
 
 Data can be lists, `array.array`, NumPy arrays, or columns from pandas, polars,
@@ -179,7 +182,20 @@ Arial) is the fallback, and the chosen font is embedded in every saved file.
 
 `dpi` also sets the resolution of images inside vector files, and
 `transparent=True` drops the background. `fig.to_bytes("png")` returns the
-data instead of writing a file. In a notebook a figure displays itself.
+data instead of writing a file. In a notebook a figure displays itself;
+[in a script](recipes.md#look-at-a-figure-without-a-notebook), save it and open
+the file.
+
+## Large data
+
+Lines with millions of points save quickly in every format, because points that
+would not change the drawing are left out (`simplify=False` keeps them all). A
+scatter plot has to keep every marker, so above roughly 100,000 points a PDF or
+SVG becomes large and slow to open: save a PNG, or show the density with
+`hist2d` or `hexbin`.
+
+Rendering does not hold Python's global lock, so a thread pool
+[saves many figures at once](recipes.md#save-many-figures-at-once).
 
 ## Polar, 3D and animation
 
@@ -191,13 +207,26 @@ fig, ax = pp.subplots(projection="3d")
 ax.surface(X, Y, Z)  # also scatter, line, wireframe, bar3d, quiver
 ax.set(elev=25, azim=-60)
 fig.save("surface.html")  # drag to rotate in the browser
+```
 
-pp.animate(lambda i: make_figure(i), frames=60, fps=24).save("movie.gif")
+An animation is a function that returns the figure for a frame:
+
+```python
+def frame(i):
+    fig, ax = pp.subplots()
+    ax.line(x, np.sin(x + i / 10))
+    ax.set(ylim=(-1.1, 1.1))
+    return fig
+
+
+pp.animate(frame, frames=60, fps=24).save("movie.gif")  # or .png, an animated PNG
 ```
 
 ## Coming from matplotlib
 
-The names are mostly the same. The main differences:
+The names are mostly the same; [Coming from
+matplotlib](migrating-from-matplotlib.md) has a full translation table. The main
+differences:
 
 - `plot` is `line` (lines) and `scatter` (markers).
 - `set_xlabel(...)`, `set_xlim(...)` and friends are one call: `ax.set(xlabel=..., xlim=...)`.

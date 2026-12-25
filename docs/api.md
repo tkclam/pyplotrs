@@ -1,6 +1,9 @@
 # API reference
 
-## Creating figures
+Everything below is reached from `import pyplotrs as pp`. Plotting methods return
+the [artist](#artists) they create, and `set` returns the axes.
+
+## Figures
 
 ::: pyplotrs.subplots
 ::: pyplotrs.subplot_mosaic
@@ -10,21 +13,47 @@
 ## Axes
 
 ::: pyplotrs.Axes
+
+## Polar and 3D axes
+
 ::: pyplotrs.polar.PolarAxes
 ::: pyplotrs.axes3d.Axes3D
 
-## Style
+## Themes
 
-::: pyplotrs.Theme
+`pp.themes.default`, `pp.themes.dark` and `pp.themes.grayscale` are built in.
+
 ::: pyplotrs.set_theme
+::: pyplotrs.get_theme
+::: pyplotrs.Theme
+
+## Colors and colormaps
+
 ::: pyplotrs.colors
 ::: pyplotrs.colormaps
-::: pyplotrs.norms
-::: pyplotrs.scales
-::: pyplotrs.ticker
-::: pyplotrs.text
 
-## Artists and animation
+## Norms
+
+::: pyplotrs.norms
+
+## Scales
+
+::: pyplotrs.scales
+
+## Tick labels
+
+::: pyplotrs.ticker
+
+## Text
+
+::: pyplotrs.text
+::: pyplotrs.MathTextWarning
+
+## Animation
+
+::: pyplotrs.animate
+::: pyplotrs.Animation
+
+## Artists
 
 ::: pyplotrs.artists
-::: pyplotrs.animation
