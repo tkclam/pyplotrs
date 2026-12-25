@@ -1,10 +1,11 @@
 """Artists: the marks drawn inside an axes.
 
 Plotting methods such as ``Axes.line`` create these and return them, so a mark
-can be adjusted after the fact::
+can be adjusted after the fact, with the names and values the method takes::
 
     ln = ax.line(x, y)
-    ln.color = ax.theme.color("C3")
+    ln.color = "C3"
+    ln.remove()
 
 Each artist reports the data range it covers (for autoscaling), draws itself,
 and describes its legend key.
@@ -12,22 +13,60 @@ and describes its legend key.
 
 from __future__ import annotations
 
+import functools
 import math
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, fields, replace
+from types import NoneType
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Generic,
+    Literal,
+    TypeVar,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
-from . import _core
-from ._canvas import NO_LINE, Canvas, HAlign, VAlign, dash
-from ._data import Array, f64, union
+from . import _check, _core, _hints
+from . import colormaps as _colormaps
+from . import norms as _norms
+from ._canvas import NO_LINE, Canvas, HAlign, Style, VAlign, Weight, dash
+from ._data import Array, column, f64, union
 from .colormaps import Colormap
-from .colors import RGBA, with_alpha
+from .colors import RGBA, ColorLike, with_alpha
 from .norms import Norm
-from .text import Label
+from .text import Label, as_label
 
 if TYPE_CHECKING:
     from .scales import Scale
 
 Range = tuple[float, float]
+
+BLACK: Any = (0, 0, 0, 255)
+NONE: Any = None  # typed so that attributes keep their own type
+
+if TYPE_CHECKING:
+    # Attributes that read as one type and can be set with any spelling of it.
+    class ColorAttr:
+        def __get__(self, mark: Any, cls: Any = None) -> RGBA: ...
+        def __set__(self, mark: Any, value: ColorLike) -> None: ...
+
+    class OptionalColorAttr:
+        def __get__(self, mark: Any, cls: Any = None) -> RGBA | None: ...
+        def __set__(self, mark: Any, value: ColorLike | None) -> None: ...
+
+    class CmapAttr:
+        def __get__(self, mark: Any, cls: Any = None) -> Colormap: ...
+        def __set__(self, mark: Any, value: Colormap | str | None) -> None: ...
+
+    class NormAttr:
+        def __get__(self, mark: Any, cls: Any = None) -> Norm: ...
+        def __set__(self, mark: Any, value: Norm | str | None) -> None: ...
+else:
+    ColorAttr, OptionalColorAttr, CmapAttr, NormAttr = RGBA, RGBA | None, Colormap, Norm
 
 
 @dataclass
@@ -83,14 +122,182 @@ def _sample(n: int, k: int = 300) -> range:
     return range(0, n, max(1, n // k))
 
 
+Check = Callable[[str, Any], Any]
+
+
+def _check_for(name: str, hint: Any) -> Check | type | None:
+    """How a field is checked: a function, or `RGBA`, `Colormap` or `Norm`,
+    which take more than the value to resolve. ``None`` if it cannot be set."""
+    if name in _check.BY_NAME and hint is not int:
+        return _check.BY_NAME[name]
+    for kind in (RGBA, Colormap, Norm):
+        if hint == kind:
+            return kind
+    if hint == Label:
+        return lambda name, value: as_label(value)
+    if get_origin(hint) is Literal:
+        return lambda name, value: _check.choice(name, value, get_args(hint))
+    if get_origin(hint) is tuple and set(get_args(hint)) == {float}:
+        return lambda name, value: _check.pair(name, value, len(get_args(hint)))
+    return {float: _check.number, bool: _check.flag, Any: column_check}.get(hint)
+
+
+def column_check(name: str, value: Any) -> Array:
+    return column(value, name)
+
+
+@functools.cache
+def _attributes(cls: type[Artist]) -> dict[str, tuple[Any, bool]]:
+    """The check for each attribute of a mark, and whether it may be ``None``."""
+    out, hints = {}, get_type_hints(cls)
+    for f in fields(cls):
+        name, hint = f.name, hints[f.name]
+        if name in cls._FIXED:
+            continue
+        optional = hint is not Any and NoneType in get_args(hint)
+        kinds = [a for a in get_args(hint) if a is not NoneType] if optional else [hint]
+        if hint == Label | None:
+            kinds = [Label]
+        check = _check_for(name, kinds[0])
+        if check is not None:
+            out[name] = (check, optional)
+    return out
+
+
+@functools.cache
+def _options(cls: type[Artist]) -> list[tuple[str, Check, Any]]:
+    """The attributes to check when a mark is made, with their defaults, which
+    are fine: those that hold an option as it was passed, and not a color or a
+    column that is already resolved."""
+    return [
+        (name, check, None if optional else getattr(cls, name, None))
+        for name, (check, optional) in _attributes(cls).items()
+        if check not in (RGBA, Colormap, Norm, column_check)
+    ]
+
+
+def _fading(old: float, new: float) -> bytes:
+    """The opacity (0-255) that each opacity becomes when `Artist.alpha`, which
+    is part of it, goes from ``old`` to ``new``."""
+    opaque = with_alpha(BLACK, old)[3]
+    own = (255 if a == opaque else min(255, a / old) if old else 255 for a in range(256))
+    return bytes(round(a * new) for a in own)
+
+
+def _faded(color: RGBA, table: bytes) -> RGBA:
+    return (color[0], color[1], color[2], table[color[3]])
+
+
 @dataclass(eq=False)
 class Artist:
-    """Base class for marks."""
+    """Base class for marks.
+
+    Once a mark is on an axes, its attributes accept what the plotting method
+    does (``mark.color = "red"``) and anything else raises.
+    """
 
     label: Label | None = field(default=None, kw_only=True)
+    #: Opacity; already part of `color`.
+    alpha: float = field(default=1.0, kw_only=True)
     zorder: float = field(default=0.0, kw_only=True)
     #: Clip to the plot area.
     clip: bool = field(default=True, kw_only=True)
+
+    #: Attributes that are used up when the mark is made.
+    _FIXED: ClassVar[frozenset[str]] = frozenset()
+    #: The axes the mark is on. Until it is, attributes are set unchecked.
+    _axes = NONE
+    #: Whether the edge has the color of the fill, at full strength.
+    _edge_follows: ClassVar[bool] = False
+    #: Marks that were added along with this one (a pie's labels).
+    _others: ClassVar[Sequence[Artist]] = ()
+
+    def _place(self, axes: Any) -> None:
+        """Check the options and tie the mark to its axes."""
+        own = vars(self)
+        for name, check, default in _options(type(self)):
+            value = own[name]
+            if value is not default:
+                own[name] = check(name, value)
+        own["_axes"] = axes
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if (
+            self._axes is not None
+            and name[:1] != "_"
+            and not isinstance(getattr(type(self), name, None), Shared)  # checked by the parts
+        ):
+            value = self._resolve(name, value)
+            if name == "alpha":
+                table = _fading(self.alpha, value)
+                object.__setattr__(self, name, value)
+                self._fade(table)
+            elif name == "color":
+                self._unmap()
+                if self._edge_follows:
+                    object.__setattr__(self, "edgecolor", value)
+                value = None if value is None else with_alpha(value, self.alpha)
+        object.__setattr__(self, name, value)
+
+    def _resolve(self, name: str, value: Any) -> Any:
+        """``value`` as the attribute ``name`` holds it."""
+        kind = type(self).__name__
+        known = _attributes(type(self))
+        if name not in known:
+            if any(name == f.name for f in fields(self)):
+                raise AttributeError(
+                    f"the {name} of {kind} cannot be changed; remove() it and plot again"
+                )
+            raise AttributeError(self._unknown(name))
+        check, optional = known[name]
+        if value is None and optional:
+            return None
+        if check is RGBA:
+            return self._axes.theme.color(value)
+        if check in (Colormap, Norm):
+            if getattr(self, "cmap", None) is None:
+                raise AttributeError(f"this {kind} is not colored by value, so it has no {name}")
+            if check is Colormap:
+                return _colormaps.get(value or "viridis")
+            return _norms.get(value).autoscale(vars(self)["values"])
+        value = check(name, value)
+        if check is column_check and len(value) != len(getattr(self, name)):
+            raise ValueError(
+                f"{name} must keep its {len(getattr(self, name))} values, got {len(value)}; "
+                "to plot more or fewer, remove() the mark and plot again"
+            )
+        return value
+
+    def _unknown(self, name: str) -> str:
+        names = sorted(_attributes(type(self)))
+        text = f"{type(self).__name__} has no attribute {name!r}"
+        meant = _hints.suggest(name, names)
+        return f"{text}; did you mean {meant!r}?" if meant else f"{text}; it has {', '.join(names)}"
+
+    def _fade(self, table: bytes) -> None:
+        """Change the opacity of the colors, as given by `_fading`."""
+        own = vars(self)
+        if "color" in own and own["color"] is None and "fills" not in own:
+            own["color"] = self._axes.theme.text_color  # what no color means for text
+        color = own.get("color")
+        if color is not None:
+            own["color"] = _faded(color, table)
+        for name in ("fills", "rgba"):
+            if own.get(name) is not None:
+                pixels = bytearray(own[name])
+                pixels[3::4] = pixels[3::4].translate(table)
+                own[name] = bytes(pixels)
+
+    def _unmap(self) -> None:
+        """Forget the colors of single points or bars: one color is wanted."""
+        vars(self).update({k: None for k in ("fills", "values") if k in vars(self)})
+
+    def remove(self) -> None:
+        """Take the mark off its axes, with its legend entry and colorbar."""
+        if self._axes is None or self not in self._axes._artists:
+            raise ValueError(f"this {type(self).__name__} is not on an axes, or is part of a mark")
+        self._axes._drop({self, *self._others})
+        self._axes = NONE
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         """The data range covered on each axis (``None`` if it covers none)."""
@@ -128,9 +335,18 @@ def _highest(*values: float | None) -> float | None:
 class Mappable:
     """A mark colored through a colormap; pass it to ``Figure.colorbar``."""
 
-    cmap: Colormap
-    norm: Norm
+    cmap: CmapAttr
+    norm: NormAttr
     alpha: float
+
+
+def _remapping(self: Any, name: str, value: Any) -> None:
+    """``__setattr__`` of marks that color their parts when they are made."""
+    Artist.__setattr__(self, name, value)
+    if self._axes is not None and name in ("cmap", "norm", "values"):
+        lut, code = self.norm.lut(self.cmap, self.alpha)
+        lo, hi = self.norm.limits
+        vars(self)["fills"] = _core.map_colors(self.values, lut, lo, hi, code)
 
 
 # -- lines and points --------------------------------------------------------------
@@ -140,7 +356,7 @@ class Mappable:
 class Line(Artist, Mappable):
     xs: Array = field(repr=False)
     ys: Array = field(repr=False)
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     linewidth: float = 1.2
     linestyle: str = "solid"
     marker: str | None = None
@@ -148,9 +364,8 @@ class Line(Artist, Mappable):
     simplify: bool = True
     #: Per-point values colored through `cmap` and `norm` (optional).
     values: Array | None = field(default=None, repr=False)
-    cmap: Colormap | None = None  # type: ignore[assignment]
-    norm: Norm | None = None  # type: ignore[assignment]
-    alpha: float = 1.0
+    cmap: CmapAttr = NONE
+    norm: NormAttr = NONE
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         return _range(self.xs, xscale), _range(self.ys, yscale)
@@ -221,16 +436,15 @@ class Line(Artist, Mappable):
 class Scatter(Artist, Mappable):
     xs: Array = field(repr=False)
     ys: Array = field(repr=False)
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     size: float = 5.0
     marker: str = "o"
-    edgecolor: RGBA | None = None
+    edgecolor: OptionalColorAttr = NONE
     edgewidth: float = 1.0
     #: Per-point values colored through `cmap` and `norm` (optional).
     values: Array | None = field(default=None, repr=False)
-    cmap: Colormap | None = None  # type: ignore[assignment]
-    norm: Norm | None = None  # type: ignore[assignment]
-    alpha: float = 1.0
+    cmap: CmapAttr = NONE
+    norm: NormAttr = NONE
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         return _range(self.xs, xscale), _range(self.ys, yscale)
@@ -269,7 +483,7 @@ class Segments(Artist):
     y0: Array = field(repr=False)
     x1: Array = field(repr=False)
     y1: Array = field(repr=False)
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     linewidth: float = 1.0
     linestyle: str = "solid"
 
@@ -309,8 +523,8 @@ class Rects(Artist):
     y0: Array = field(repr=False)
     x1: Array = field(repr=False)
     y1: Array = field(repr=False)
-    color: RGBA = (0, 0, 0, 255)
-    edgecolor: RGBA | None = None
+    color: ColorAttr = BLACK
+    edgecolor: OptionalColorAttr = NONE
     edgewidth: float = 0.75
     hatch: str | None = None
     #: Per-rectangle RGBA bytes, overriding `color`.
@@ -373,6 +587,17 @@ class Rects(Artist):
 
 
 @dataclass(eq=False)
+class MappedRects(Rects, Mappable):
+    """Rectangles whose `fills` come from values through a colormap."""
+
+    values: Array = field(default=None, repr=False)
+    cmap: CmapAttr = NONE
+    norm: NormAttr = NONE
+
+    __setattr__ = _remapping
+
+
+@dataclass(eq=False)
 class Band(Artist):
     """The region between ``lo`` and ``hi`` along ``seq`` (``fill_between``).
     With ``vertical``, ``seq`` runs along y."""
@@ -380,7 +605,7 @@ class Band(Artist):
     seq: Array = field(repr=False)
     lo: Array = field(repr=False)
     hi: Array = field(repr=False)
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     vertical: bool = False
     sticky_values: list[float] = field(default_factory=list, repr=False)
 
@@ -416,8 +641,8 @@ class Polygons(Artist):
     xs: Array = field(repr=False)
     ys: Array = field(repr=False)
     counts: list[int] = field(repr=False)
-    color: RGBA | None = (0, 0, 0, 255)
-    edgecolor: RGBA | None = None
+    color: OptionalColorAttr = BLACK
+    edgecolor: OptionalColorAttr = NONE
     edgewidth: float = 1.0
     linestyle: str = "solid"
     hatch: str | None = None
@@ -489,6 +714,17 @@ class Polygons(Artist):
         return xs, ys
 
 
+@dataclass(eq=False)
+class MappedPolygons(Polygons, Mappable):
+    """Polygons whose `fills` come from values through a colormap."""
+
+    values: Array = field(default=None, repr=False)
+    cmap: CmapAttr = NONE
+    norm: NormAttr = NONE
+
+    __setattr__ = _remapping
+
+
 # -- images ------------------------------------------------------------------------
 
 
@@ -521,10 +757,9 @@ class Image(Artist, Mappable):
     width: int = 0
     height: int = 0
     extent: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
-    cmap: Colormap = None  # type: ignore[assignment]
-    norm: Norm = None  # type: ignore[assignment]
+    cmap: CmapAttr = NONE
+    norm: NormAttr = NONE
     origin: Literal["upper", "lower"] = "upper"
-    alpha: float = 1.0
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         x0, x1, y0, y1 = self.extent
@@ -590,12 +825,69 @@ class RGBImage(Artist):
 # -- composite marks -------------------------------------------------------------
 
 
+G = TypeVar("G")
+S = TypeVar("S")
+
+
+class Shared(Generic[G, S]):
+    """An attribute that the parts of a group and its legend key have in common.
+    Reads as a ``G``, and takes any ``S``."""
+
+    def __set_name__(self, cls: type, name: str) -> None:
+        self.name = name
+
+    def _parts(self, group: Group) -> list[Artist]:
+        # A width of 0 marks a part without a stroke, such as an arrow head.
+        parts = [c for c in group.children if self.name in _attributes(type(c))]
+        return [c for c in parts if self.name != "linewidth" or getattr(c, self.name)]
+
+    def __get__(self, group: Any, cls: Any = None) -> G:
+        if group is None:
+            return self  # type: ignore[return-value]
+        parts = self._parts(group)
+        if not parts:
+            raise AttributeError(group._unknown(self.name))
+        return getattr(parts[0], self.name)
+
+    def __set__(self, group: Any, value: S) -> None:
+        parts = self._parts(group)
+        if not parts:
+            raise AttributeError(group._unknown(self.name))
+        for part in parts:
+            setattr(part, self.name, value)
+        if group.key is not None:
+            shared = {self.name: getattr(parts[0], self.name)}
+            vars(group)["key"] = replace(group.key, **shared)
+
+
 @dataclass(eq=False)
 class Group(Artist):
     """Several artists acting as one mark (one legend entry)."""
 
-    children: list[Artist] = field(default_factory=list)
-    key: Key | None = None
+    children: Sequence[Artist] = field(default_factory=list, repr=False)
+    key: Key | None = field(default=None, repr=False)
+
+    color = Shared[RGBA, ColorLike]()
+    linewidth = Shared[float, float]()
+    linestyle = Shared[str, str]()
+    marker = Shared[str | None, str | None]()
+    markersize = Shared[float, float]()
+
+    def _place(self, axes: Any) -> None:
+        super()._place(axes)
+        for c in self.children:
+            c.alpha = self.alpha
+            c._place(axes)
+
+    def _fade(self, table: bytes) -> None:
+        for c in self.children:
+            c._fade(table)
+            vars(c)["alpha"] = self.alpha
+        if self.key is not None:
+            vars(self)["key"] = replace(self.key, color=_faded(self.key.color, table))
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} of {len(self.children)} marks>"
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         xr = yr = None
@@ -640,9 +932,13 @@ class ContourSet(Group, Mappable):
     """Contour lines or filled contours; colormapped, so it can have a colorbar."""
 
     levels: list[float] = field(default_factory=list)
-    cmap: Colormap = None  # type: ignore[assignment]
-    norm: Norm = None  # type: ignore[assignment]
-    alpha: float = 1.0
+    cmap: CmapAttr = NONE
+    norm: NormAttr = NONE
+
+    _FIXED = frozenset({"cmap", "norm"})  # the levels are colored when they are made
+
+    def __repr__(self) -> str:
+        return f"<ContourSet with {len(self.levels)} levels>"
 
 
 @dataclass(eq=False)
@@ -653,7 +949,7 @@ class ErrorBars(Artist):
     ys: Array = field(repr=False)
     xerr: tuple[Array, Array] | None = field(default=None, repr=False)
     yerr: tuple[Array, Array] | None = field(default=None, repr=False)
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     linewidth: float = 1.0
     linestyle: str = "none"
     marker: str | None = "o"
@@ -741,7 +1037,7 @@ class Arrows(Artist):
     ys: Array = field(repr=False)
     us: Array = field(repr=False)
     vs: Array = field(repr=False)
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     linewidth: float = 1.0
     head_length: float = 5.0
     head_width: float = 2.2
@@ -778,7 +1074,7 @@ class BoxPlot(Artist):
 
     positions: list[float] = field(repr=False)
     stats: list[dict[str, Any]] = field(repr=False)
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     width: float = 0.5
     showfliers: bool = True
     vertical: bool = True
@@ -855,7 +1151,7 @@ class RefLine(Artist):
     vertical: bool = False
     lo: float = 0.0
     hi: float = 1.0
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     linewidth: float = 0.8
     linestyle: str = "solid"
 
@@ -883,7 +1179,7 @@ class SpanBand(Artist):
     lo: float = 0.0
     hi: float = 1.0
     vertical: bool = False
-    color: RGBA = (0, 0, 0, 64)
+    color: ColorAttr = BLACK
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         r = (min(self.lo, self.hi), max(self.lo, self.hi))
@@ -908,7 +1204,7 @@ class AxLine(Artist):
 
     p1: tuple[float, float] = (0.0, 0.0)
     p2: tuple[float, float] = (1.0, 1.0)
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     linewidth: float = 0.8
     linestyle: str = "solid"
 
@@ -945,7 +1241,7 @@ class ScaleBar(Artist):
     xlabel: Label | None = None
     ylabel: Label | None = None
     loc: str | tuple[float, float] = "lower right"
-    color: RGBA | None = None
+    color: OptionalColorAttr = NONE
     linewidth: float = 1.5
     fontsize: float | None = None
     #: Gap between the bars and the plot edge, in points.
@@ -1018,7 +1314,7 @@ class Bracket(Artist):
     text: Label = "*"
     #: Room reserved above ``y`` for the text, in data units.
     headroom: float = 0.0
-    color: RGBA | None = None
+    color: OptionalColorAttr = NONE
     linewidth: float = 0.8
     fontsize: float | None = None
     #: Length of the downward ticks at each end, in points.
@@ -1061,9 +1357,9 @@ class Text(Artist):
     y: float = 0.0
     text: Label = ""
     fontsize: float | None = None
-    color: RGBA | None = None
-    weight: str = "normal"
-    style: str = "normal"
+    color: OptionalColorAttr = NONE
+    weight: Weight = "normal"
+    style: Style = "normal"
     ha: HAlign = "left"
     va: VAlign = "baseline"
     rotation: float = 0.0
@@ -1098,7 +1394,7 @@ class Annotation(Text):
 
     target: tuple[float, float] = (0.0, 0.0)
     arrow: bool = True
-    arrowcolor: RGBA | None = None
+    arrowcolor: OptionalColorAttr = NONE
 
     def draw(self, canvas: Canvas, view: View) -> None:
         if self.arrow:

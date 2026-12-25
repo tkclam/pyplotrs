@@ -64,10 +64,9 @@ def test_scalebar_sits_in_its_corner():
 
 
 def test_scalebar_rejects_unknown_corners():
-    fig, ax = pp.subplots()
-    ax.scalebar(x=1, loc="middle")
-    with pytest.raises(ValueError, match="scalebar loc"):
-        fig.to_bytes("png")
+    _, ax = pp.subplots()
+    with pytest.raises(ValueError, match="'upper left' or a data point"):
+        ax.scalebar(x=1, loc="middle")
 
 
 # -- brackets --------------------------------------------------------------------------

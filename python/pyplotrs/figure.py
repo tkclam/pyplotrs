@@ -17,7 +17,7 @@ import textwrap
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, overload
 
-from . import _data, _frame, _legend
+from . import _data, _frame, _hints, _legend
 from ._canvas import Canvas
 from ._frame import ColorbarSpec, Margins
 from .artists import Mappable
@@ -61,9 +61,13 @@ def _axes_class(projection: Projection) -> type:
     raise ValueError(f"unknown projection {projection!r}; expected None, '3d' or 'polar'")
 
 
-class Figure:
+class Figure(_hints.Strict):
     """A page holding axes on a grid. Create with `subplots`, `subplot_mosaic`
     or `figure`."""
+
+    _ATTRIBUTES = frozenset(
+        {"size", "theme", "nrows", "ncols", "width_ratios", "height_ratios", "sharex", "sharey"}
+    )
 
     def __init__(
         self,
@@ -84,16 +88,16 @@ class Figure:
         self.width_ratios = _ratios(width_ratios, self.ncols, "width_ratios")
         self.height_ratios = _ratios(height_ratios, self.nrows, "height_ratios")
         self.sharex, self.sharey = sharex, sharey
-        self.suptitle: Label | None = None
+        self._suptitle: Label | None = None
         self._slots: list[tuple[Any, Span]] = []
         self._legend: _legend.LegendSpec | None = None
 
     # -- building ------------------------------------------------------------------
 
     @property
-    def axes(self) -> list[Any]:
+    def axes(self) -> tuple[Any, ...]:
         """Every axes in the figure, in the order added."""
-        return [ax for ax, _ in self._slots]
+        return tuple(ax for ax, _ in self._slots)
 
     @overload
     def add_axes(
@@ -155,8 +159,12 @@ class Figure:
     def set(self, *, suptitle: Label | None = None) -> Figure:
         """Set the figure title."""
         if suptitle is not None:
-            self.suptitle = as_label(suptitle)
+            self._suptitle = as_label(suptitle)
         return self
+
+    def suptitle(self, text: Label) -> Figure:
+        """A title above all the axes: short for ``set(suptitle=text)``."""
+        return self.set(suptitle=text)
 
     def legend(
         self,
@@ -286,9 +294,9 @@ class Figure:
         top, bottom, left, right = OUTER, h - OUTER, OUTER, w - OUTER
 
         title_lines: list[Label] = []
-        if self.suptitle:
+        if self._suptitle:
             title_lines = _wrap(
-                canvas, self.suptitle, w - 2 * OUTER, th.suptitle_size, th.suptitle_weight
+                canvas, self._suptitle, w - 2 * OUTER, th.suptitle_size, th.suptitle_weight
             )
             for line in title_lines:
                 top += canvas.measure(line, th.suptitle_size, th.suptitle_weight).height
@@ -400,7 +408,7 @@ class Figure:
 
     def _description(self) -> tuple[str, str]:
         """``(title, alt text)`` for accessible output, from the figure's labels."""
-        parts = [plain(self.suptitle)] if self.suptitle else []
+        parts = [plain(self._suptitle)] if self._suptitle else []
         for ax in self.axes:
             if ax.title:
                 parts.append(plain(ax.title))
@@ -410,7 +418,7 @@ class Figure:
             )
             if xl and yl:
                 parts.append(f"{plain(yl)} versus {plain(xl)}")
-        title = plain(self.suptitle) if self.suptitle else (parts[0] if parts else "Figure")
+        title = plain(self._suptitle) if self._suptitle else (parts[0] if parts else "Figure")
         return title, "; ".join(parts) or "Figure"
 
     def to_bytes(
@@ -518,7 +526,6 @@ class Figure:
             "savefig": "use save(path)",
             "tight_layout": "layout is automatic",
             "add_subplot": "use add_axes(row, col, ...)",
-            "suptitle": "use set(suptitle=...)",
         }
         if hints.get(name):
             raise AttributeError(f"Figure has no {name!r}; {hints[name]}")

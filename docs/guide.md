@@ -36,8 +36,15 @@ Or place axes on a grid yourself with `fig = pp.figure(nrows=2, ncols=3)` and
 
 ## Plotting
 
-Every plotting method returns the artist it creates, so it can be adjusted or
-passed on (for example to `fig.colorbar`).
+Every plotting method returns the mark it adds. Pass it on (to `fig.colorbar`,
+for example), or change it later by the names the method uses:
+
+```python
+line = ax.line(x, y)
+line.color = "C3"  # any spelling of a color
+line.linewidth = 2
+line.remove()
+```
 
 | | |
 |---|---|

@@ -83,7 +83,7 @@ def test_marks_return_their_artist():
     fig, ax = pp.subplots()
     line = ax.line(X, Y, label="a")
     assert isinstance(line, pp.artists.Line)
-    assert ax.artists == [line]
+    assert ax.artists == (line,)
     line.color = (255, 0, 0, 255)  # artists can be restyled after the fact
     fig.to_bytes("png", dpi=50)
 

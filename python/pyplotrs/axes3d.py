@@ -21,9 +21,9 @@ from typing import Any, Literal
 from . import _core, _legend
 from . import _data as data
 from . import colormaps as _colormaps
-from ._canvas import NO_LINE, Canvas, check_linestyle, check_marker, dash
+from ._canvas import NO_LINE, Canvas, dash
 from ._frame import TITLE_GAP, Margins
-from .artists import Artist, Key, View
+from .artists import BLACK, NONE, Artist, CmapAttr, ColorAttr, Key, OptionalColorAttr, View
 from .axes import AxesBase, Cmap, Color
 from .colors import RGBA, with_alpha
 from .scales import nice_ticks
@@ -70,16 +70,18 @@ class Mark3D(Artist):
     xs: Any = field(default=None, repr=False)
     ys: Any = field(default=None, repr=False)
     zs: Any = field(default=None, repr=False)
-    color: RGBA = (0, 0, 0, 255)
+    color: ColorAttr = BLACK
     size: float = 5.0
-    marker: str | None = "o"
-    edgecolor: RGBA | None = None
+    marker: str = "o"
+    edgecolor: OptionalColorAttr = NONE
     linewidth: float = 1.2
     linestyle: str = "solid"
     shape: tuple[int, int] = (0, 0)  # grid rows, cols for surfaces/wireframes
-    cmap: _colormaps.Colormap | None = None
-    alpha: float = 1.0
-    extra: Any = field(default=None, repr=False)  # bar sizes / arrow vectors
+    cmap: CmapAttr = NONE
+    #: Bar sizes or arrow vectors.
+    extra: Any = field(default=None, repr=False)
+
+    _FIXED = frozenset({"extra"})
 
     def legend_key(self) -> Key:
         if self.kind == "scatter":
@@ -93,6 +95,9 @@ class Mark3D(Artist):
         if self.kind in ("surface", "bar"):
             return Key("patch", self.color)
         return Key("line", self.color, self.linewidth, self.linestyle)
+
+    def _unmap(self) -> None:
+        vars(self)["cmap"] = None
 
     def draw(self, canvas: Canvas, view: View) -> None:  # drawn by Axes3D
         pass
@@ -345,6 +350,7 @@ class Axes3D(AxesBase):
     """A 3D axes."""
 
     is_3d = True
+    _ATTRIBUTES = AxesBase._ATTRIBUTES | {"xlabel", "ylabel", "zlabel", "elev", "azim"}
 
     def __init__(self, theme: Any, figure: Any = None) -> None:
         super().__init__(theme, figure)
@@ -354,11 +360,11 @@ class Axes3D(AxesBase):
         self._lims: list[tuple[float, float] | None] = [None, None, None]
         self.elev, self.azim = 30.0, -60.0
 
-    def _mark(self, label: Any, zorder: float, **kw: Any) -> Mark3D:
+    def _mark(self, label: Any, zorder: float, alpha: float, **kw: Any) -> Mark3D:
         for k in ("xs", "ys", "zs"):
             kw[k] = data.column(kw[k], f"{kw['kind']}: {k[0]}")
         data.same_length(kw["kind"], x=kw["xs"], y=kw["ys"], z=kw["zs"])
-        return self._add(Mark3D(**kw), label, zorder)
+        return self._add(Mark3D(**kw), label, zorder, alpha)
 
     def scatter(
         self,
@@ -378,13 +384,14 @@ class Axes3D(AxesBase):
         return self._mark(
             label,
             zorder,
+            alpha,
             kind="scatter",
             xs=x,
             ys=y,
             zs=z,
             color=self._color(color, alpha),
-            size=self.theme.marker_size if size is None else float(size),
-            marker=check_marker(marker) or "o",
+            size=self.theme.marker_size if size is None else size,
+            marker=marker,
             edgecolor=None if edgecolor is None else self.theme.color(edgecolor),
         )
 
@@ -406,13 +413,14 @@ class Axes3D(AxesBase):
         return self._mark(
             label,
             zorder,
+            alpha,
             kind="line",
             xs=x,
             ys=y,
             zs=z,
             color=self._color(color, alpha),
-            linewidth=self.theme.line_width if linewidth is None else float(linewidth),
-            linestyle=check_linestyle(linestyle),
+            linewidth=self.theme.line_width if linewidth is None else linewidth,
+            linestyle=linestyle,
         )
 
     def surface(
@@ -440,10 +448,10 @@ class Axes3D(AxesBase):
                 color=with_alpha(col, alpha),
                 shape=(nr, nc),
                 cmap=cm,
-                alpha=alpha,
             ),
             label,
             zorder,
+            alpha,
         )
 
     def wireframe(
@@ -467,11 +475,12 @@ class Axes3D(AxesBase):
                 ys=ys,
                 zs=zs,
                 color=self._color(color, alpha),
-                linewidth=float(linewidth),
+                linewidth=linewidth,
                 shape=(nr, nc),
             ),
             label,
             zorder,
+            alpha,
         )
 
     def bar3d(
@@ -497,6 +506,7 @@ class Axes3D(AxesBase):
         return self._mark(
             label,
             zorder,
+            alpha,
             kind="bar",
             xs=xs,
             ys=y,
@@ -531,12 +541,13 @@ class Axes3D(AxesBase):
         return self._mark(
             label,
             zorder,
+            alpha,
             kind="quiver",
             xs=xs,
             ys=y,
             zs=z,
             color=self._color(color, alpha),
-            linewidth=float(linewidth),
+            linewidth=linewidth,
             extra=vec,
         )
 
