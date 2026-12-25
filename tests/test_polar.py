@@ -1,0 +1,139 @@
+"""Polar plots: angles, radii, grid and labels."""
+
+import math
+
+import pytest
+
+import pyplotrs as pp
+
+from .conftest import decode_png, known, pixel
+from .drawn import RED, red, shapes, texts
+
+
+def rim(fig):
+    """Center and radius of the outer circle."""
+    left, top, right, bottom = max(
+        (s.bounds for s in shapes(fig) if len(s.points) > 60 and s.stroke != RED and not s.fill),
+        key=lambda b: b[2] - b[0],
+    )
+    assert right - left == pytest.approx(bottom - top, abs=0.01)
+    return (left + right) / 2, (top + bottom) / 2, (right - left) / 2
+
+
+def polar(fig, p):
+    """``(radius / rim, angle in degrees)`` of a page point, counterclockwise from the right."""
+    cx, cy, radius = rim(fig)
+    x, y = p[0] - cx, cy - p[1]
+    return math.hypot(x, y) / radius, math.degrees(math.atan2(y, x)) % 360
+
+
+ORIENTATIONS = {
+    "default": ({}, 0, 1),
+    "compass": ({"theta_zero": "N", "theta_direction": -1}, 90, -1),
+    "west": ({"theta_zero": "W"}, 180, 1),
+    "radians": ({"theta_zero": math.pi / 4}, 45, 1),
+}
+
+
+@pytest.mark.parametrize("name", ORIENTATIONS)
+@pytest.mark.parametrize("mark", ["line", "scatter", "fill"])
+def test_points_sit_at_their_angle_and_radius(mark, name):
+    settings, zero, direction = ORIENTATIONS[name]
+    fig, ax = pp.subplots(projection="polar")
+    degrees, r = [10, 100, 200, 300], [1.0, 2.0, 1.5, 3.0]
+    kw = {"alpha": 1} if mark == "fill" else {}
+    getattr(ax, mark)([math.radians(d) for d in degrees], r, color=RED, **kw)
+    ax.set(rmin=0.5, rmax=4, **settings)
+    got = [polar(fig, p) for s in red(fig) for p in s.points]
+    for (radius, angle), d, v in zip(got, degrees, r, strict=True):
+        assert radius == pytest.approx((v - 0.5) / 3.5, abs=1e-3)
+        assert angle == pytest.approx((zero + direction * d) % 360, abs=0.1)
+
+
+@pytest.mark.parametrize("name", ORIENTATIONS)
+def test_angle_labels_stand_on_their_spokes(name):
+    settings, zero, direction = ORIENTATIONS[name]
+    fig, ax = pp.subplots(projection="polar")
+    ax.set(thetagrids=[0, 45, 135, 250], **settings)
+    measure, size = fig._render().measure, ax.theme.tick_label_size
+    seen = 0
+    for s, (x, y) in texts(fig):
+        if s.endswith("°"):
+            e = measure(s, size)
+            middle = (x + e.width / 2, y - (e.ascent - e.depth) / 2)
+            radius, angle = polar(fig, middle)
+            assert angle == pytest.approx((zero + direction * float(s[:-1])) % 360, abs=0.2)
+            assert radius > 1
+            seen += 1
+    assert seen == 4
+    spokes = [
+        s.points for s in shapes(fig) if s.stroke == ax.theme.grid_color and len(s.points) == 2
+    ]
+    want = sorted((zero + direction * d) % 360 for d in (0, 45, 135, 250))
+    assert sorted(polar(fig, b)[1] for _, b in spokes) == pytest.approx(want, abs=0.1)
+
+
+def test_radial_labels_stand_on_their_circles():
+    fig, ax = pp.subplots(projection="polar")
+    ax.set(rmin=1, rmax=5, rticks=[2, 4], rlabel_angle=0)
+    cx, _, radius = rim(fig)
+    at = dict(texts(fig))
+    circles = sorted(
+        (s.bounds[2] - s.bounds[0]) / 2
+        for s in shapes(fig)
+        if s.stroke == ax.theme.grid_color and len(s.points) > 60
+    )
+    assert circles == pytest.approx([radius / 4, radius * 3 / 4], abs=0.02)
+    for s, r in zip("24", circles, strict=True):
+        assert at[s][0] == pytest.approx(cx + r + 2, abs=0.05)
+
+
+def test_the_radius_autoscales_to_the_data():
+    _, ax = pp.subplots(projection="polar")
+    assert ax.get_rlim() == (0, 1)
+    ax.line([0, 1, 2], [1, 7, math.nan])
+    assert ax.get_rlim() == (0, 7)
+    ax.set(rmin=2)
+    assert ax.get_rlim() == (2, 7)
+
+
+def test_marks_past_the_rim_are_cut_off():
+    fig, ax = pp.subplots(projection="polar", figsize=(150, 150))
+    ax.line([0, math.pi], [9, 9], color=RED, linewidth=4)
+    ax.scatter([0, math.pi / 2], [0.5, 3], color=RED, size=10)
+    ax.set(rmax=1)
+    _, _, rows = decode_png(fig.to_bytes("png", dpi=72))
+    cx, cy, radius = rim(fig)
+    painted = [
+        math.dist((x + 0.5, y + 0.5), (cx, cy))
+        for y in range(150)
+        for x in range(150)
+        if pixel(rows, x, y)[0] > 200 and pixel(rows, x, y)[1] < 60
+    ]
+    assert painted and max(painted) < radius + 2
+
+
+def test_the_rim_follows_the_theme():
+    theme = pp.themes.default.replace(spine_color="r", spine_width=2.5)
+    fig, _ = pp.subplots(projection="polar", theme=theme)
+    (outline,) = red(fig)
+    assert outline.width == 2.5
+
+
+@known("ENG-14/AXS-11")
+@pytest.mark.parametrize("mark", ["line", "scatter"])
+def test_radii_below_the_center_are_not_mirrored(mark):
+    fig, ax = pp.subplots(projection="polar")
+    getattr(ax, mark)([0, 0.1, 0.2], [0.5, 1.5, 1.8], color=RED)
+    ax.set(rmin=1, rmax=2)
+    angles = [polar(fig, p) for s in red(fig) for p in s.points]
+    assert len(angles) == 2 and all(a < 90 for _, a in angles)
+
+
+@known("ENG-14/AXS-11")
+def test_negative_radii_autoscale():
+    """Decibels: every value is below zero."""
+    _, ax = pp.subplots(projection="polar")
+    ax.line([0, 1, 2], [-30, -20, -10])
+    lo, hi = ax.get_rlim()
+    assert lo <= -30 and hi >= -10
