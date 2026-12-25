@@ -19,13 +19,13 @@ use crate::scene::{
     Color, FillRule as CoreFillRule, Group, ImageNode, LineCap as CoreLineCap,
     LineJoin as CoreLineJoin, MarkerNode, Node, PathNode, Scene, Stroke as CoreStroke, TextNode,
 };
-use kurbo::{Affine, PathEl, Point, Vec2};
+use kurbo::{Affine, PathEl, Point, Rect, Vec2};
 use skrifa::instance::Size as GlyphSize;
 use skrifa::outline::OutlinePen;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use tiny_skia::{
-    FillRule, IntSize, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint,
-    PremultipliedColorU8, Stroke, StrokeDash, Transform,
+    FillRule, IntSize, LineCap, LineJoin, Mask, Paint, PathBuilder, PathStroker, Pixmap, PixmapMut,
+    PixmapPaint, PremultipliedColorU8, Stroke, StrokeDash, Transform,
 };
 
 fn to_tiny_skia_path(geometry: &kurbo::BezPath) -> Option<tiny_skia::Path> {
@@ -145,6 +145,17 @@ impl OutlinePen for GlyphPen {
     }
 }
 
+/// `path` cut into its dashes, if `stroke` has any.
+fn dashed(path: tiny_skia::Path, stroke: &mut Stroke, ts: &Transform) -> tiny_skia::Path {
+    let scale = PathStroker::compute_resolution_scale(ts);
+    match stroke.dash.take() {
+        // Beyond a million dashes tiny-skia gives up, and the line would vanish.
+        // They run together at that point, so draw it solid.
+        Some(dash) => path.dash(&dash, scale).unwrap_or(path),
+        None => path,
+    }
+}
+
 fn render_path(pixmap: &mut PixmapMut, p: &PathNode, transform: Affine, clip: Option<&Mask>) {
     let Some(path) = to_tiny_skia_path(&p.geometry) else {
         return;
@@ -160,13 +171,9 @@ fn render_path(pixmap: &mut PixmapMut, p: &PathNode, transform: Affine, clip: Op
         );
     }
     if let Some(stroke) = &p.stroke {
-        pixmap.stroke_path(
-            &path,
-            &solid_paint(stroke.color),
-            &to_ts_stroke(stroke),
-            ts,
-            clip,
-        );
+        let mut style = to_ts_stroke(stroke);
+        let path = dashed(path, &mut style, &ts);
+        pixmap.stroke_path(&path, &solid_paint(stroke.color), &style, ts, clip);
     }
 }
 
@@ -645,49 +652,89 @@ fn render_node(
     }
 }
 
+/// The furthest from the canvas, in pixels, that anything may reach. The marks
+/// are cut long before; this stops what is left, such as an ordinary figure at a
+/// million dpi. tiny-skia draws wrongly from 2^29 pixels on and panics from 2^31.
+const MAX_REACH: f64 = (1u64 << 28) as f64;
+
+/// `r` on the canvas, if it is near enough to be drawn.
+fn on_canvas(r: Rect, transform: Affine) -> Result<Rect, String> {
+    let r = transform.transform_rect_bbox(r);
+    if [r.x0, r.y0, r.x1, r.y1]
+        .iter()
+        .all(|v| v.abs() <= MAX_REACH)
+    {
+        Ok(r)
+    } else {
+        Err(format!(
+            "cannot draw a shape that covers pixels {:.0}..{:.0} by {:.0}..{:.0}; \
+             reduce its size or the dpi",
+            r.x0, r.x1, r.y0, r.y1
+        ))
+    }
+}
+
 /// Estimated rasterization work: paths weigh by the device height their bounds
 /// span, since scan conversion costs edges x scanlines. Compared against
-/// [`BAND_MIN_WORK`] to decide whether banding pays off.
-fn scene_work(nodes: &[Node], transform: Affine) -> u64 {
+/// [`BAND_MIN_WORK`] to decide whether banding pays off. Fails if a shape is
+/// too far away for tiny-skia; see [`MAX_REACH`].
+fn scene_work(nodes: &[Node], transform: Affine) -> Result<u64, String> {
     let mut work = 0u64;
     for node in nodes {
         work += match node {
             Node::Path(p) => {
                 // `control_box` is the hull of the control points - a cheap
                 // over-estimate of the true bounds, which is all this needs.
-                let rows = (transform
-                    .transform_rect_bbox(p.geometry.control_box())
-                    .height())
-                .max(1.0) as u64;
+                let pen = p.stroke.as_ref().map_or(0.0, |s| s.width);
+                let bounds = p.geometry.control_box();
+                on_canvas(bounds.inflate(5.0 * pen, 5.0 * pen), transform)?;
+                let rows = transform.transform_rect_bbox(bounds).height().max(1.0) as u64;
                 p.geometry.elements().len() as u64 * rows
             }
             Node::Text(t) => t
                 .runs
                 .iter()
                 .map(|r| {
-                    let rows = (f64::from(r.size) * transform.as_coeffs()[3].abs()).max(1.0) as u64;
-                    r.glyphs.len() as u64 * rows
+                    let size = f64::from(r.size);
+                    let length = r.glyphs.last().map_or(0.0, |g| f64::from(g.x));
+                    let bounds = Rect::from_origin_size(t.origin, (length, 0.0));
+                    on_canvas(bounds.inflate(size, size), transform)?;
+                    let rows = (size * transform.as_coeffs()[3].abs()).max(1.0) as u64;
+                    Ok(r.glyphs.len() as u64 * rows)
                 })
-                .sum(),
+                .sum::<Result<u64, String>>()?,
             // A stamped marker blits its whole sprite, so it costs per pixel
             // rather than per scanline. Left undiscounted against the path
             // terms: it errs towards banding marker-heavy scenes, which is the
             // safe direction, since stamping comes out bit-identical banded.
             Node::Markers(m) => {
-                let b = transform.transform_rect_bbox(m.marker.control_box());
+                let shape = m.marker.control_box();
+                let b = transform.transform_rect_bbox(shape);
+                if let Some(&first) = m.positions.first() {
+                    let all = Rect::from_points(first, first);
+                    let all = m.positions.iter().fold(all, |r, &p| r.union_pt(p));
+                    let size = shape.width().max(shape.height());
+                    on_canvas(all.inflate(size, size), transform)?;
+                }
                 let px = (b.width().max(1.0) * b.height().max(1.0)) as u64;
                 m.positions.len() as u64 * px
             }
             Node::Image(im) => {
                 // Device area the image covers, discounted: a pixel copy is far
                 // cheaper than scan-converting a path segment.
-                let r = transform.transform_rect_bbox(im.rect);
+                let r = on_canvas(im.rect.abs(), transform)?;
                 ((r.width() * r.height()).max(0.0) as u64) / 32
             }
-            Node::Group(g) => scene_work(&g.children, transform * g.transform),
+            Node::Group(g) => {
+                let inner = transform * g.transform;
+                if let Some(clip) = &g.clip {
+                    on_canvas(clip.geometry.control_box(), inner)?;
+                }
+                scene_work(&g.children, inner)?
+            }
         };
     }
-    work
+    Ok(work)
 }
 
 /// Build the work a banded render shares across its bands: marker tile sets
@@ -732,7 +779,7 @@ fn build_render_cache(nodes: &[Node], transform: Affine, out: &mut RenderCache) 
 }
 
 /// Canvas area (device px) below which banding is never worth its overhead.
-const BAND_MIN_PIXELS: u64 = 250_000;
+const BAND_MIN_PIXELS: u64 = 64_000;
 /// Work below which banding is not worth it. Ordinary figures (a few lines or
 /// panels) score well under this and render byte-identically in one pass; dense
 /// scatters and long noisy lines score above.
@@ -810,9 +857,11 @@ fn render_pixmap_banded(
     };
     let root = Affine::scale(scale);
 
-    let bands = force_bands
-        .map(|b| b.clamp(1, height.max(1)))
-        .unwrap_or_else(|| band_count(width, height, scene_work(&scene.nodes, root)));
+    let work = scene_work(&scene.nodes, root)?;
+    let bands = match force_bands {
+        Some(b) => b.clamp(1, height),
+        None => band_count(width, height, work),
+    };
     // Marker sprite tiles and resampled images depend only on the linear part
     // of the transform, which a band shift leaves alone - so build them once
     // here rather than once per band.
@@ -1006,7 +1055,7 @@ pub fn render_apng(
 mod tests {
     use super::*;
     use crate::scene::{ClipPath, Color, FillRule, Group, MarkerNode, PathNode, Scene};
-    use kurbo::{Circle, Point, Rect, Shape, Size};
+    use kurbo::{Circle, Shape, Size};
 
     /// Positions on a deliberately non-integer grid, so the stamped markers
     /// exercise a spread of sub-pixel phases (and a few land past the clip
@@ -1282,6 +1331,81 @@ mod tests {
             let b = render_pixmap_banded(&scene, 2.0, false, Some(16)).unwrap();
             assert_eq!(a.data(), b.data(), "banded render is not deterministic");
         }
+    }
+
+    /// tiny-skia aborts the process on coordinates it cannot hold.
+    #[test]
+    fn shapes_out_of_reach_are_errors() {
+        let path = |geometry, stroke| {
+            Node::Path(PathNode {
+                geometry,
+                fill: Some(Color::BLACK),
+                fill_rule: FillRule::NonZero,
+                stroke,
+            })
+        };
+        let bar = |x: f64| Rect::new(0.0, 0.0, 10.0, x).to_path(0.1);
+        let mut clipped = Group::new();
+        clipped.clip = Some(ClipPath::rect(Rect::new(0.0, 0.0, 9.0, 1e12)));
+        let mut turned = Group::new();
+        turned.transform = Affine::translate((0.0, -1e12));
+        turned.children = vec![path(bar(1.0), None)];
+        let markers = MarkerNode {
+            marker: marker_path(),
+            fill: Some(Color::BLACK),
+            fill_rule: FillRule::NonZero,
+            stroke: None,
+            positions: vec![Point::ORIGIN, Point::new(-1e10, 0.0)],
+            colors: None,
+        };
+        let pen = crate::scene::Stroke::new(Color::BLACK, 1e9);
+        for node in [
+            path(bar(1e10), None),
+            path(bar(1.0), Some(pen)),
+            Node::Group(clipped),
+            Node::Group(turned),
+            Node::Markers(markers),
+        ] {
+            let mut scene = Scene::new(Size::new(40.0, 30.0));
+            scene.nodes.push(node);
+            assert!(render_pixmap(&scene, 2.0, false).is_err());
+        }
+        // As far as anything may reach.
+        let mut scene = Scene::new(Size::new(40.0, 30.0));
+        scene.nodes.push(path(bar(MAX_REACH), None));
+        assert!(render_pixmap(&scene, 1.0, false).is_ok());
+    }
+
+    /// An empty clip region hides everything rather than nothing, and a line
+    /// with more dashes than tiny-skia can count still shows.
+    #[test]
+    fn degenerate_clips_and_dashes() {
+        let ink = |pm: &Pixmap| pm.data().chunks_exact(4).filter(|p| p[0] != 255).count();
+        let fill = PathNode {
+            geometry: Rect::new(0.0, 0.0, 40.0, 30.0).to_path(0.1),
+            fill: Some(Color::BLACK),
+            fill_rule: FillRule::NonZero,
+            stroke: None,
+        };
+        let mut g = Group::new();
+        g.clip = Some(crate::draw::clip_path(&[1.0, 2.0], &[1.0, 2.0]));
+        g.children = vec![Node::Path(fill)];
+        let mut scene = Scene::new(Size::new(40.0, 30.0));
+        scene.push(g);
+        assert_eq!(ink(&render_pixmap(&scene, 1.0, false).unwrap()), 0);
+
+        let zigzag = (0..200_000).map(|i| Point::new(20.0, if i % 2 == 0 { 0.0 } else { 30.0 }));
+        let mut stroke = crate::scene::Stroke::new(Color::BLACK, 2.0);
+        stroke.dash = Some(vec![1.0, 1.0]);
+        let line = PathNode {
+            geometry: crate::geometry::polyline(zigzag, false),
+            fill: None,
+            fill_rule: FillRule::NonZero,
+            stroke: Some(stroke),
+        };
+        let mut scene = Scene::new(Size::new(40.0, 30.0));
+        scene.push(line);
+        assert!(ink(&render_pixmap(&scene, 1.0, false).unwrap()) > 0);
     }
 
     /// Ordinary figures must keep the exact single-pass path: banding trades a

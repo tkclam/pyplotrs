@@ -135,8 +135,9 @@ impl Scene {
                 "lut must be 256 RGBA entries (1024 bytes)",
             ));
         }
-        let stroke = stroke(Some((0, 0, 0, 255)), width, dash, "round", "round")?
-            .expect("a stroke color was given");
+        let Some(stroke) = stroke(Some((0, 0, 0, 255)), width, dash, "round", "round")? else {
+            return Ok(());
+        };
         let tf = transform(tf);
         let norm = Scale::parse(norm).map_err(value_err)?;
         let out = &mut self.builder;
@@ -167,8 +168,9 @@ impl Scene {
         phase: Option<F64s>,
         cap: &str,
     ) -> PyResult<()> {
-        let stroke =
-            stroke(Some(color), width, dash, cap, "miter")?.expect("a stroke color was given");
+        let Some(stroke) = stroke(Some(color), width, dash, cap, "miter")? else {
+            return Ok(());
+        };
         draw::segments(
             &mut self.builder,
             &x0,

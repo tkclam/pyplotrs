@@ -131,3 +131,19 @@ def test_linestyle_none_draws_no_line():
     ax.polygon([(0, 0), (1, 0), (1, 1)], edgecolor="#ff0000", linestyle="none")
     (only,) = marks(fig)
     assert only.fill and not only.stroke
+
+
+def test_width_zero_draws_no_line():
+    fig, ax = pp.subplots()
+    ax.line([0, 1], [0, 1], linewidth=0)
+    ax.line([0, 1], [0, 1], c=[0, 1], linewidth=0)
+    ax.hlines([0.5], [0], [1], linewidth=0)
+    assert not marks(fig)
+
+
+@pytest.mark.parametrize("bad", [-1, float("nan"), float("inf")])
+def test_unusable_widths_are_errors(bad):
+    fig, ax = pp.subplots()
+    ax.line([0, 1], [0, 1], linewidth=bad)
+    with pytest.raises(ValueError, match="line width"):
+        fig.to_bytes("svg")

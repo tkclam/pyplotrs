@@ -104,7 +104,8 @@ pub fn stroke(
             "dash must be pairs of on and off lengths in points, got {d:?}"
         )));
     }
-    Ok(c.map(|c| Stroke {
+    // Width 0 means no line. PDF would draw its thinnest one instead.
+    Ok(c.filter(|_| width > 0.0).map(|c| Stroke {
         color: color(c),
         width,
         cap,
@@ -128,12 +129,11 @@ pub fn marker(name: &str) -> PyResult<&str> {
 pub type Xywh = (f64, f64, f64, f64);
 
 pub fn rect(what: &str, (x, y, w, h): Xywh) -> PyResult<Rect> {
-    let r = Rect::new(x, y, x + w, y + h);
-    if r.is_finite() {
-        Ok(r.abs())
+    if [x, y, w, h].iter().all(|v| v.abs() <= 1e9) {
+        Ok(Rect::new(x, y, x + w, y + h).abs())
     } else {
         Err(PyValueError::new_err(format!(
-            "{what} must be finite, got {:?}",
+            "{what} must be numbers up to 1e9, got {:?}",
             (x, y, w, h)
         )))
     }
