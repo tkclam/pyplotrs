@@ -152,6 +152,26 @@ def within(middle: float, length: float, span: tuple[float, float]) -> float:
     return min(max(middle, lo), hi) if lo <= hi else (lo + hi) / 2
 
 
+def touch(a: Rect, b: Rect, gap: float) -> bool:
+    """Whether two boxes are less than ``gap`` apart."""
+    return (
+        a[0] < b[0] + b[2] + gap
+        and b[0] < a[0] + a[2] + gap
+        and a[1] < b[1] + b[3] + gap
+        and b[1] < a[1] + a[3] + gap
+    )
+
+
+def thinned(boxes: list[Rect], gap: float, first: bool = True) -> range:
+    """Which of ``boxes``, a row of labels, to show so that they keep ``gap``
+    from each other: every n-th, starting with the ``first`` or the n-th."""
+    for n in range(1, len(boxes)):
+        shown = range(0 if first else n - 1, len(boxes), n)
+        if not any(touch(boxes[i], boxes[j], gap) for i, j in pairwise(shown)):
+            return shown
+    return range(min(len(boxes), 1))
+
+
 def measure_title(canvas: Canvas, ax: AxesBase, plan: Layout, room: Room) -> None:
     """Fit the title to ``room`` and add it and the panel letter, which share a
     line, to the top margin."""

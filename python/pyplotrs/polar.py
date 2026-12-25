@@ -19,7 +19,17 @@ from typing import Any, Literal, NamedTuple
 from . import _core, _legend
 from . import _data as data
 from ._canvas import Canvas, check_linestyle, check_marker
-from ._frame import ANY, Layout, Place, Rooms, draw_artists, draw_title, measure_title
+from ._frame import (
+    ANY,
+    Layout,
+    Place,
+    Rooms,
+    draw_artists,
+    draw_title,
+    measure_title,
+    thinned,
+    touch,
+)
 from ._legend import Rect
 from .artists import Artist, Band, Line, Scatter, View
 from .axes import AxesBase, Color
@@ -57,15 +67,6 @@ class _AngleLabel(NamedTuple):
         w, h = self.width, self.height
         out = radius + gap + w / 2 * abs(self.cos) + h / 2 * abs(self.sin)
         return cx + out * self.cos - w / 2, cy - out * self.sin - h / 2, w, h
-
-
-def _touch(a: Rect, b: Rect, gap: float) -> bool:
-    return (
-        a[0] < b[0] + b[2] + gap
-        and b[0] < a[0] + a[2] + gap
-        and a[1] < b[1] + b[3] + gap
-        and b[1] < a[1] + a[3] + gap
-    )
 
 
 def _reach(box: Rect, x: float, y: float) -> float:
@@ -134,7 +135,7 @@ def _beside(
         cy = y + h / 2 + away[1] * t * slack[1]
         near = math.hypot(max(left - cx, 0, cx - left - kw), max(top - cy, 0, cy - top - kh))
         if near >= radius + gap and not any(
-            _touch((b[0] + cx, b[1] + cy, b[2], b[3]), keep_out, gap / 2) for b in boxes
+            touch((b[0] + cx, b[1] + cy, b[2], b[3]), keep_out, gap / 2) for b in boxes
         ):
             return t, (cx, cy, radius)
     return None
@@ -398,11 +399,7 @@ class PolarAxes(AxesBase):
                 out.append((text, (x, y, e.width, e.ascent)))
             # One that reaches past the rim would run into the angle labels.
             inside = [(t, b) for t, b in out if _reach(b, cx, cy) <= radius] or out[-1:]
-            for n in range(1, len(inside)):  # every n-th, so that they do not touch
-                some = inside[n - 1 :: n]
-                if not any(_touch(a, b, 2.0) for (_, a), (_, b) in pairwise(some)):
-                    return some
-            return inside[-1:]
+            return [inside[i] for i in thinned([b for _, b in inside], 2.0, first=False)]
 
         if self._rlabel is not None:
             chosen = along(self._rlabel)
