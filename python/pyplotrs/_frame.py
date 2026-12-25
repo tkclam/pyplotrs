@@ -18,7 +18,6 @@ from . import scales as _scales
 from ._axis import Axis, Range, Ticks, join
 from ._canvas import Canvas
 from .artists import Mappable, View
-from .colormaps import Colormap
 from .norms import BoundaryNorm, Norm
 from .text import Label
 
@@ -235,17 +234,13 @@ class ColorbarSpec:
         ]
         return Ticks([values[i] for i in keep], [labels[i] for i in keep])
 
-    def strip_lut(self) -> bytes:
-        cmap: Colormap = self.mappable.cmap
+    def strip(self) -> tuple[list[float], bool]:
+        """The colormap positions shown along the strip, and whether they are
+        separate classes."""
         n = self.norm()
-        if not isinstance(n, BoundaryNorm):
-            return cmap.lut(self.mappable.alpha)
-        bins = len(n.boundaries) - 1
-        out = bytearray()
-        for i in range(256):
-            r, g, b, _ = cmap((min(int(i / 256 * bins), bins - 1) + 0.5) / bins)
-            out += bytes((r, g, b, round(self.mappable.alpha * 255)))
-        return bytes(out)
+        if isinstance(n, BoundaryNorm):
+            return [n((a + b) / 2) for a, b in pairwise(n.boundaries)], True
+        return [i / 255 for i in range(256)], False
 
 
 def _piecewise(bounds: tuple[float, ...], v: float) -> float:
@@ -269,19 +264,25 @@ def draw_colorbar(
     x, y, w, h = plot
     vertical = cb.orientation == "vertical"
     shrink = min(1.0, max(0.05, cb.shrink))
-    ramp = [i / 255 for i in range(256)]
     if vertical:
         sh = h * shrink
         rect = (x + w + outset + CBAR_GAP, y + (h - sh) / 2, CBAR_WIDTH, sh)
-        canvas.colormapped_image(ramp, 1, 256, cb.strip_lut(), 0.0, 1.0, *rect, origin_upper=False)
     else:
         sw = w * shrink
         rect = (x + (w - sw) / 2, y + h + outset + CBAR_GAP, sw, CBAR_WIDTH)
-        canvas.colormapped_image(ramp, 256, 1, cb.strip_lut(), 0.0, 1.0, *rect)
     rx, ry, rw, rh = rect
+
+    def along(positions: list[float]) -> list[float]:
+        return [ry + rh * (1 - p) if vertical else rx + rw * p for p in positions]
+
+    t, classes = cb.strip()
+    n = len(t)
+    edges, ends = along([i / n for i in range(n + 1)]), [rx, rx + rw]
+    size = (1, n, ends, edges) if vertical else (n, 1, edges, [ry, ry + rh])
+    lut = cb.mappable.cmap.lut(cb.mappable.alpha)
+    canvas.colormapped_image(t, *size, lut, 0.0, 1.0, view=rect, nearest=classes)
     canvas.rects([rx], [ry], [rx + rw], [ry + rh], stroke=canvas.theme.spine_color, width=0.8)
-    pos = cb.positions(cb.band.ticks.values)
-    majors = [ry + rh * (1 - p) for p in pos] if vertical else [rx + rw * p for p in pos]
+    majors = along(cb.positions(cb.band.ticks.values))
     draw_band(canvas, cb.band, rect, majors, [])
 
 

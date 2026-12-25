@@ -174,6 +174,26 @@ pub struct ColorField {
     pub lut: Arc<Vec<u8>>,
 }
 
+/// Where an image's samples lie inside its rect, in fractions of its width and
+/// height.
+#[derive(Debug, Clone, Default)]
+pub enum Cells {
+    /// Evenly spaced columns and rows.
+    #[default]
+    Even,
+    /// Columns and rows between these edges, from 0 to 1.
+    Grid {
+        xs: Arc<Vec<f64>>,
+        ys: Arc<Vec<f64>>,
+    },
+    /// Quadrilaterals between `(width + 1) * (height + 1)` row-major corners
+    /// (colormapped images only). A cell with a NaN corner is not drawn.
+    Quads {
+        xs: Arc<Vec<f64>>,
+        ys: Arc<Vec<f64>>,
+    },
+}
+
 /// Raw RGBA8 pixel data for an image, shared by reference.
 #[derive(Debug, Clone)]
 pub struct ImageData {
@@ -182,9 +202,12 @@ pub struct ImageData {
     pub width: u32,
     pub height: u32,
     /// Present for a colormapped image; see [`ColorField`]. `None` for a raw
-    /// RGBA image (a contour fill, an embedded bitmap), which has no data
-    /// behind its pixels to average instead.
+    /// RGBA image, which has no data behind its pixels to average instead.
     pub field: Option<ColorField>,
+    pub cells: Cells,
+    /// Show the sample at each output pixel's center, never an average of
+    /// several: for classes, whose averages mean nothing.
+    pub nearest: bool,
 }
 
 impl ImageData {
@@ -195,6 +218,8 @@ impl ImageData {
             width,
             height,
             field: None,
+            cells: Cells::Even,
+            nearest: false,
         }
     }
 

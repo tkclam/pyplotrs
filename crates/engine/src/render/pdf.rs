@@ -222,9 +222,8 @@ impl PdfRenderer {
         // with negative size.
         let rect = image.rect.abs();
         let (ex, ey) = resample::device_extent(rect, self.transform);
-        let resampled =
-            resample::vector_grid(image.data.width, image.data.height, ex, ey, self.ppi)
-                .map(|(w, h)| image.data.resampled_to(w, h));
+        let grid = image.data.vector_grid(ex, ey, self.ppi);
+        let resampled = grid.map(|(w, h)| image.data.resampled_to(w, h));
         let data = resampled.as_ref().unwrap_or(&image.data);
         let img = krilla::image::Image::from_rgba8((*data.rgba).clone(), data.width, data.height);
         // `draw_image` covers (0,0)..(w,h) in the current space; translate to

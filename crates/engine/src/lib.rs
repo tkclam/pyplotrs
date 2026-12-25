@@ -8,6 +8,7 @@ pub use kurbo;
 
 pub mod color;
 pub mod draw;
+pub mod fields;
 pub mod fonts;
 pub mod geometry;
 pub mod kernels;

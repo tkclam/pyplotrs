@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import math
 from array import array
 from collections.abc import Iterator, Sequence, Sized
@@ -205,24 +204,6 @@ def count(name: str, n: Any) -> int:
     if not isinstance(n, Integral) or n < 1:
         raise ValueError(f"{name} must be a whole number of at least 1, got {n!r}")
     return int(n)
-
-
-def edges_from_centers(c: Sequence[float]) -> list[float]:
-    if len(c) == 0:
-        return [0.0, 1.0]
-    if len(c) == 1:
-        return [c[0] - 0.5, c[0] + 0.5]
-    mids = [(a + b) / 2 for a, b in itertools.pairwise(c)]
-    return [c[0] - (c[1] - c[0]) / 2, *mids, c[-1] + (c[-1] - c[-2]) / 2]
-
-
-def is_uniform(c: Sequence[float], tol: float = 1e-6) -> bool:
-    if len(c) < 3:
-        return True
-    step = c[1] - c[0]
-    return step != 0 and all(
-        abs((b - a) - step) <= abs(step) * tol for a, b in itertools.pairwise(c)
-    )
 
 
 def interp(coords: Sequence[float], t: float) -> float:

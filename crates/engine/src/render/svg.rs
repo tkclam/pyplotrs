@@ -304,18 +304,24 @@ impl SvgWriter<'_> {
         // invalid SVG.
         let rect = im.rect.abs();
         let (ex, ey) = resample::device_extent(rect, self.transform);
-        let resampled = resample::vector_grid(im.data.width, im.data.height, ex, ey, self.ppi)
-            .map(|(w, h)| im.data.resampled_to(w, h));
+        let grid = im.data.vector_grid(ex, ey, self.ppi);
+        let resampled = grid.map(|(w, h)| im.data.resampled_to(w, h));
         let data = resampled.as_ref().unwrap_or(&im.data);
         let png = rgba_to_png(&data.rgba, data.width, data.height);
         let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
         writeln!(
             self.body,
-            r#"<image x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{}"/>"#,
+            r#"<image x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none"{} xlink:href="data:image/png;base64,{}"/>"#,
             fmt_num(rect.x0),
             fmt_num(rect.y0),
             fmt_num(rect.width()),
             fmt_num(rect.height()),
+            // Keeps the viewer from blending classes either.
+            if im.data.nearest {
+                r#" style="image-rendering:pixelated""#
+            } else {
+                ""
+            },
             b64
         )
         .unwrap();

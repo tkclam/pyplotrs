@@ -296,7 +296,7 @@ type StampCache = HashMap<usize, StampTiles>;
 
 /// Images resampled onto their device grid and premultiplied, shared across
 /// bands. Keyed by pixel buffer address and grid size.
-type ImageCache = HashMap<(usize, u32, u32), Pixmap>;
+type ImageCache = HashMap<(usize, Option<(u32, u32)>), Pixmap>;
 
 /// Everything a banded render can compute once up front and share, because it
 /// depends on the root transform's linear part alone.
@@ -513,18 +513,16 @@ fn blit_tile(
     }
 }
 
-/// The pixel grid `im` should carry when drawn under `transform` - its own,
-/// where [`resample::target_grid`] judges a resample not worth its cost.
-fn image_grid(im: &ImageNode, transform: Affine) -> (u32, u32) {
+/// The pixel grid to resample `im` onto when drawn under `transform`; `None`
+/// where its own samples do.
+fn image_grid(im: &ImageNode, transform: Affine) -> Option<(u32, u32)> {
     let (dx, dy) = resample::device_extent(im.rect, transform);
-    resample::target_grid(im.data.width, im.data.height, dx, dy)
-        .unwrap_or((im.data.width, im.data.height))
+    im.data.raster_grid(dx, dy)
 }
 
 /// Resample `im` onto `grid` (per axis, see [`resample`]) and premultiply it.
-fn image_pixmap(im: &ImageNode, grid: (u32, u32)) -> Option<Pixmap> {
-    let resampled =
-        (grid != (im.data.width, im.data.height)).then(|| im.data.resampled_to(grid.0, grid.1));
+fn image_pixmap(im: &ImageNode, grid: Option<(u32, u32)>) -> Option<Pixmap> {
+    let resampled = grid.map(|(w, h)| im.data.resampled_to(w, h));
     let data = resampled.as_ref().unwrap_or(&im.data);
     let size = IntSize::from_wh(data.width, data.height)?;
     // tiny-skia wants premultiplied RGBA; round rather than truncate so pixels
@@ -550,7 +548,7 @@ fn render_image(
     let built;
     // When rendering in bands, this pixmap was built once for the whole canvas
     // (see [`ImageCache`]); without a cache this call builds its own.
-    let key = (im.data.key() as usize, grid.0, grid.1);
+    let key = (im.data.key() as usize, grid);
     let src = match images.and_then(|c| c.get(&key)) {
         Some(p) => p,
         None => {
@@ -701,8 +699,7 @@ fn build_render_cache(nodes: &[Node], transform: Affine, out: &mut RenderCache) 
             Node::Image(im) => {
                 let grid = image_grid(im, transform);
                 if let Some(pm) = image_pixmap(im, grid) {
-                    out.images
-                        .insert((im.data.key() as usize, grid.0, grid.1), pm);
+                    out.images.insert((im.data.key() as usize, grid), pm);
                 }
             }
             Node::Markers(m) if m.positions.len() >= STAMP_MIN_COUNT => {

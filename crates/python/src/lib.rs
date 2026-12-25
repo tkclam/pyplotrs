@@ -12,9 +12,9 @@ use pyo3::types::PyBytes;
 use pyplotrs_engine::geometry::Scale;
 use pyplotrs_engine::kernels::Bins;
 use pyplotrs_engine::render::raster;
-use pyplotrs_engine::{color, kernels, threed};
+use pyplotrs_engine::{color, fields, kernels, threed};
 
-use convert::{Bytes, F64s, Transform, mapper, value_err};
+use convert::{Bytes, F64s, Transform, f64_bytes, mapper, value_err};
 use scene::Scene;
 
 /// `(min, max)` of the finite values that `scale` can place (positive values
@@ -125,6 +125,27 @@ fn hexbin(
 ) -> PyResult<(Vec<(f64, f64, f64)>, f64, f64)> {
     py.detach(|| kernels::hexbin(&xs, &ys, gridsize, mincount))
         .map_err(value_err)
+}
+
+/// The one row of x and one column of y that a plain grid of `h x w` points
+/// repeats, as float64 bytes, or `None` for a curvilinear grid.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn grid_axes<'py>(
+    py: Python<'py>,
+    xs: F64s,
+    ys: F64s,
+    w: usize,
+) -> Option<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+    let (x, y) = py.detach(|| fields::grid_axes(&xs, &ys, w))?;
+    Some((f64_bytes(py, &x), f64_bytes(py, &y)))
+}
+
+/// The range covered by mesh cells around `centers`, `width` to a row, on a
+/// `scale`, in that scale's units.
+#[pyfunction]
+fn cell_span(centers: F64s, width: usize, scale: &str) -> Option<(f64, f64)> {
+    fields::cell_span(&centers, width, Scale::parse(scale))
 }
 
 /// Iso-lines of a row-major `w x h` grid as `(level index, closed, points)`,
@@ -335,6 +356,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(hexbin, m)?)?;
     m.add_function(wrap_pyfunction!(contour_lines, m)?)?;
     m.add_function(wrap_pyfunction!(point_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(grid_axes, m)?)?;
+    m.add_function(wrap_pyfunction!(cell_span, m)?)?;
     m.add_function(wrap_pyfunction!(color_index, m)?)?;
     m.add_function(wrap_pyfunction!(contourf_image, m)?)?;
     m.add_function(wrap_pyfunction!(map_colors, m)?)?;

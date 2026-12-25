@@ -8,6 +8,7 @@ from typing_extensions import Buffer
 _RGBA = tuple[int, int, int, int]
 _Floats = Sequence[float] | Buffer
 _Bytes = bytes | bytearray | Buffer
+_Rect = tuple[float, float, float, float]
 _Cap = Literal["butt", "round", "square"]
 _Join = Literal["miter", "round", "bevel"]
 
@@ -129,30 +130,42 @@ class Scene:
         rgba: _Bytes,
         width: int,
         height: int,
-        x: float,
-        y: float,
-        w: float,
-        h: float,
+        xs: _Floats,
+        ys: _Floats,
+        tf: Transform | None = None,
         *,
-        flip_x: bool = False,
-        flip_y: bool = False,
+        view: _Rect,
+        nearest: bool = False,
     ) -> None: ...
     def colormapped_image(
         self,
         values: _Floats,
         width: int,
         height: int,
+        xs: _Floats,
+        ys: _Floats,
         lut: _Bytes,
         vmin: float,
         vmax: float,
-        x: float,
-        y: float,
-        w: float,
-        h: float,
+        tf: Transform | None = None,
         *,
+        view: _Rect,
         norm: str = "linear",
-        origin_upper: bool = True,
-        flip_x: bool = False,
+        nearest: bool = False,
+        edge: _RGBA | None = None,
+        edge_width: float = 0.5,
+    ) -> None: ...
+    def bars(
+        self,
+        x0: _Floats,
+        y0: _Floats,
+        x1: _Floats,
+        y1: _Floats,
+        tf: Transform | None = None,
+        *,
+        view: _Rect,
+        fill: _RGBA,
+        separator: _RGBA | None = None,
     ) -> None: ...
     def text(
         self,
@@ -225,6 +238,8 @@ def point_ranges(
 def hexbin(
     xs: _Floats, ys: _Floats, gridsize: int, mincount: float
 ) -> tuple[list[tuple[float, float, float]], float, float]: ...
+def grid_axes(xs: _Floats, ys: _Floats, w: int) -> tuple[bytes, bytes] | None: ...
+def cell_span(centers: _Floats, width: int, scale: str) -> tuple[float, float] | None: ...
 def contour_lines(
     values: _Floats, w: int, h: int, levels: _Floats
 ) -> list[tuple[int, bool, list[tuple[float, float]]]]: ...

@@ -3,9 +3,12 @@
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
+use pyplotrs_engine::fields::Page;
 use pyplotrs_engine::geometry::{self, Scale};
 use pyplotrs_engine::kernels::{ColorMapper, Norm};
+use pyplotrs_engine::kurbo::Rect;
 use pyplotrs_engine::scene::{Color, LineCap, LineJoin, Stroke};
 
 /// A column of floats. Anything exporting a 1-D contiguous float64 buffer
@@ -142,6 +145,12 @@ pub fn value_err(e: String) -> PyErr {
     PyValueError::new_err(e)
 }
 
+/// Floats as the bytes of an `array("d")`, which Python fills at memcpy speed.
+pub fn f64_bytes<'py>(py: Python<'py>, values: &[f64]) -> Bound<'py, PyBytes> {
+    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    PyBytes::new(py, &bytes)
+}
+
 /// A color table and the norm that leads to it: the arguments `lut`, `vmin`,
 /// `vmax` and `norm` of every colormapped mark.
 pub fn mapper<'a>(lut: &'a Bytes, vmin: f64, vmax: f64, norm: &str) -> PyResult<ColorMapper<'a>> {
@@ -152,4 +161,9 @@ pub fn mapper<'a>(lut: &'a Bytes, vmin: f64, vmax: f64, norm: &str) -> PyResult<
     }
     let norm = Norm::parse(norm).map_err(value_err)?;
     Ok(ColorMapper::new(&lut.0, norm, vmin, vmax))
+}
+
+/// `(x, y, w, h)`, the part of the page that shows.
+pub fn page(tf: Option<&Transform>, (x, y, w, h): (f64, f64, f64, f64)) -> Page {
+    Page::new(transform(tf), Rect::new(x, y, x + w, y + h))
 }

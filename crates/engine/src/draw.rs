@@ -12,8 +12,7 @@ use crate::geometry::{
 };
 use crate::kernels::ColorMapper;
 use crate::scene::{
-    ClipPath, Color, FillRule, Group, ImageData, ImageNode, LineCap, LineJoin, MarkerNode, Node,
-    PathNode, Scene, Stroke,
+    ClipPath, Color, FillRule, Group, LineCap, LineJoin, MarkerNode, Node, PathNode, Scene, Stroke,
 };
 
 /// A scene under construction, with a stack of open groups.
@@ -388,68 +387,6 @@ pub fn markers(
         positions,
         colors: per_point.then_some(point_colors),
     }
-}
-
-/// A `width x height` grid of values colormapped into an image placed at
-/// `rect`. The normalized values travel with the pixels so a resampling
-/// backend can average data rather than colors.
-#[allow(clippy::too_many_arguments)]
-pub fn colormapped_image(
-    values: &[f64],
-    width: usize,
-    height: usize,
-    mapper: &ColorMapper,
-    origin_upper: bool,
-    flip_x: bool,
-    rect: Rect,
-) -> ImageNode {
-    let mut rgba = vec![0u8; width * height * 4];
-    let mut plane = vec![f32::NAN; width * height];
-    for row in 0..height {
-        let src_row = if origin_upper { row } else { height - 1 - row };
-        for col in 0..width {
-            let src_col = if flip_x { width - 1 - col } else { col };
-            let Some(&v) = values.get(src_row * width + src_col) else {
-                continue;
-            };
-            if let Some(t) = mapper.position(v) {
-                let o = row * width + col;
-                plane[o] = t;
-                rgba[o * 4..o * 4 + 4].copy_from_slice(&mapper.color(Some(t)));
-            }
-        }
-    }
-    ImageNode::new(
-        ImageData::from_rgba8(rgba, width as u32, height as u32)
-            .with_field(plane, mapper.lut().to_vec()),
-        rect,
-    )
-}
-
-/// An RGBA image placed at `rect`, optionally mirrored.
-pub fn image(
-    rgba: &[u8],
-    width: usize,
-    height: usize,
-    flip_x: bool,
-    flip_y: bool,
-    rect: Rect,
-) -> ImageNode {
-    let mut buf = vec![0u8; width * height * 4];
-    for row in 0..height {
-        let src_row = if flip_y { height - 1 - row } else { row };
-        for col in 0..width {
-            let src_col = if flip_x { width - 1 - col } else { col };
-            let (s, d) = ((src_row * width + src_col) * 4, (row * width + col) * 4);
-            if let Some(px) = rgba.get(s..s + 4) {
-                buf[d..d + 4].copy_from_slice(px);
-            }
-        }
-    }
-    ImageNode::new(
-        ImageData::from_rgba8(buf, width as u32, height as u32),
-        rect,
-    )
 }
 
 #[cfg(test)]

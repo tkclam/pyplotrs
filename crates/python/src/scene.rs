@@ -7,15 +7,18 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use pyplotrs_engine::draw::{self, Paint, SceneBuilder};
+use pyplotrs_engine::fields::{self, Mesh};
 use pyplotrs_engine::fonts::Fonts;
-use pyplotrs_engine::kurbo::{Affine, Rect};
+use pyplotrs_engine::kurbo::Affine;
 use pyplotrs_engine::math::{self, FaceStyle, FontSet};
 use pyplotrs_engine::render::{pdf, raster, svg};
 use pyplotrs_engine::resample::VECTOR_IMAGE_PPI;
 use pyplotrs_engine::scene::{self as ir, FillRule, Node, PathNode};
 use pyplotrs_engine::text;
 
-use crate::convert::{Bytes, F64s, Rgba, Transform, color, mapper, stroke, transform, value_err};
+use crate::convert::{
+    Bytes, F64s, Rgba, Transform, color, mapper, page, stroke, transform, value_err,
+};
 
 /// A figure being drawn: device coordinates are points, y down.
 #[pyclass(module = "pyplotrs._core")]
@@ -286,73 +289,120 @@ impl Scene {
         Ok(())
     }
 
-    // -- images ------------------------------------------------------------
+    // -- fields ------------------------------------------------------------
 
-    /// An RGBA image (`width * height * 4` bytes) placed at `(x, y, w, h)`.
-    #[pyo3(signature = (rgba, width, height, x, y, w, h, *, flip_x=false, flip_y=false))]
+    // `view` is the visible part `(x, y, w, h)` of the page. What lies beyond is
+    // cut away; ends outside a scale's domain are drawn up to there.
+
+    /// An RGBA image (`width * height * 4` bytes, row 0 first) whose columns
+    /// and rows lie between the edges `xs` and `ys`.
+    #[pyo3(signature = (rgba, width, height, xs, ys, tf=None, *, view, nearest=false))]
     #[allow(clippy::too_many_arguments)]
     fn image(
         &mut self,
         rgba: Bytes,
         width: usize,
         height: usize,
-        x: f64,
-        y: f64,
-        w: f64,
-        h: f64,
-        flip_x: bool,
-        flip_y: bool,
+        xs: F64s,
+        ys: F64s,
+        tf: Option<&Transform>,
+        view: (f64, f64, f64, f64),
+        nearest: bool,
     ) -> PyResult<()> {
         if rgba.0.len() < width * height * 4 {
             return Err(PyValueError::new_err(
                 "image buffer is smaller than width * height * 4",
             ));
         }
-        let node = draw::image(
-            &rgba.0,
-            width,
-            height,
-            flip_x,
-            flip_y,
-            Rect::new(x, y, x + w, y + h),
-        );
-        self.builder.push(node);
+        let mesh = Mesh {
+            w: width,
+            h: height,
+            xs: &xs,
+            ys: &ys,
+            nearest,
+        };
+        if let Some(node) = mesh.image(&rgba.0, &page(tf, view)) {
+            self.builder.push(node);
+        }
         Ok(())
     }
 
-    /// A row-major grid of values colormapped through `lut` (256 RGBA
-    /// entries) and placed at `(x, y, w, h)`. Row 0 is the top row when
-    /// `origin_upper`.
-    #[pyo3(signature = (values, width, height, lut, vmin, vmax, x, y, w, h, *, norm="linear",
-                        origin_upper=true, flip_x=false))]
+    /// A row-major grid of values colormapped through `norm` and `lut` (256
+    /// RGBA entries). `xs` and `ys` are the edges or centers of its columns and
+    /// rows, or the corners or centers of all cells of a curvilinear mesh.
+    /// `nearest` never averages cells; `edge` draws the lines between them.
+    #[pyo3(signature = (values, width, height, xs, ys, lut, vmin, vmax, tf=None, *, view,
+                        norm="linear", nearest=false, edge=None, edge_width=0.5))]
     #[allow(clippy::too_many_arguments)]
     fn colormapped_image(
         &mut self,
         values: F64s,
         width: usize,
         height: usize,
+        xs: F64s,
+        ys: F64s,
         lut: Bytes,
         vmin: f64,
         vmax: f64,
-        x: f64,
-        y: f64,
-        w: f64,
-        h: f64,
+        tf: Option<&Transform>,
+        view: (f64, f64, f64, f64),
         norm: &str,
-        origin_upper: bool,
-        flip_x: bool,
+        nearest: bool,
+        edge: Option<Rgba>,
+        edge_width: f64,
     ) -> PyResult<()> {
+        if values.len() < width * height {
+            return Err(PyValueError::new_err(
+                "a colormapped image needs width * height values",
+            ));
+        }
         let mapper = mapper(&lut, vmin, vmax, norm)?;
-        let node = draw::colormapped_image(
-            &values,
-            width,
-            height,
-            &mapper,
-            origin_upper,
-            flip_x,
-            Rect::new(x, y, x + w, y + h),
-        );
-        self.builder.push(node);
+        let page = page(tf, view);
+        let mesh = Mesh {
+            w: width,
+            h: height,
+            xs: &xs,
+            ys: &ys,
+            nearest,
+        };
+        if let Some(node) = mesh.colormapped(&values, &mapper, &page) {
+            self.builder.push(node);
+        }
+        if let Some(stroke) = stroke(edge, edge_width, None, "butt", "round")? {
+            self.builder.push(PathNode {
+                stroke: Some(stroke),
+                ..PathNode::new(mesh.lines(&page))
+            });
+        }
+        Ok(())
+    }
+
+    /// Touching bars from `(x0, y0)` to `(x1, y1)` as one shape. `separator`
+    /// draws a line of that color between bars wide enough for one.
+    #[pyo3(signature = (x0, y0, x1, y1, tf=None, *, view, fill, separator=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn bars(
+        &mut self,
+        x0: F64s,
+        y0: F64s,
+        x1: F64s,
+        y1: F64s,
+        tf: Option<&Transform>,
+        view: (f64, f64, f64, f64),
+        fill: Rgba,
+        separator: Option<Rgba>,
+    ) -> PyResult<()> {
+        let (shape, between) = fields::bars(&x0, &y0, &x1, &y1, &page(tf, view));
+        self.builder.push(PathNode {
+            fill: Some(color(fill)),
+            ..PathNode::new(shape)
+        });
+        if let Some(stroke) = stroke(separator, 0.5, None, "butt", "miter")? {
+            self.builder.push(PathNode {
+                stroke: Some(stroke),
+                ..PathNode::new(between)
+            });
+        }
         Ok(())
     }
 
