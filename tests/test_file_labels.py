@@ -49,6 +49,9 @@ def test_pdf():
     plain = growth().to_bytes("pdf")
     assert b"/StructTreeRoot" not in plain
     assert b"Growth" in plain  # the figure's own title
+    unlabeled = pp.subplots()[0]
+    assert b"/Title" not in unlabeled.to_bytes("pdf")
+    assert b"/Title(Figure)" in unlabeled.to_bytes("pdf", tagged=True)
 
 
 def test_html():

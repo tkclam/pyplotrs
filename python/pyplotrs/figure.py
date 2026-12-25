@@ -400,8 +400,8 @@ class Figure:
 
     # -- output ----------------------------------------------------------------------
 
-    def _description(self) -> tuple[str, str]:
-        """``(title, alt text)`` for accessible output, from the figure's labels."""
+    def _description(self) -> tuple[str | None, str | None]:
+        """``(title, alt text)`` from the figure's labels, as far as it has any."""
         parts = [plain(self.suptitle)] if self.suptitle else []
         for ax in self.axes:
             if ax.title:
@@ -412,8 +412,7 @@ class Figure:
             )
             if xl and yl:
                 parts.append(f"{plain(yl)} versus {plain(xl)}")
-        title = plain(self.suptitle) if self.suptitle else (parts[0] if parts else "Figure")
-        return title, "; ".join(parts) or "Figure"
+        return parts[0] if parts else None, "; ".join(parts) or None
 
     def to_bytes(
         self,
@@ -437,9 +436,9 @@ class Figure:
             return scene.to_png(dpi=dpi, transparent=transparent, title=title, alt=alt)
         if format == "pdf":
             auto_title, auto_alt = self._description()
-            return scene.to_pdf(
-                dpi=dpi, title=title or auto_title, alt=alt or (auto_alt if tagged else None)
-            )
+            if tagged or alt:  # accessible files need both
+                title, alt = title or auto_title or "Figure", alt or auto_alt or "Figure"
+            return scene.to_pdf(dpi=dpi, title=title or auto_title, alt=alt)
         if format == "svg":
             return scene.to_svg(dpi=dpi, title=title, alt=alt).encode()
         raise ValueError(f"unknown format {format!r}; expected png, pdf, svg or html")
@@ -483,7 +482,7 @@ class Figure:
 
     def _html(self, title: str | None, alt: str | None, transparent: bool, dpi: float) -> str:
         auto_title, auto_alt = self._description()
-        title, alt = title or auto_title, alt or auto_alt
+        title, alt = title or auto_title or "Figure", alt or auto_alt or "Figure"
         if any(getattr(ax, "is_3d", False) for ax in self.axes):
             from ._html3d import interactive_html
 
