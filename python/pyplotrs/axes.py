@@ -50,6 +50,7 @@ from .artists import (
     SpanBand,
     Text,
     View,
+    WedgeLabel,
     stars,
 )
 from .colors import RGBA, ColorLike, is_number_color, with_alpha
@@ -196,6 +197,8 @@ class Axes(AxesBase):
         self._grid: bool | None = None
         self._aspect: str = "auto"
         self._xtickrotation: float | str = "auto"
+        #: The limits a pie chose, which give way to its labels when drawn.
+        self._pie_view: Range | None = None
         self._last_view: View | None = None
 
     def __getstate__(self) -> dict[str, Any]:
@@ -813,7 +816,7 @@ class Axes(AxesBase):
                 c, s = math.cos(mid), math.sin(mid)
                 ha = "left" if c > 0.1 else "right" if c < -0.1 else "center"
                 self._add(
-                    Text(
+                    WedgeLabel(
                         1.1 * radius * c,
                         1.1 * radius * s,
                         as_label(labels[i]),
@@ -848,7 +851,7 @@ class Axes(AxesBase):
         pad = 1.45 if labels else 1.05
         self._frame_on = False
         self._aspect = "equal"
-        self.xaxis.limits = self.yaxis.limits = (-pad * radius, pad * radius)
+        self.xaxis.limits = self.yaxis.limits = self._pie_view = (-pad * radius, pad * radius)
         return wedges
 
     # -- fields and images ---------------------------------------------------------

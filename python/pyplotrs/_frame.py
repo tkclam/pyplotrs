@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import copy
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -18,7 +18,8 @@ from . import _core, _legend
 from . import scales as _scales
 from ._axis import Axis, Range, Ticks, join
 from ._canvas import Canvas, Extent, HAlign
-from .artists import Mappable, View
+from ._data import warn
+from .artists import Artist, Mappable, View, WedgeLabel
 from .colormaps import Colormap
 from .norms import BoundaryNorm, Norm
 from .text import Label
@@ -35,6 +36,8 @@ LETTER_GAP = 6.0  # between a panel letter and a title next to it
 OFFSET_GAP = 3.0
 CBAR_GAP = 8.0
 CBAR_WIDTH = 11.0
+PIE_WRAP = 0.8  # the names of wedges wrap before the pie gets smaller than this
+PIE_MIN = 0.5  # and warn before it gets smaller than this
 MINOR_TICK = 0.6  # minor tick length relative to major
 BREAK_GAP = 5.0  # between the pieces of a broken axis
 BREAK_MARK = 3.0  # half-length of a break mark across its spine
@@ -705,8 +708,47 @@ def plot_rect(ax: Axes, xr: Range, yr: Range, rect: Rect) -> Rect:
     return x + (w - nw) / 2, y + (h - nh) / 2, nw, nh
 
 
+def _fit_pie(canvas: Canvas, ax: Axes, view: Range, plot: Rect) -> tuple[Range, list[Artist]]:
+    """Widen the limits a pie chose until the names of its wedges, whose size
+    is in points, fit in the plot. Returns the limits and the marks to draw."""
+    _, _, w, h = plot
+    full = min(w, h) / (view[1] - view[0])  # points per data unit, names aside
+    names = [a for a in ax._artists if isinstance(a, WedgeLabel)]
+
+    def fit(wrap_at: float | None = None) -> tuple[float, dict[int, Label]]:
+        unit, wrapped = full, {}
+        for a in names:
+            size = a.size or canvas.theme.axis_label_size
+            sides = 2 if a.ha == "center" else 1
+            text = a.text
+            if wrap_at is not None:
+                text = canvas.wrap(text, sides * (w / 2 - abs(a.x) * wrap_at), size)
+            wrapped[id(a)] = text
+            e = canvas.measure(text, size)
+            for at, room in ((a.x, w / 2 - e.width / sides), (a.y, h / 2 - e.height / 2)):
+                if at:
+                    unit = min(unit, room / abs(at))
+        return unit, wrapped
+
+    unit, wrapped = fit()
+    if unit < PIE_WRAP * full:
+        unit, wrapped = max((unit, wrapped), fit(PIE_WRAP * full), key=lambda f: f[0])
+    if unit < PIE_MIN * full:
+        unit = PIE_MIN * full
+        warn(
+            f"the pie labels do not fit in a {w:.0f} x {h:.0f} pt plot, so some stick out; "
+            "shorten them, use a legend instead or make the figure larger"
+        )
+    shown = [replace(a, text=wrapped[id(a)]) if id(a) in wrapped else a for a in ax._artists]  # type: ignore[call-arg]
+    return (view[0] * full / unit, view[1] * full / unit), shown
+
+
 def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
     th = canvas.theme
+    artists = ax._artists
+    if ax._pie_view is not None and ax._pie_view == plan.xr == plan.yr:
+        limits, artists = _fit_pie(canvas, ax, plan.xr, place.plot)
+        plan = replace(plan, xr=limits, yr=limits)
     x, y, w, h = rect = plot_rect(ax, plan.xr, plan.yr, place.plot)
     tf = transform(ax.xaxis.scale, ax.yaxis.scale, plan.xr, plan.yr, rect)
     view = View(tf, x, y, w, h, plan.xr, plan.yr)
@@ -760,7 +802,7 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
 
     since = canvas.scene.count()  # what the legend must keep clear of
     for _, cell_view, region in cells:
-        draw_artists(canvas, ax._artists, cell_view, region)
+        draw_artists(canvas, artists, cell_view, region)
     twin_views: list[View] = []
     for twin, band, r in plan.twins:
         if band.side == "right":

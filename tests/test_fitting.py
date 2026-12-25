@@ -172,3 +172,46 @@ def test_slanted_tick_labels_end_at_their_ticks():
     for x, name in enumerate(NAMES):
         left, _, _, _ = find(fig, name).box
         assert left == pytest.approx(ax._last_view.tf.x(x) - 5, abs=2)
+
+
+# -- pies ---------------------------------------------------------------------------
+
+ORGANS = ["Gastrointestinal tract", "Cardiovascular", "Neurological disorders"]
+
+
+def radius(fig, ax) -> float:
+    fig._render()
+    return ax._last_view.tf.x(1) - ax._last_view.tf.x(0)
+
+
+@pytest.mark.parametrize("size", [(240, 180), (300, 300), (200, 240)])
+@pytest.mark.parametrize("start", [90, 0, 200])
+def test_the_names_of_wedges_stay_on_the_page(size, start):
+    fig, ax = pp.subplots(figsize=size)
+    ax.pie([3, 2, 1], labels=ORGANS, startangle=start)
+    assert not off_page(fig) and not collisions(fig)
+    assert sorted(text_of(fig).split()) == sorted(" ".join(ORGANS).split())
+
+
+def test_short_names_do_not_shrink_a_pie():
+    radii = []
+    for names in (["a", "b", "c"], ORGANS):
+        fig, ax = pp.subplots(figsize=(200, 200))
+        ax.pie([3, 2, 1], labels=names)
+        radii.append(radius(fig, ax))
+    assert radii[0] == pytest.approx(188 / 2 / 1.45, abs=0.01)
+    assert 0.5 * radii[0] <= radii[1] < radii[0]
+
+
+def test_names_that_cannot_fit_a_pie_warn():
+    fig, ax = pp.subplots(figsize=(110, 110))
+    ax.pie([1, 1], labels=["Pneumonoultramicroscopicsilicovolcanoconiosis"] * 2, startangle=0)
+    with pytest.warns(UserWarning, match="pie labels do not fit"):
+        fig._render()
+
+
+def test_limits_set_by_hand_keep_a_pie_as_it_is():
+    fig, ax = pp.subplots(figsize=(200, 200))
+    ax.pie([3, 2, 1], labels=ORGANS)
+    ax.set(xlim=(-1.2, 1.2), ylim=(-1.2, 1.2))
+    assert radius(fig, ax) == pytest.approx(188 / 2.4, abs=0.01)
