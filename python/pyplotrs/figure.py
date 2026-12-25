@@ -287,28 +287,42 @@ class Figure:
         plots to fit (0 if they do)."""
         left, top, right, bottom = area
         views = self._views()
-        hint = ((right - left) / self.ncols - 50.0, (bottom - top) / self.nrows - 40.0)
+        hint = (
+            max((right - left) / self.ncols - 50.0, MIN_PLOT),
+            max((bottom - top) / self.nrows - 40.0, MIN_PLOT),
+        )
 
-        def measure(ax: Any, span: Span, room: _frame.Rooms) -> Any:
+        def measure(ax: Any, span: Span, room: _frame.Rooms, width: float = 0.0) -> Any:
             if not isinstance(ax, Axes):
                 return ax._measure(canvas, room)
             (_, _, rs, cs), (xr, yr) = span, views[id(ax)]
-            return _frame.measure(ax, canvas, xr, yr, hint[0] * cs, hint[1] * rs, room)
+            return _frame.measure(ax, canvas, xr, yr, width or hint[0] * cs, hint[1] * rs, room)
 
         def tight(plan: Any, place: Place) -> bool:
             """Whether a label is longer than the room it has."""
             return any(n > place.room(along_y).limit + 0.01 for _, n, along_y in plan.labels)
+
+        def spills(plan: Any, place: Place) -> bool:
+            """Whether a tick label leaves the cell, which happens when the
+            plot is much narrower than was expected when measuring."""
+            x, _, w, _ = place.plot
+            before, after = x - place.cell[0], place.cell[0] + place.cell[2] - x - w
+            left, right = plan.overhang(w)
+            return left > before + OUTER / 2 or right > after + OUTER / 2
 
         plans = [measure(ax, span, _frame.ANY) for ax, span in self._slots]
         places, more = self._place(area, plans)
         # Wrapping a label takes space from the plots, which can make another
         # one too long; this settles at once in practice.
         for _ in range(3):
-            if not any(map(tight, plans, places)):
+            spilt = list(map(spills, plans, places))
+            if not any(spilt) and not any(map(tight, plans, places)):
                 break
             plans = [
-                measure(ax, span, (place.room(), place.room(True)))
-                for (ax, span), place in zip(self._slots, places, strict=True)
+                measure(
+                    ax, span, (place.room(), place.room(True)), place.plot[2] if narrow else 0.0
+                )
+                for (ax, span), place, narrow in zip(self._slots, places, spilt, strict=True)
             ]
             places, more = self._place(area, plans)
         cut = [

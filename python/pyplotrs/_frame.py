@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from . import _core, _legend
 from . import scales as _scales
 from ._axis import Axis, Range, Ticks, join
-from ._canvas import Canvas, Extent
+from ._canvas import Canvas, Extent, HAlign
 from .artists import Mappable, View
 from .colormaps import Colormap
 from .norms import BoundaryNorm, Norm
@@ -72,6 +72,16 @@ class Layout:
     #: The labels that run along the plot, with their length and whether
     #: they run along y, to tell whether they fit.
     labels: list[tuple[Label, float, bool]] = field(default_factory=list)
+    #: The tick labels below the plot: where each one is (0..1 along the plot)
+    #: and how far it reaches to the left and right of there.
+    hanging: list[tuple[float, float, float]] = field(default_factory=list)
+
+    def overhang(self, width: float) -> tuple[float, float]:
+        """How far tick labels stick out of a plot ``width`` points wide."""
+        return (
+            max((left - f * width for f, left, _ in self.hanging), default=0.0),
+            max((right - (1.0 - f) * width for f, _, right in self.hanging), default=0.0),
+        )
 
 
 class Room(NamedTuple):
@@ -160,14 +170,33 @@ def draw_title(canvas: Canvas, ax: AxesBase, plan: Layout, place: Place, plot: R
     )
 
 
-def _rotated(width: float, height: float, deg: float) -> tuple[float, float, float]:
-    """``(below, left, right)`` extents of a label hung from its anchor at
-    ``deg`` degrees, right end at the anchor."""
+class Hang(NamedTuple):
+    """How a tick label hangs from its tick at an angle."""
+
+    ha: HAlign
+    baseline: float  # of the first line below the anchor, before turning
+    left: float  # how far the label reaches from the anchor on the page
+    right: float
+    below: float
+
+
+def hang(width: float, height: float, ascent: float, deg: float) -> Hang:
+    """Hang a label below its tick at ``deg`` degrees, by its end if it reads
+    upwards and by its start if it reads downwards."""
     if deg == 0:
-        return height, width / 2, width / 2
+        return Hang("center", ascent, width / 2, width / 2, height)
     t = math.radians(deg)
-    c, s = abs(math.cos(t)), abs(math.sin(t))
-    return width * s + height * c, width * c + height * s, height * s
+    c, s = math.cos(t), math.sin(t)
+    ha: HAlign = "right" if s > 0 else "left"
+    # Slanted labels hang by a corner. The closer to upright they are, the
+    # more they are centered on the tick instead.
+    upright = max(0.0, (abs(s) - math.sqrt(0.5)) / (1.0 - math.sqrt(0.5)))
+    center = ascent - height / 2
+    baseline = ascent + (center - ascent) * upright
+    xs = (-width, 0.0) if s > 0 else (0.0, width)
+    ys = (baseline - ascent, baseline - ascent + height)
+    px = [c * x + s * y for x in xs for y in ys]
+    return Hang(ha, baseline, -min(px), max(px), max(c * y - s * x for x in xs for y in ys))
 
 
 def _label_box(canvas: Canvas, label: Label, size: float) -> tuple[float, float]:
@@ -189,8 +218,9 @@ def measure_band(
     if show_ticks:
         sizes = [_label_box(canvas, s, size) for s in band.ticks.labels]
         if band.side in ("top", "bottom"):
-            below = max((_rotated(*wh, band.rotation)[0] for wh in sizes), default=0.0)
-            thick = tick_out + TICK_LABEL_GAP + below
+            a, _ = canvas.line_height(size)
+            hangs = [hang(*wh, a, band.rotation) for wh in sizes]
+            thick = tick_out + TICK_LABEL_GAP + max((g.below for g in hangs), default=0.0)
             if band.side == "bottom" and band.ticks.offset:
                 thick += OFFSET_GAP + canvas.measure(band.ticks.offset, size).height
         else:
@@ -253,11 +283,13 @@ def draw_band(
                 )
         start = edge + sign * (max(out, 0.0) * tl + TICK_LABEL_GAP)
         for pos, label in zip(majors, band.ticks.labels, strict=False):
-            below = _label_box(canvas, label, size)[1] - a  # from the first baseline down
+            width, height = _label_box(canvas, label, size)
+            below = height - a  # from the first baseline down
             if side == "bottom":
+                g = hang(width, height, a, band.rotation)
                 if band.rotation:
                     with canvas.group(_rotation(band.rotation, pos, start)):
-                        canvas.text(0.0, a, label, size, ha="right")
+                        canvas.text(0.0, g.baseline, label, size, ha=g.ha)
                 else:
                     canvas.text(pos, start + a, label, size, ha="center")
             elif side == "top":
@@ -548,17 +580,18 @@ def measure(
     left = measure_band(canvas, AxisBand("left", yticks, ax.yaxis.label), frame, room[1])
     m = Margins(left=left.thickness, bottom=bottom.thickness)
 
-    # Tick labels centered on the outermost ticks hang past the plot's ends.
-    if frame and xticks.values and rot == 0:
-        cuts = _cuts(ax.xaxis, xr, 0.0, width_hint, True)
-        for i in (0, -1):
-            px = _place(ax.xaxis, cuts, xticks.values[i], True)
-            if math.isfinite(px):
-                half = canvas.measure(xticks.labels[i], th.tick_label_size).width / 2
-                m.left = max(m.left, half - px)
-                m.right = max(m.right, half - (width_hint - px))
-
     plan = Plan(xr=xr, yr=yr, bottom=bottom, left=left, margins=m)
+    # Tick labels near the ends of the axis hang past the plot.
+    if frame and xticks.values:
+        cuts = _cuts(ax.xaxis, xr, 0.0, width_hint, True)
+        ascent, _ = canvas.line_height(th.tick_label_size)
+        for v, label in zip(xticks.values, xticks.labels, strict=True):
+            f = _place(ax.xaxis, cuts, v, True) / width_hint
+            if math.isfinite(f):
+                g = hang(*_label_box(canvas, label, th.tick_label_size), ascent, rot)
+                plan.hanging.append((f, g.left, g.right))
+        over_left, over_right = plan.overhang(width_hint)
+        m.left, m.right = max(m.left, over_left), max(m.right, over_right)
     if frame and yticks.offset:
         m.top += OFFSET_GAP + canvas.measure(yticks.offset, th.tick_label_size).height
     for twin, which in ax._twins:

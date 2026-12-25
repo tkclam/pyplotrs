@@ -133,3 +133,42 @@ def test_a_figure_legend_that_cannot_fit_warns():
     fig.legend("bottom", ncols=8)  # asked for, so kept
     with pytest.warns(UserWarning, match="figure legend .* does not fit"):
         fig._render()
+
+
+# -- tick labels --------------------------------------------------------------------
+
+NAMES = ["a rather long first label", "second", "a long label at the end"]
+
+
+def named_ticks(rotation, **kwargs):
+    fig, ax = pp.subplots(**kwargs)
+    ax.bar([0, 1, 2], [1, 2, 3])
+    ax.set(xticks=[0, 1, 2], xticklabels=NAMES, xtickrotation=rotation)
+    return fig, ax
+
+
+@pytest.mark.parametrize("rotation", ["auto", 0, 30, 45, 60, 90, -30, -45, -90])
+@pytest.mark.parametrize("size", [(250, 200), (300, 220)])
+def test_tick_labels_stay_on_the_page_and_below_the_plot(rotation, size):
+    fig, ax = named_ticks(rotation, figsize=size)
+    assert not off_page(fig)
+    bottom = frame(ax)[3]
+    assert all(w.box[1] > bottom for w in written(fig) if w.text in NAMES)
+
+
+@pytest.mark.parametrize("rotation", [90, -90])
+def test_upright_tick_labels_are_centered_on_their_ticks(rotation):
+    fig, ax = named_ticks(rotation)
+    for x, name in enumerate(NAMES):
+        assert find(fig, name).middle[0] == pytest.approx(ax._last_view.tf.x(x), abs=0.5)
+
+
+def test_slanted_tick_labels_end_at_their_ticks():
+    fig, ax = named_ticks(45)
+    for x, name in enumerate(NAMES):
+        _, _, right, _ = find(fig, name).box
+        assert right == pytest.approx(ax._last_view.tf.x(x) + 5, abs=2)
+    fig, ax = named_ticks(-45)
+    for x, name in enumerate(NAMES):
+        left, _, _, _ = find(fig, name).box
+        assert left == pytest.approx(ax._last_view.tf.x(x) - 5, abs=2)
