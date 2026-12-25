@@ -196,6 +196,9 @@ SANS = "LiberationSans"
         ("x", {"weight": "bold"}, {f"{SANS}-Bold"}),
         ("x", {"style": "italic"}, {f"{SANS}-Italic"}),
         ("x", {"weight": "bold", "style": "italic"}, {f"{SANS}-BoldItalic"}),
+        (pp.italic("x"), {}, {f"{SANS}-Italic"}),
+        (pp.bold("x"), {}, {f"{SANS}-Bold"}),
+        (pp.rich("x", style="normal", weight="normal"), {"weight": "bold"}, set()),
         ("$10^{3}$", {}, set()),  # digits match the tick labels around them
         (r"$\alpha + \beta$", {}, {f"{SANS}-Italic"}),
         (r"$A \cup B$", {}, {f"{SANS}-Italic", "DejaVuSans"}),

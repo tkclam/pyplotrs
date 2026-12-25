@@ -382,3 +382,50 @@ def test_a_colorbar_clears_a_twin_axis():
     strip = [s for s in shapes(fig) if s.kind == "image"][-1].bounds
     ends = [x + canvas.measure(s, size).width for s, (x, _) in texts(fig) if s in ("5000", "6000")]
     assert len(ends) == 2 and max(ends) < strip[0]
+
+
+def test_colorbar_ticks_outside_the_range_are_left_out():
+    fig, ax = pp.subplots()
+    fig.colorbar(ax.imshow([[1.0, 2.0]]), ticks=[0, 1, 1.5, 2, 3], format="v{x:g}")
+    assert [s for s, _ in texts(fig) if s.startswith("v")] == ["v1", "v1.5", "v2"]
+
+
+@pytest.mark.parametrize("loc", ["right", "bottom"])
+def test_a_figure_legend_stands_beside_the_plots(loc):
+    fig, axs = pp.subplots(1, 2, figsize=(500, 200))
+    for i, ax in enumerate(axs):
+        ax.line([0, 1], [0, 1], label=f"entry {i}")
+    fig.legend(loc)
+    canvas = fig._render()
+    ends = [
+        (x, y, x + canvas.measure(s, fig.theme.legend_size).width)
+        for s, (x, y) in texts(fig)
+        if s.startswith("entry")
+    ]
+    w, h = fig.size
+    (l0, top, _, bottom), (_, _, r1, _) = map(frame, axs)
+    assert len(ends) == 2 and all(0 < x < end < w and 0 < y < h for x, y, end in ends)
+    if loc == "right":
+        assert min(x for x, _, _ in ends) > r1 + 10
+        middle = sum(y for _, y, _ in ends) / 2
+        assert middle == pytest.approx((top + bottom) / 2, abs=15)
+    else:
+        assert min(y for _, y, _ in ends) > bottom + 20 and ends[0][1] == ends[1][1]
+        assert (ends[0][0] + ends[1][2]) / 2 == pytest.approx((l0 + r1) / 2, abs=25)
+
+
+def test_3d_marks_have_keys_like_themselves():
+    fig, ax = pp.subplots(projection="3d")
+    ax.scatter([0], [0], [0], color=RED, label="points")
+    ax.line([0, 1], [0, 1], [0, 1], color="lime", linewidth=2, label="line")
+    ax.bar3d([0], [0], [0], 1, 1, 1, color="b", label="boxes")
+    ax.legend()
+    left = min(x for s, (x, _) in texts(fig) if s in ("points", "line", "boxes"))
+    keys = [s for s in shapes(fig) if left - 30 < s.bounds[0] and s.bounds[2] < left]
+    dot = [s for s in keys if s.fill == RED]
+    rule = [s for s in keys if s.stroke == (0, 255, 0, 255)]
+    patch = [s for s in keys if s.fill == (0, 0, 255, 255)]
+    assert (len(dot), len(rule), len(patch)) == (1, 1, 1)
+    assert rule[0].width == 2 and rule[0].bounds[1] == rule[0].bounds[3]
+    height = patch[0].bounds[3] - patch[0].bounds[1]
+    assert 4 < height < fig.theme.legend_size

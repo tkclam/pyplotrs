@@ -2,11 +2,12 @@
 
 import inspect
 import math
+import zlib
 
 import pytest
 
 import pyplotrs as pp
-from pyplotrs import colormaps, norms
+from pyplotrs import colormaps, colors, norms
 from pyplotrs.colors import to_hex, to_rgba, with_alpha
 
 from .conftest import decode_png, known, pixel
@@ -335,3 +336,9 @@ def test_width_and_dashes_reach_the_ink(name, all_red):
     strokes = [s for s in shapes(fig) if s.stroke == RED and len(s.points) > 1]
     assert strokes and all(s.width == 3 for s in strokes)
     assert any(s.dash for s in strokes) == dashed
+
+
+def test_the_css_color_table():
+    """The checksum of the 148 CSS names as compared with matplotlib's table."""
+    css = sorted((k, v) for k, v in colors.CSS_COLORS.items() if len(k) > 1)
+    assert (len(css), zlib.crc32(repr(css).encode())) == (148, 1006963815)

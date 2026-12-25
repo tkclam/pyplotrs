@@ -160,3 +160,21 @@ def test_marks_stack_by_zorder():
     ax.line([0, 1], [1, 1], color="lime", zorder=3)
     want = [RED, (0, 0, 255, 255), (0, 255, 0, 255)]
     assert [c for s in shapes(fig) for c in (s.fill, s.stroke) if c in want] == want
+
+
+@pytest.mark.parametrize("size", [(300, 200), (200, 300)])
+def test_the_disk_is_as_large_as_its_labels_allow(size):
+    fig, ax = pp.subplots(projection="polar", figsize=size)
+    ax.line([0, 1], [1, 1])
+    canvas, tick = fig._render(), ax.theme.tick_label_size
+    boxes = []
+    for s, (x, y) in texts(fig):
+        if s.endswith("°"):
+            e = canvas.measure(s, tick)
+            boxes.append((x, y - e.ascent, x + e.width, y + e.depth))
+    left, top = (min(b[i] for b in boxes) for i in (0, 1))
+    right, bottom = (max(b[i] for b in boxes) for i in (2, 3))
+    w, h = size
+    # The tightest side touches the page margin of 6 pt, and nothing crosses it.
+    assert len(boxes) == 8
+    assert min(left, top, w - right, h - bottom) == pytest.approx(6, abs=0.5)

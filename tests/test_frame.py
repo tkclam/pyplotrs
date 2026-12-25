@@ -449,3 +449,24 @@ def test_marks_stack_by_zorder_then_by_call():
     ax.axhline(1, color="k", zorder=-1)
     drawn = [s.fill or s.stroke for s in shapes(fig) if s.clipped]
     assert drawn == [(0, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255), RED]
+
+
+def test_a_right_axis_label_is_centered_outside_its_ticks():
+    fig, ax = pp.subplots()
+    ax.line([0, 1], [0, 1])
+    ax.twinx().line([0, 1], [1000, 2000])
+    ax._twins[0][0].set(ylabel="right")
+    measure = fig._render().measure
+    _, top, _, bottom = frame(ax)
+    x, y = anchor(fig, "right")
+    numbers = [a + measure(s, 8).width for s, (a, _) in texts(fig) if s in ("1000", "2000")]
+    assert len(numbers) == 2 and y == pytest.approx((top + bottom) / 2, abs=0.05)
+    assert max(numbers) + 2 < x < fig.size[0]
+
+
+def test_pieces_with_one_multiplier_show_it_once():
+    fig, ax = pp.subplots()
+    ax.set(xlim=(0, 5e7), xbreak=(1.2e7, 3.8e7), ylim=(0, 1))
+    fig.to_bytes("svg")
+    assert [s for s, _ in texts(fig)].count("×") == 1
+    assert max(len(s) for s, _ in texts(fig)) <= 4  # not written out in full

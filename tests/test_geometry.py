@@ -625,3 +625,12 @@ def test_streamplot_takes_the_grid_as_coordinates_or_as_a_mesh():
     svg, (lo, hi) = drawn(xs, ys)
     assert 4.5 < lo < hi < 7.5
     assert drawn([xs, xs], [[y] * 3 for y in ys])[0] == svg
+
+
+def test_pie_percentages_contrast_with_their_wedge():
+    _, ax = pp.subplots()
+    ax.pie([1, 2], colors=["navy", "#eee"], autopct="{:.0f}%")
+    assert [t.color for t in ax._artists if hasattr(t, "text")] == [
+        (255, 255, 255, 255),
+        (0, 0, 0, 255),
+    ]

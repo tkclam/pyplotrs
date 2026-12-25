@@ -273,6 +273,8 @@ def test_dates_convert_both_ways():
         ((2024, 1, 1), (2024, 12, 31), ("Jan 2024", dt.datetime(2024, 1, 1)), 6),
         ((2023, 8, 1), (2024, 8, 1), ("Aug 2023", dt.datetime(2023, 8, 1)), 7),
         ((2024, 2, 27), (2024, 3, 3), ("Feb 27", dt.datetime(2024, 2, 27)), 6),
+        ((2024, 2, 1), (2024, 3, 1), ("Feb 01", dt.datetime(2024, 2, 1)), 6),
+        ((2024, 5, 1, 9), (2024, 5, 1, 11), ("09:00", dt.datetime(2024, 5, 1, 9)), 5),
         ((2024, 5, 1, 0), (2024, 5, 1, 12), ("00:00", dt.datetime(2024, 5, 1)), 7),
         ((2024, 5, 1, 9), (2024, 5, 1, 10), ("09:00", dt.datetime(2024, 5, 1, 9)), 7),
     ],
@@ -373,3 +375,11 @@ def test_ticks_can_be_made_automatic_again():
     ax.set(xticks=[0, 1], xticklabels=["start", "end"])
     ax.set(xticks=None)
     assert (ax.get_xticks(), ax.get_xticklabels()) == before
+
+
+def test_categories_outside_the_view_have_no_tick():
+    fig, ax = pp.subplots()
+    ax.bar(list("abcde"), [1, 2, 3, 4, 5])
+    ax.set(xlim=(1, 3))
+    names = [s for s, _ in texts(fig) if s in "abcde"]
+    assert names == ["b", "c", "d"]

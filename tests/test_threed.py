@@ -283,6 +283,13 @@ def test_boxes_stand_on_their_base():
     want = expected(fig, 30, -60, corners)
     assert len(faces) == 6 and all(min(math.dist(p, q) for q in drawn) < 0.1 for p in want)
     assert all(min(math.dist(p, q) for q in want) < 0.1 for p in drawn)
+    # Each face joins the four corners that share one coordinate.
+    joined = {
+        frozenset(min(range(8), key=lambda i: math.dist(want[i], q)) for q in s.points)
+        for s in faces
+    }
+    sides = [(k, v) for k in range(3) for v in {c[k] for c in corners}]
+    assert joined == {frozenset(i for i in range(8) if corners[i][k] == v) for k, v in sides}
     assert {s.stroke for s in faces} == {(130, 65, 26, 255)}  # darker edges tell faces apart
 
 
@@ -309,3 +316,34 @@ def test_tick_labels_stand_outside_the_box():
         distance = 30 if label == "z" else 26
         want = [b + (b - a) / away * distance for a, b in zip(center, edge, strict=True)]
         assert at == pytest.approx(want, abs=0.1), label
+
+
+def test_grid_lines_run_across_the_panes_at_the_ticks():
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(elev=30, azim=-60, **LIMITS)
+    lines = {
+        frozenset((round(x, 1), round(y, 1)) for x, y in run)
+        for s in shapes(fig)
+        if s.stroke and not s.fill and s.width == 0.6
+        for run in s.runs
+    }
+    spans = [(0, 10), (-1, 1), (100, 200)]
+    ends = set()
+    for axis, (lo, hi) in enumerate(spans):
+        for v in pp.scales.Linear().ticks(lo, hi, 5):
+            for across in range(3):
+                if across == axis:
+                    continue
+                fixed = 3 - axis - across
+                # From here the far sides are the low x, the high y and the low z.
+                p = [0.0, 0.0, 0.0]
+                p[axis], p[fixed] = v[0], (0, 1, 100)[fixed]
+                pair = [[*p], [*p]]
+                pair[0][across], pair[1][across] = spans[across]
+                a, b = expected(fig, 30, -60, pair)
+                ends.add(
+                    frozenset(((round(a[0], 1), round(a[1], 1)), (round(b[0], 1), round(b[1], 1))))
+                )
+    assert len(ends) >= 18 and len(lines) == len(ends)
+    for line in lines:
+        assert any(all(min(math.dist(p, q) for q in end) < 0.2 for p in line) for end in ends), line

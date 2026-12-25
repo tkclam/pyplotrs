@@ -210,3 +210,11 @@ def test_panels_clear_each_other_and_the_title():
     top = at["title A"][1] - canvas.measure("title A", theme.title_size).ascent
     below = at["Everything"][1] + canvas.measure("Everything", theme.suptitle_size).depth
     assert top - below > 3
+
+
+def test_axes_go_to_the_first_cell_unless_told():
+    fig = pp.figure(nrows=2, ncols=2)
+    first, last = fig.add_axes(), fig.add_axes(1, 1)
+    fig._render()
+    a, b = first._last_view, last._last_view
+    assert a.x + a.w < b.x and a.y + a.h < b.y

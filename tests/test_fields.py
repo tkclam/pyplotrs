@@ -503,3 +503,9 @@ def test_limits_beside_a_norm_fill_what_it_leaves_open():
     norm = pp.norms.LogNorm(vmax=50)
     im = ax.imshow([[1.0, 10.0]], norm=norm, vmin=0.5, vmax=9)
     assert im.norm.limits == (0.5, 50) and norm.vmin is None
+
+
+def test_a_single_filled_band_keeps_its_levels():
+    _, ax = pp.subplots()
+    cs = ax.contourf([[0.0, 9.0], [0.0, 9.0]], levels=[2, 5])
+    assert cs.norm.limits == (2, 5)
