@@ -16,8 +16,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from . import _core, _legend
 from . import scales as _scales
 from ._axis import Axis, Range, Ticks, join
-from ._canvas import Canvas
-from .artists import Mappable, View
+from ._canvas import Canvas, dash
+from .artists import ContourSet, Line, Mappable, View
 from .norms import BoundaryNorm, Norm
 from .text import Label
 
@@ -275,13 +275,21 @@ def draw_colorbar(
     def along(positions: list[float]) -> list[float]:
         return [ry + rh * (1 - p) if vertical else rx + rw * p for p in positions]
 
-    t, classes = cb.strip()
-    n = len(t)
-    edges, ends = along([i / n for i in range(n + 1)]), [rx, rx + rw]
-    size = (1, n, ends, edges) if vertical else (n, 1, edges, [ry, ry + rh])
-    lut = cb.mappable.cmap.lut(cb.mappable.alpha)
-    canvas.colormapped_image(t, *size, lut, 0.0, 1.0, view=rect, nearest=classes)
+    contours = cb.mappable if isinstance(cb.mappable, ContourSet) else None
+    if contours is None:
+        t, classes = cb.strip()
+        n = len(t)
+        edges, ends = along([i / n for i in range(n + 1)]), [rx, rx + rw]
+        size = (1, n, ends, edges) if vertical else (n, 1, edges, [ry, ry + rh])
+        lut = cb.mappable.cmap.lut(cb.mappable.alpha)
+        canvas.colormapped_image(t, *size, lut, 0.0, 1.0, view=rect, nearest=classes)
     canvas.rects([rx], [ry], [rx + rw], [ry + rh], stroke=canvas.theme.spine_color, width=0.8)
+    if contours:  # shown as the lines they are
+        for line, p in zip(contours.children, along(cb.positions(contours.levels)), strict=True):
+            assert isinstance(line, Line)
+            ends = ([rx], [p], [rx + rw], [p]) if vertical else ([p], [ry], [p], [ry + rh])
+            stroke = dash(line.linestyle)
+            canvas.segments(*ends, color=line.color, width=line.linewidth, dash=stroke)
     majors = along(cb.positions(cb.band.ticks.values))
     draw_band(canvas, cb.band, rect, majors, [])
 

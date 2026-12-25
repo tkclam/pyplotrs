@@ -12,7 +12,7 @@ use pyo3::types::PyBytes;
 use pyplotrs_engine::geometry::Scale;
 use pyplotrs_engine::kernels::Bins;
 use pyplotrs_engine::render::raster;
-use pyplotrs_engine::{color, fields, kernels, threed};
+use pyplotrs_engine::{color, contour, fields, kernels, threed};
 
 use convert::{Bytes, F64s, Transform, f64_bytes, mapper, value_err};
 use scene::Scene;
@@ -148,35 +148,28 @@ fn cell_span(centers: F64s, width: usize, scale: &str) -> Option<(f64, f64)> {
     fields::cell_span(&centers, width, Scale::parse(scale))
 }
 
-/// Iso-lines of a row-major `w x h` grid as `(level index, closed, points)`,
-/// points in fractional grid coordinates.
+/// The contour lines of each level of a row-major `w x h` grid, as `(xs, ys)`
+/// float64 bytes with NaN between lines. `xs` and `ys` hold a coordinate per
+/// column and row, or per value.
 #[pyfunction]
-fn contour_lines(
-    py: Python<'_>,
-    values: F64s,
-    w: usize,
-    h: usize,
-    levels: F64s,
-) -> PyResult<Vec<kernels::ContourLine>> {
-    py.detach(|| kernels::contour_lines(&values, w, h, &levels))
-        .map_err(value_err)
-}
-
-/// Filled contours as `(rgba, width, height)`, `upsample` pixels per cell.
-#[pyfunction]
-fn contourf_image<'py>(
+#[allow(clippy::type_complexity)]
+fn contour_lines<'py>(
     py: Python<'py>,
     values: F64s,
     w: usize,
     h: usize,
-    edges: F64s,
-    band_lut: Bytes,
-    upsample: usize,
-) -> PyResult<(Bound<'py, PyBytes>, usize, usize)> {
-    let (buf, ow, oh) = py
-        .detach(|| kernels::contourf_image(&values, w, h, &edges, &band_lut.0, upsample))
+    xs: F64s,
+    ys: F64s,
+    levels: F64s,
+) -> PyResult<Vec<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)>> {
+    let lines = py
+        .detach(|| {
+            let field = contour::Field::new(&values, w, h, &xs, &ys)?;
+            contour::contour_lines(&field, &levels)
+        })
         .map_err(value_err)?;
-    Ok((PyBytes::new(py, &buf), ow, oh))
+    let bytes = |(x, y): (Vec<f64>, Vec<f64>)| (f64_bytes(py, &x), f64_bytes(py, &y));
+    Ok(lines.into_iter().map(bytes).collect())
 }
 
 /// One RGBA quadruple per value (flat bytes) through `norm` and a 256-entry
@@ -359,7 +352,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(grid_axes, m)?)?;
     m.add_function(wrap_pyfunction!(cell_span, m)?)?;
     m.add_function(wrap_pyfunction!(color_index, m)?)?;
-    m.add_function(wrap_pyfunction!(contourf_image, m)?)?;
     m.add_function(wrap_pyfunction!(map_colors, m)?)?;
     m.add_function(wrap_pyfunction!(colormap_table, m)?)?;
     m.add_function(wrap_pyfunction!(colormap_from_stops, m)?)?;

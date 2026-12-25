@@ -326,8 +326,144 @@ def test_image_pixels_lie_in_the_extent(origin, extent, scale, rgb):
 )
 def test_coordinates_that_do_not_fit_are_refused(args, message):
     _, ax = pp.subplots()
-    with pytest.raises(ValueError, match=message):
-        ax.pcolormesh(*args)
+    for mark in (ax.pcolormesh, ax.contour, ax.contourf):
+        with pytest.raises(ValueError, match=message):
+            mark(*args)
+
+
+def test_contours_refuse_cell_edges_and_single_rows():
+    _, ax = pp.subplots()
+    for mark in (ax.contour, ax.contourf):
+        with pytest.raises(ValueError, match="x must have 4 values"):
+            mark(range(5), range(4), np.ones((3, 4)))
+        with pytest.raises(ValueError, match="at least 2x2"):
+            mark([[1, 2, 3]])
+
+
+# -- contours ------------------------------------------------------------------------
+
+LEVELS = [0, 25, 50, 75, 100]
+
+
+@pytest.mark.parametrize("scale", ["linear", "log"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_bands_end_where_the_data_reach_their_levels(scale, reverse):
+    """``z = x`` on uneven columns: each band spans the x of its two levels."""
+    xs = [1, 2, 5, 11, 40, 43, 100]
+    fig, ax = pp.subplots()
+    ax.contourf(xs, [1, 2, 9], [xs] * 3, levels=LEVELS)
+    ax.contour(xs, [1, 2, 9], [xs] * 3, levels=LEVELS, colors="r")
+    ax.set(xscale=scale, xlim=(100, 1) if reverse else (1, 100))
+    lines = [data(ax, p)[0] for s in marks(fig) if s.stroke == RED for p in s.points]
+    assert {round(x, 1) for x in lines} == {25, 50, 75, 100}
+    assert not [s for s in shapes(fig) if s.kind == "image"]
+    fig, ax2 = pp.subplots()
+    ax2.contourf(xs, [1, 2, 9], [xs] * 3, levels=LEVELS)
+    ax2.set(xscale=scale, xlim=(100, 1) if reverse else (1, 100))
+    px = Pixels(fig)
+    want = [colormaps.get("viridis")((k + 0.5) / 4) for k in range(4)]
+    for x in (1.3, 12, 24, 26, 49, 51, 74, 76, 98):
+        for y in (1.2, 5, 8.5):
+            assert px.show(ax2, x, y) == want[int(x // 25)]
+
+
+def test_bands_agree_with_the_contour_lines_everywhere():
+    """On rough data with a hole, a point takes the color of the band holding
+    the value that a line of any level, traced there, puts it at."""
+    z = np.round(RNG.normal(size=(9, 11)), 1)
+    z[4, 5] = np.nan
+    levels = [-3, -1, -0.5, 0, 0.3, 1, 3.5]
+    fig, ax = pp.subplots()
+    ax.contourf(z, levels=levels)
+    px = Pixels(fig)
+    want = [colormaps.get("viridis")((k + 0.5) / 6) for k in range(6)]
+    # Along the grid lines the value is known: linear between the grid points.
+    for i, j, t in itertools.product(range(1, 8), range(10), (0.2, 0.5, 0.8)):
+        v = z[i, j] * (1 - t) + z[i, j + 1] * t
+        around = z[max(i - 1, 0) : i + 2, j : j + 2]
+        slope = abs(z[i, j + 1] - z[i, j]) / (page(ax, 1, 0)[0] - page(ax, 0, 0)[0])
+        if np.isnan(around).any() or min(abs(v - lv) for lv in levels) < max(slope, 0.05) * 2:
+            continue
+        got = px.show(ax, j + t, i)
+        band = next(k for k in range(6) if levels[k] <= v < levels[k + 1])
+        assert got == want[band], (i, j, t)
+    assert px.show(ax, 5, 4) == WHITE
+
+
+@pytest.mark.parametrize("alpha", [1.0, 0.4])
+def test_bands_meet_without_a_seam(alpha):
+    fig, ax = pp.subplots()
+    x = np.linspace(0, 1, 30)
+    z = np.add.outer(x, x)
+    ax.contourf(z, levels=np.linspace(0, 2, 21), cmap="gray", alpha=alpha)
+    px = Pixels(fig)
+    left, top, right, bottom = (round(v) for v in frame(ax))
+    y = (top + bottom) / 2
+    tones = [px.at(x, y)[0] for x in np.arange(left + 2, right - 2, 0.5)]
+    # Gray only ever rises from left to right; a seam would be a notch.
+    assert tones == sorted(tones)
+    assert len(set(tones)) >= 10
+
+
+def test_the_extremes_belong_to_the_outer_bands():
+    fig, ax = pp.subplots()
+    ax.contourf([[0, 0, 1], [0, 0, 1], [1, 1, 1]], levels=[0, 0.5, 1])
+    px = Pixels(fig)
+    low, high = (colormaps.get("viridis")(t) for t in (0.25, 0.75))
+    assert px.show(ax, 0.4, 0.4) == low
+    assert px.show(ax, 1.98, 1.98) == high
+    fig, ax = pp.subplots()
+    ax.contourf(np.full((3, 3), 5.0))
+    assert Pixels(fig).show(ax, 1, 1) != WHITE
+
+
+def test_curvilinear_contours():
+    r, a = np.meshgrid(np.linspace(1, 2, 15), np.linspace(0, np.pi / 2, 40))
+    x, y = r * np.cos(a), r * np.sin(a)
+    fig, ax = pp.subplots()
+    ax.contourf(x, y, r, levels=[1, 1.5, 2])
+    ax.contour(x, y, r, levels=[1.5], colors="r")
+    radii = [math.hypot(*data(ax, p)) for s in marks(fig) if s.stroke == RED for p in s.points]
+    assert len(radii) == 40
+    assert radii == pytest.approx([1.5] * 40, abs=0.01)
+    px = Pixels(fig)
+    low, high = (colormaps.get("viridis")(t) for t in (0.25, 0.75))
+    assert px.show(ax, 0.9, 0.9) == low
+    assert px.show(ax, 1.25, 1.25) == high
+    assert px.show(ax, 0.5, 0.5) == WHITE
+
+
+def test_contour_lines_carry_the_colors_of_the_colorbar():
+    fig, ax = pp.subplots()
+    x = np.linspace(-2, 2, 30)
+    lines = ax.contour(np.exp(-np.add.outer(x**2, x**2)), levels=[0.2, 0.4, 0.6, 0.8], linewidth=2)
+    fig.colorbar(lines)
+    colors = [s.stroke for s in marks(fig)]
+    assert len(set(colors)) == 4
+    inside = frame(ax)[2]
+    bar = [s for s in shapes(fig) if s.stroke in colors and s.bounds[0] > inside]
+    assert [s.stroke for s in bar] == colors
+    assert {s.width for s in bar} == {2}
+    # Level by level up the strip, evenly spaced as the levels are.
+    heights = [s.bounds[1] for s in bar]
+    steps = [b - a for a, b in itertools.pairwise(heights)]
+    assert steps == pytest.approx([steps[0]] * 3, abs=0.02)
+    assert steps[0] < 0
+
+
+def test_levels():
+    values = _data.f64([0.0, 1.0])
+    assert _data.levels(values, np.int64(4), filled=False) == _data.levels(values, 4, filled=False)
+    for bad in ([0, math.inf], [math.nan, 1], [2], [1, 1]):
+        with pytest.raises(ValueError, match=r"levels|contours"):
+            _data.levels(values, bad, filled=True)
+    with pytest.raises(ValueError, match="levels"):
+        _data.levels(values, 0, filled=True)
+    with pytest.raises(ValueError, match="levels"):
+        _data.levels(_data.f64([-1e308, 1e308]), None, filled=True)
+    for lo, hi in ((0.1, 0.7), (-3, 1e6), (1e9, 1e9 + 1), (2e-300, 3e-300)):
+        out = _data.levels(_data.f64([lo, hi]), None, filled=True)
+        assert out[0] <= lo + (hi - lo) * 1e-9 and out[-1] >= hi - (hi - lo) * 1e-9
 
 
 # -- norms ----------------------------------------------------------------------------
@@ -488,6 +624,9 @@ def test_single_fields_draw():
         fig, ax = pp.subplots(1, 3)
         fig.colorbar(ax[0].imshow(z))
         ax[1].pcolormesh(z)
+        if len(z) > 1:
+            ax[2].contour(z)
+            fig.colorbar(ax[2].contourf(z))
         for kind in ("png", "svg", "pdf"):
             fig.to_bytes(kind)
 

@@ -6,6 +6,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+use pyplotrs_engine::contour::Field;
 use pyplotrs_engine::draw::{self, Paint, SceneBuilder};
 use pyplotrs_engine::fields::{self, Mesh};
 use pyplotrs_engine::fonts::Fonts;
@@ -402,6 +403,40 @@ impl Scene {
                 stroke: Some(stroke),
                 ..PathNode::new(between)
             });
+        }
+        Ok(())
+    }
+
+    /// Filled contours of a row-major grid at the points `(xs, ys)` (a
+    /// coordinate per column and row, or per value). `fills` (RGBA bytes) colors
+    /// the band above each level but the last, painted lowest first and each
+    /// over the one before.
+    #[pyo3(signature = (values, width, height, xs, ys, levels, fills, tf=None, *, view))]
+    #[allow(clippy::too_many_arguments)]
+    fn contour_bands(
+        &mut self,
+        py: Python<'_>,
+        values: F64s,
+        width: usize,
+        height: usize,
+        xs: F64s,
+        ys: F64s,
+        levels: F64s,
+        fills: Bytes,
+        tf: Option<&Transform>,
+        view: (f64, f64, f64, f64),
+    ) -> PyResult<()> {
+        let page = page(tf, view);
+        let rgba = fills.0.chunks_exact(4);
+        let colors: Vec<_> = rgba.map(|c| color((c[0], c[1], c[2], c[3]))).collect();
+        let nodes = py
+            .detach(|| {
+                let field = Field::new(&values, width, height, &xs, &ys)?;
+                fields::contour_bands(&field, &levels, &colors, &page)
+            })
+            .map_err(value_err)?;
+        for node in nodes {
+            self.builder.push(node);
         }
         Ok(())
     }

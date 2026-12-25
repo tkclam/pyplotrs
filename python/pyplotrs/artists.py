@@ -13,7 +13,9 @@ and describes its legend key.
 from __future__ import annotations
 
 import math
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal
 
 from . import _core
@@ -675,6 +677,49 @@ class Image(Artist, Mappable):
         )
 
 
+@dataclass(eq=False)
+class FilledContours(Artist, Mappable):
+    """The bands between neighboring ``levels`` of a grid of values, one color
+    each. ``xs`` and ``ys`` hold a coordinate per column and row or, for a
+    curvilinear grid, per value."""
+
+    values: Array = field(repr=False)
+    width: int
+    height: int
+    xs: Array = field(repr=False)
+    ys: Array = field(repr=False)
+    levels: list[float]
+    cmap: Colormap
+    norm: Norm
+    alpha: float = 1.0
+
+    def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
+        return _range(self.xs, xscale), _range(self.ys, yscale)
+
+    def sticky(self) -> tuple[list[float], list[float]]:
+        x, y = self.limits(Linear(), Linear())
+        return list(x or ()), list(y or ())
+
+    def draw(self, canvas: Canvas, view: View) -> None:
+        middles = f64([(a + b) / 2 for a, b in pairwise(self.levels)])
+        # The bands overlap, so they turn translucent together.
+        with canvas.group(opacity=self.alpha) if self.alpha < 1 else nullcontext():
+            canvas.contour_bands(
+                self.values,
+                self.width,
+                self.height,
+                self.xs,
+                self.ys,
+                f64(self.levels),
+                self.norm.colors(middles, self.cmap),
+                view.tf,
+                view=_shown(self, canvas, view),
+            )
+
+    def legend_key(self) -> Key:
+        return Key("patch", with_alpha(self.cmap(0.5), self.alpha))
+
+
 # -- composite marks -------------------------------------------------------------
 
 
@@ -725,12 +770,11 @@ class Group(Artist):
 
 @dataclass(eq=False)
 class ContourSet(Group, Mappable):
-    """Contour lines or filled contours; colormapped, so it can have a colorbar."""
+    """Contour lines, with one child `Line` for each of the ``levels``."""
 
     levels: list[float] = field(default_factory=list)
     cmap: Colormap = None  # type: ignore[assignment]
     norm: Norm = None  # type: ignore[assignment]
-    alpha: float = 1.0
 
 
 @dataclass(eq=False)

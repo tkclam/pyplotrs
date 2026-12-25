@@ -37,6 +37,7 @@ from .artists import (
     Bracket,
     ContourSet,
     ErrorBars,
+    FilledContours,
     Group,
     Hexagons,
     Histogram,
@@ -888,43 +889,33 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> ContourSet:
         """Contour lines of ``Z`` (``contour(Z)`` or ``contour(x, y, Z)``).
-        ``levels`` is a count hint (levels land on round numbers) or the values."""
-        xc, yc, values, w, h = _mesh_args(args)
+        ``levels`` is a count hint (levels land on round numbers) or the values.
+        Lines are colored by level through ``cmap``, unless ``colors`` gives one
+        color for all or a list to cycle through. 2D ``x`` and ``y`` may describe a
+        curvilinear grid."""
+        xs, ys, values, w, h, _ = _grid_args("contour", args, cells=False)
         lv = data.levels(values, levels, filled=False)
         cm = _colormaps.get(cmap or "viridis")
-        nrm = _norms.Norm(min(lv), max(lv)) if lv else _norms.Norm(0.0, 1.0)
-        if colors is None and cmap is None:
-            line_colors = [self._color(None)] * len(lv)
-        elif colors is not None:
+        nrm = _norms.Norm().autoscale(data.f64(lv))
+        if colors is None:
+            line_colors = [cm(nrm(v)) for v in lv]
+        else:
             cs = [colors] if isinstance(colors, str) or _is_color_tuple(colors) else list(colors)
             line_colors = [self.theme.color(cs[i % len(cs)]) for i in range(len(lv))]
-        else:
-            line_colors = [cm(nrm(v)) for v in lv]
-        children: list[Artist] = []
-        for li, closed, pts in _core.contour_lines(values, w, h, data.f64(lv)):
-            px = [data.interp(xc, p[0]) for p in pts]
-            py = [data.interp(yc, p[1]) for p in pts]
-            if closed:
-                px.append(px[0])
-                py.append(py[0])
-            children.append(
-                Line(
-                    data.f64(px),
-                    data.f64(py),
-                    line_colors[li],
-                    linewidth,
-                    check_linestyle(linestyle),
-                    simplify=False,
-                )
+        lines = _core.contour_lines(values, w, h, xs, ys, data.f64(lv))
+        children: list[Artist] = [
+            Line(
+                array("d", px),
+                array("d", py),
+                color,
+                linewidth,
+                check_linestyle(linestyle),
+                simplify=False,
             )
-        cs_ = ContourSet(
-            children,
-            Key("line", line_colors[len(lv) // 2] if lv else (0, 0, 0, 255), linewidth),
-            lv,
-            cm,
-            nrm,
-        )
-        return self._add(cs_, label, zorder)
+            for (px, py), color in zip(lines, line_colors, strict=True)
+        ]
+        key = Key("line", line_colors[len(lv) // 2] if lv else (0, 0, 0, 255), linewidth)
+        return self._add(ContourSet(children, key, lv, cm, nrm), label, zorder)
 
     def contourf(
         self,
@@ -932,23 +923,17 @@ class Axes(AxesBase):
         levels: int | Sequence[float] | None = None,
         cmap: Cmap = "viridis",
         alpha: float = 1.0,
-        upsample: int = 8,
         zorder: float = 0.0,
-    ) -> ContourSet:
-        """Filled contours of ``Z``, one color per band between levels."""
-        xc, yc, values, w, h = _mesh_args(args)
+    ) -> FilledContours:
+        """Filled contours of ``Z``, one color per band between levels. A value on
+        a level belongs to the band above it, except on the last one. Takes the
+        same grids and ``levels`` as `contour`."""
+        xs, ys, values, w, h, _ = _grid_args("contourf", args, cells=False)
         edges = data.levels(values, levels, filled=True)
-        cm = _colormaps.get(cmap)
-        nrm = _norms.BoundaryNorm(edges) if len(edges) >= 2 else _norms.Norm(0.0, 1.0)
-        nb = max(len(edges) - 1, 1)
-        band_lut = b"".join(bytes(with_alpha(cm((i + 0.5) / nb), alpha)) for i in range(nb))
-        rgba, ow, oh = _core.contourf_image(
-            values, w, h, data.f64(edges), band_lut, max(1, upsample)
-        )
         self.xaxis.margin = self.yaxis.margin = 0.0
-        img = RGBImage(rgba, ow, oh, (xc[0], xc[-1], yc[0], yc[-1]))
-        cs_ = ContourSet([img], Key("patch", cm(0.5)), edges, cm, nrm, alpha)
-        return self._add(cs_, None, zorder)
+        cm, nrm = _colormaps.get(cmap), _norms.BoundaryNorm(edges)
+        bands = FilledContours(values, w, h, xs, ys, edges, cm, nrm, alpha)
+        return self._add(bands, None, zorder)
 
     def hist2d(
         self,
@@ -1838,25 +1823,6 @@ def _bins(bins: Any) -> Any:
     if isinstance(bins, Sized):
         return data.f64(sorted(data.f64(bins)))
     return data.count("bins", bins)
-
-
-def _mesh_args(args: tuple[Any, ...]) -> tuple[list[float], list[float], Any, int, int]:
-    """``(Z)`` or ``(x, y, Z)`` as x coordinates, y coordinates and the grid."""
-    if len(args) == 1:
-        values, w, h = data.grid(args[0])
-        return [float(i) for i in range(w)], [float(i) for i in range(h)], values, w, h
-    if len(args) != 3:
-        raise TypeError("expected (Z) or (x, y, Z)")
-    x, y, z = args
-    values, w, h = data.grid(z)
-    xc = [float(v) for v in (data.f64(x[0]) if data.is_2d(x) else data.f64(x))]
-    yc = [float(v) for v in (data.f64([r[0] for r in y]) if data.is_2d(y) else data.f64(y))]
-    if len(xc) not in (w, w + 1) or len(yc) not in (h, h + 1):
-        raise ValueError(
-            f"x and y must match Z's shape {h}x{w} (as centers or edges); "
-            f"got {len(xc)} x and {len(yc)} y values"
-        )
-    return xc, yc, values, w, h
 
 
 def _grid_args(

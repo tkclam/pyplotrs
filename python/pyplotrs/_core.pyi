@@ -167,6 +167,19 @@ class Scene:
         fill: _RGBA,
         separator: _RGBA | None = None,
     ) -> None: ...
+    def contour_bands(
+        self,
+        values: _Floats,
+        width: int,
+        height: int,
+        xs: _Floats,
+        ys: _Floats,
+        levels: _Floats,
+        fills: _Bytes,
+        tf: Transform | None = None,
+        *,
+        view: _Rect,
+    ) -> None: ...
     def text(
         self,
         x: float,
@@ -241,11 +254,8 @@ def hexbin(
 def grid_axes(xs: _Floats, ys: _Floats, w: int) -> tuple[bytes, bytes] | None: ...
 def cell_span(centers: _Floats, width: int, scale: str) -> tuple[float, float] | None: ...
 def contour_lines(
-    values: _Floats, w: int, h: int, levels: _Floats
-) -> list[tuple[int, bool, list[tuple[float, float]]]]: ...
-def contourf_image(
-    values: _Floats, w: int, h: int, edges: _Floats, band_lut: _Bytes, upsample: int
-) -> tuple[bytes, int, int]: ...
+    values: _Floats, w: int, h: int, xs: _Floats, ys: _Floats, levels: _Floats
+) -> list[tuple[bytes, bytes]]: ...
 def map_colors(
     values: _Floats, lut: _Bytes, vmin: float, vmax: float, norm: str = "linear"
 ) -> bytes: ...

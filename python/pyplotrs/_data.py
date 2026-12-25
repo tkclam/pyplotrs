@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from array import array
-from collections.abc import Iterator, Sequence, Sized
+from collections.abc import Iterable, Iterator, Sequence, Sized
 from numbers import Integral
 from typing import Any
 
@@ -245,12 +245,20 @@ def levels(values: Array, spec: int | Sequence[float] | None, *, filled: bool) -
     """Contour levels. An int is a hint for how many; levels land on round
     numbers. Lines get the levels inside the data range; filled bands get the
     whole bracketing lattice as edges."""
-    if spec is not None and not isinstance(spec, int):
-        return sorted({float(v) for v in spec})
+    if isinstance(spec, Iterable):
+        out = sorted({float(v) for v in spec})
+        if not all(map(math.isfinite, out)):
+            raise ValueError(f"levels must be finite, got {out}")
+        if filled and len(out) < 2:
+            raise ValueError(f"filled contours need two or more levels, got {out}")
+        return out
+    n = 7 if spec is None else count("levels", spec)
     lo, hi = _core.finite_range(values) or (0.0, 1.0)
+    if not math.isfinite(hi - lo):
+        raise ValueError(f"no contour levels fit values from {lo:g} to {hi:g}")
     if hi <= lo:
-        return [lo, lo + 1.0] if filled else []
-    lattice = _lattice(lo, hi, max(spec or 7, 1))
+        return [lo, lo + max(1.0, abs(lo) * 1e-6)] if filled else []
+    lattice = _lattice(lo, hi, n)
     return lattice if filled else [v for v in lattice if lo < v < hi]
 
 

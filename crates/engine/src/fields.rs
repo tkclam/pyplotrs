@@ -1,14 +1,15 @@
-//! Shapes that cover an area of the plot by data: images, meshes and histogram
-//! bars. Their place on the page follows from the axis transform they are drawn
-//! with, whatever its scales and direction.
+//! Shapes that cover an area of the plot by data: images, meshes, histogram
+//! bars and contour bands. Their place on the page follows from the axis
+//! transform they are drawn with, whatever its scales and direction.
 
 use std::sync::Arc;
 
 use kurbo::{BezPath, Point, Rect, Shape};
 
-use crate::geometry::{Scale, Transform};
-use crate::kernels::{ColorMapper, finite_range};
-use crate::scene::{Cells, ImageData, ImageNode};
+use crate::contour::{Field, Tracer};
+use crate::geometry::{Scale, Transform, polyline, simplify_polyline};
+use crate::kernels::{ColorMapper, Result, finite_range};
+use crate::scene::{Cells, Color, FillRule, ImageData, ImageNode, PathNode};
 
 /// How far past the visible area, in points, shapes are cut off. Out of sight,
 /// but far enough for the clip there to cut through full color.
@@ -447,6 +448,79 @@ pub fn bars(x0: &[f64], y0: &[f64], x1: &[f64], y1: &[f64], page: &Page) -> (Bez
     (shape, between)
 }
 
+/// Filled contour bands, one path per color: `colors[k]` fills the values from
+/// `levels[k]` to `levels[k + 1]`, the top level included.
+///
+/// Each path covers everything from its level to the top one, and the next is
+/// painted over it. Neighbors then overlap instead of meeting, so nothing shows
+/// between them.
+pub fn contour_bands(
+    field: &Field,
+    levels: &[f64],
+    colors: &[Color],
+    page: &Page,
+) -> Result<Vec<PathNode>> {
+    let top = levels.len().saturating_sub(1);
+    if top == 0 || colors.len() != top {
+        return Err(format!(
+            "filled contours need two or more levels and a color between each two; got {} and {}",
+            levels.len(),
+            colors.len()
+        ));
+    }
+    // Values on the outermost levels belong to the bands, even if they are off
+    // by a rounding error.
+    let slack = 1e-9 * (levels[top] - levels[0]);
+    let mut levels = levels.to_vec();
+    levels[0] -= slack;
+    levels[top] = (levels[top] + slack).max(levels[top].next_up());
+    let mut tracer = Tracer::new(field, &levels)?;
+    let mut nodes = Vec::with_capacity(top);
+    for (band, &color) in colors.iter().enumerate() {
+        let mut path = BezPath::new();
+        tracer.trace(band, top, |ring| {
+            let ring = ring.iter().map(|v| page.point(v.x, v.y)).collect();
+            let ring = simplify_polyline(&cut(ring, page.shown), 0.05);
+            if ring.len() > 2 {
+                path.extend(polyline(ring, true));
+            }
+        });
+        nodes.push(PathNode {
+            fill: Some(color),
+            fill_rule: FillRule::NonZero,
+            ..PathNode::new(path)
+        });
+    }
+    Ok(nodes)
+}
+
+/// The closed polygon `ring` cut to `r`. Pieces that come apart stay joined
+/// along the edges of `r`, out of sight.
+fn cut(mut ring: Vec<Point>, r: Rect) -> Vec<Point> {
+    let sides: [&dyn Fn(Point) -> f64; 4] =
+        [&|p| p.x - r.x0, &|p| r.x1 - p.x, &|p| p.y - r.y0, &|p| {
+            r.y1 - p.y
+        }];
+    for inside in sides {
+        if ring.iter().all(|&p| inside(p) >= 0.0) {
+            continue;
+        }
+        let mut kept = Vec::with_capacity(ring.len());
+        for (i, &p) in ring.iter().enumerate() {
+            let q = ring[(i + 1) % ring.len()];
+            let (dp, dq) = (inside(p), inside(q));
+            if dp >= 0.0 {
+                kept.push(p);
+            }
+            if (dp >= 0.0) != (dq >= 0.0) {
+                kept.push(p.lerp(q, dp / (dp - dq)));
+            }
+        }
+        ring = kept;
+    }
+    ring
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,5 +592,36 @@ mod tests {
         let (_, between) = bars(&x0, &[0.0; 3], &x1, &[5.0, 2.0, 3.0], &page);
         let lines = between.bounding_box();
         assert_eq!((lines.x0, lines.x1, lines.y1), (10.0, 20.0, 2.0));
+    }
+
+    /// The bands of `v = x` are upright strips, each reaching to the top level.
+    #[test]
+    fn bands_nest_up_to_the_top_level() {
+        let xs = [0.0, 10.0, 20.0, 30.0];
+        let values: Vec<f64> = [xs, xs].concat();
+        let field = Field::new(&values, 4, 2, &xs, &[0.0, 30.0]).unwrap();
+        let page = Page::new(Transform::IDENTITY, Rect::new(0.0, 0.0, 30.0, 30.0));
+        let colors = [Color::BLACK, Color::WHITE];
+        let bands = contour_bands(&field, &[4.0, 15.0, 25.0], &colors, &page).unwrap();
+        let reach = |k: usize| {
+            let r = bands[k].geometry.bounding_box();
+            [r.x0, r.x1, bands[k].geometry.area().abs()].map(|v| (v * 1e3).round() / 1e3)
+        };
+        assert_eq!(reach(0), [4.0, 25.0, 630.0]);
+        assert_eq!(reach(1), [15.0, 25.0, 300.0]);
+        assert!(contour_bands(&field, &[4.0], &[], &page).is_err());
+    }
+
+    #[test]
+    fn a_ring_is_cut_to_the_visible_area() {
+        let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let ring = |p: &[(f64, f64)]| cut(p.iter().map(|&p| p.into()).collect(), r);
+        let area = |p: Vec<Point>| polyline(p, true).area();
+        assert_eq!(
+            area(ring(&[(-1e9, 2.0), (1e9, 2.0), (1e9, 7.0), (-1e9, 7.0)])),
+            50.0
+        );
+        assert_eq!(area(ring(&[(5.0, 5.0), (25.0, 5.0), (5.0, 25.0)])), 25.0);
+        assert!(ring(&[(20.0, 1.0), (30.0, 1.0), (30.0, 9.0)]).is_empty());
     }
 }
