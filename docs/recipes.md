@@ -21,7 +21,7 @@ width = 0.38
 for i, name in enumerate(mean):
     at = x + (i - 0.5) * width
     ax.bar(at, mean[name], width=width, color=f"C{i + 1}", label=name)
-    ax.errorbar(at, mean[name], yerr=sem[name], color="black", marker=None, linestyle="none")
+    ax.errorbar(at, mean[name], yerr=sem[name], color="black", marker=None)
 ax.bracket(1 - width / 2, 1 + width / 2, 0.004)
 ax.set(xticks=x, xticklabels=groups, ylabel="firing rate (Hz)", ylim=(0, None))
 ax.legend(loc="upper right", frameon=False)
@@ -38,7 +38,8 @@ import pyplotrs as pp
 
 rng = np.random.default_rng(0)
 t = np.linspace(-1, 3, 200)
-trials = np.exp(-np.clip(t, 0, None)) * (t > 0) + rng.normal(0, 0.25, (20, t.size))
+response = np.where(t > 0, np.exp(-t), 0)
+trials = response + rng.normal(0, 0.25, (20, t.size))
 mean = trials.mean(axis=0)
 sem = trials.std(axis=0, ddof=1) / np.sqrt(len(trials))
 
@@ -46,7 +47,7 @@ fig, ax = pp.subplots(figsize=(80, 55), units="mm")
 ax.axvspan(0, 0.5, color="gray", alpha=0.2)
 ax.fill_between(t, mean - sem, mean + sem, color="C2", alpha=0.3)
 ax.line(t, mean, color="C2")
-ax.text(0.95, 0.92, f"n = {len(trials)} flies", coords="axes", ha="right", va="top")
+ax.text(0.95, 0.92, "n = 20 flies", coords="axes", ha="right", va="top")
 ax.set(xlabel="time from stimulus (s)", ylabel=r"$\Delta F / F_0$", xlim=(-1, 3))
 fig.save("recipe-mean.png")
 ```
@@ -125,7 +126,8 @@ top = max(abs(before).max(), abs(after).max())
 fig, axs = pp.subplots(1, 2, figsize=(120, 55), units="mm", sharey=True)
 for ax, z, name in zip(axs, (before, after), ("before", "after"), strict=True):
     im = ax.imshow(z, cmap="RdBu_r", vmin=-top, vmax=top)
-    ax.set(title=name, xlabel="neuron", xticks=range(0, 12, 3), yticks=range(0, 12, 3))
+    ax.set(title=name, xlabel="neuron")
+    ax.set(xticks=range(0, 12, 3), yticks=range(0, 12, 3))
 axs[0].set(ylabel="neuron")
 fig.colorbar(im, label="correlation (z)")
 fig.save("recipe-heatmaps.png")

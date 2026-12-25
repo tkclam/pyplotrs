@@ -43,6 +43,8 @@ plugins:
             heading_level: 3
             separate_signature: true
             show_signature_annotations: false
+            show_overloads: false
+            show_bases: false
             members_order: source
             docstring_style: sphinx
             inherited_members: true

@@ -24,8 +24,8 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 - `fig.legend(loc="bottom")`, `hist(cumulative=True, histtype="step")`,
   `pie(autopct=...)`, polar `fill`, `fig.to_bytes(format)`, and
   `ax.text(..., coords="axes")`.
-- A documented set of [recipes](recipes.md) and a page for [matplotlib
-  users](migrating-from-matplotlib.md).
+- Documentation: [recipes](recipes.md) for paper panels, a page for [matplotlib
+  users](migrating-from-matplotlib.md), and every argument explained.
 
 **Changed**
 

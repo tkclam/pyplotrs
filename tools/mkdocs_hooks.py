@@ -1,7 +1,7 @@
-"""MkDocs hook: keep the addresses of the 0.1 documentation working.
+"""MkDocs hooks: tidy the docstrings, and keep the 0.1 addresses working.
 
-The 0.1.0 README on PyPI links to them. Each old page becomes a small page that
-sends the reader on to where its content is now.
+The 0.1.0 README on PyPI links to pages of its time. Each becomes a small page
+that sends the reader on to where its content is now.
 """
 
 import html
@@ -60,6 +60,11 @@ PAGE = """<!doctype html>
 <p>This page has moved to <a href="{url}">{url}</a>.</p>
 </html>
 """
+
+
+def on_page_content(content, **_):
+    """Docstrings announce code with ``::``, which Markdown shows as it is."""
+    return content.replace("::</p>", ":</p>")
 
 
 def on_post_build(config, **_):

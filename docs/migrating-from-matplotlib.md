@@ -2,8 +2,8 @@
 
 Most names are the same: `subplots`, `scatter`, `errorbar`, `imshow`, `twinx`,
 `colorbar` and `subplot_mosaic` do what you expect. This page lists what
-differs. Calling a matplotlib name that does not exist raises an error that says
-what to use instead.
+differs. Calling one of matplotlib's common names that does not exist here raises
+an error that says what to use instead.
 
 ## What differs
 
@@ -71,7 +71,8 @@ A [`Theme`][pyplotrs.Theme] holds every default. Pass one per figure, or change
 the default for the session:
 
 ```python
-fig, ax = pp.subplots(theme=pp.themes.default.replace(grid=True, tick_direction="in"))
+mine = pp.themes.default.replace(grid=True, tick_direction="in")
+fig, ax = pp.subplots(theme=mine)
 pp.set_theme(font_family=("Helvetica", "Arial"), axis_label_size=8)
 ```
 
