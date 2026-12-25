@@ -206,3 +206,15 @@ def test_repr():
     ax.set(title="T")
     assert repr(ax) == "<Axes 'T' with 1 mark>"
     assert "1 axes" in repr(fig)
+
+
+def test_broken_axes_refuse_twins_right_away():
+    _, ax = pp.subplots()
+    ax.twinx()
+    with pytest.raises(ValueError, match="broken axis can't have twin axes"):
+        ax.set(xbreak=(1, 2))
+    ax.set(xbreak=None)
+    _, ax = pp.subplots()
+    ax.set(ybreak=(1, 2))
+    with pytest.raises(ValueError, match="broken axis can't have twin axes"):
+        ax.twiny()

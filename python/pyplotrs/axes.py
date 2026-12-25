@@ -96,6 +96,7 @@ LegendLoc = Literal[
 Corner = Literal["lower right", "lower left", "upper right", "upper left"]
 
 _UNSET: Any = object()
+_NO_BROKEN_TWINS = "an axes with a broken axis can't have twin axes"
 
 
 class LineOptions(TypedDict, total=False):
@@ -2238,7 +2239,10 @@ class Axes(AxesBase):
             host._frame_on = _check.flag("frame", frame)
         for k, axis, cut in (("x", self.xaxis, xbreak), ("y", self.yaxis, ybreak)):
             if cut is not _UNSET:
-                axis.breaks = self._breaks(k, cut)
+                breaks = self._breaks(k, cut)
+                if breaks and (self._host or self._twins):
+                    raise ValueError(_NO_BROKEN_TWINS)
+                axis.breaks = breaks
         return self
 
     def _limits(self, which: str, value: Any) -> tuple[float | None, float | None] | None:
@@ -2364,6 +2368,8 @@ class Axes(AxesBase):
 
     def _twin(self, which: str) -> Axes:
         host = self._host or self
+        if host.xaxis.breaks or host.yaxis.breaks:
+            raise ValueError(_NO_BROKEN_TWINS)
         shared = getattr(host, f"{which}axis")
         if getattr(self, f"{which}axis") is not shared:
             raise ValueError(

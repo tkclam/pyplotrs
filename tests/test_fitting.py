@@ -224,3 +224,15 @@ def test_plots_an_equal_aspect_makes_narrow_have_fewer_ticks(shape):
         ax.imshow([[0.0] * shape[1]] * shape[0])
     assert not collisions(fig) and not off_page(fig)
     assert all(len([s for s in ax.get_xticklabels() if s]) >= 2 for ax in axs)
+
+
+@pytest.mark.parametrize("projection", [None, "3d"])
+def test_the_end_labels_of_a_horizontal_colorbar_stay_on_the_page(projection):
+    fig, ax = pp.subplots(figsize=(300, 180), projection=projection)
+    if projection == "3d":
+        mark = ax.surface([0, 1], [0, 1], [[1, 10], [100, 1000]], norm="log")
+    else:
+        mark = ax.scatter([0, 1], [0, 1], c=[1, 1000], norm="log")
+        ax.set(yticks=[], margin=0)
+    fig.colorbar(mark, orientation="horizontal")
+    assert not off_page(fig)

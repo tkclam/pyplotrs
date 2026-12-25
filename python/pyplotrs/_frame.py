@@ -494,6 +494,11 @@ def measure_colorbars(
             m.right += thick
         else:
             m.bottom += thick
+            for p, text in zip(cb.positions(ticks.values), ticks.labels, strict=True):
+                half = _label_box(canvas, text, canvas.theme.tick_label_size)[0] / 2
+                plan.hanging.append((0.5 + (p - 0.5) * min(1.0, cb.shrink), half, half))
+    over = plan.overhang(size[0])
+    m.left, m.right = max(m.left, over[0]), max(m.right, over[1])
     return above
 
 
@@ -698,10 +703,6 @@ def measure(
     taken = 0.0
     if ax._letter:  # it is right above the label of the y axis
         taken = REACH + canvas.measure(ax._letter, th.title_size, "bold").height
-    if ax._twins and any(
-        a.xaxis.breaks or a.yaxis.breaks for a in (ax, *(twin for twin, _ in ax._twins))
-    ):
-        raise ValueError("an axes with a broken axis can't have twin axes")
 
     def fitted(axis: Axis, r: Range, horizontal: bool) -> tuple[list[Cut], Ticks]:
         cuts = _cuts(axis, r, 0.0, width_hint if horizontal else height_hint, horizontal)

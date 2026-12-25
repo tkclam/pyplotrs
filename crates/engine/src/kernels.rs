@@ -301,13 +301,19 @@ pub fn point_ranges(
     ys: &[f64],
     scales: [Scale; 2],
 ) -> Option<((f64, f64), (f64, f64))> {
-    let placed = |v: f64, scale: Scale| v.is_finite() && scale.apply(v).is_finite();
-    let points = || {
-        let pairs = xs.iter().zip(ys);
-        pairs.filter(|(x, y)| placed(**x, scales[0]) && placed(**y, scales[1]))
+    let shown = |v: f64, scale: Scale| match scale {
+        Scale::Linear => v.is_finite(),
+        _ => v.is_finite() && scale.apply(v).is_finite(),
     };
-    let x = range_where(points().map(|p| *p.0), |_| true)?;
-    Some((x, range_where(points().map(|p| *p.1), |_| true)?))
+    const EMPTY: (f64, f64) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut a, mut b) = (EMPTY, EMPTY);
+    for (&x, &y) in xs.iter().zip(ys) {
+        if shown(x, scales[0]) && shown(y, scales[1]) {
+            a = (a.0.min(x), a.1.max(x));
+            b = (b.0.min(y), b.1.max(y));
+        }
+    }
+    (a.0 <= a.1).then_some((a, b))
 }
 
 /// Hexagonal binning: `(centers with counts, column pitch, row pitch)` for the

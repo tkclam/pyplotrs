@@ -167,15 +167,6 @@ def test_broken_axes_render_with_marks_outside_the_plot():
         fig.to_bytes(fmt, dpi=72)
 
 
-def test_broken_axis_and_twins_do_not_mix():
-    fig, ax = pp.subplots()
-    ax.line([0, 10], [0, 10])
-    ax.twinx().line([0, 10], [5, 6])
-    ax.set(ybreak=(2, 8))
-    with pytest.raises(ValueError, match="twin"):
-        fig.to_bytes("png")
-
-
 def test_a_bracket_clears_only_what_is_under_it():
     _, ax = pp.subplots()
     ax.bar([0, 1, 2], [2, 3, 9])
