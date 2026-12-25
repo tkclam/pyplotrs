@@ -466,6 +466,42 @@ def test_levels():
         assert out[0] <= lo + (hi - lo) * 1e-9 and out[-1] >= hi - (hi - lo) * 1e-9
 
 
+# -- streamlines ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("descending", [False, True])
+def test_streamlines_follow_the_field_on_an_uneven_grid(descending):
+    xs, ys = [0, 0.2, 0.3, 1, 1.1, 2], [0, 0.01, 0.03, 0.1, 0.3, 1]
+    if descending:
+        xs, ys = xs[::-1], ys[::-1]
+    one = np.ones((6, 6))
+    fig, ax = pp.subplots()
+    ax.streamplot(xs, ys, one, one, color="r")
+    ax.set(xlim=(0, 2), ylim=(0, 1))
+    slopes = []
+    for run in (r for s in marks(fig) if s.stroke == RED for r in s.runs if len(r) > 1):
+        (x0, y0), (x1, y1) = data(ax, run[0]), data(ax, run[-1])
+        if abs(x1 - x0) > 0.1:
+            slopes.append((y1 - y0) / (x1 - x0))
+    assert len(slopes) > 10
+    assert slopes == pytest.approx([1.0] * len(slopes), abs=0.02)
+
+
+def test_streamlines_circle_a_vortex():
+    x = np.linspace(-1, 1, 25) ** 3  # uneven, dense at the center
+    xx, yy = np.meshgrid(x, x)
+    for px, py in _data.streamlines(list(x), list(x), (-yy).tolist(), xx.tolist()):
+        radii = np.hypot(px, py)
+        assert np.ptp(radii) < 0.02
+
+
+def test_streamplot_refuses_curvilinear_grids():
+    r, a = np.meshgrid([1.0, 2, 3], [0.0, 1, 2])
+    _, ax = pp.subplots()
+    with pytest.raises(ValueError, match="straight rows and columns"):
+        ax.streamplot(r * np.cos(a), r * np.sin(a), r, r)
+
+
 # -- norms ----------------------------------------------------------------------------
 
 

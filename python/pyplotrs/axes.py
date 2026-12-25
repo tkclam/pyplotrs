@@ -1027,12 +1027,13 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Group:
         """Streamlines of the vector field ``(u, v)`` on the grid ``x``, ``y``."""
-        xc = [float(t) for t in (x[0] if data.is_2d(x) else x)]
-        yc = [float(t) for t in ([r[0] for r in y] if data.is_2d(y) else y)]
-        uu, w, h = data.grid(u, "u")
+        xs, ys, uu, w, h, curvilinear = _grid_args("streamplot", (x, y, u), cells=False)
         vv, w2, h2 = data.grid(v, "v")
-        if (w, h) != (w2, h2) or (len(xc), len(yc)) != (w, h):
-            raise ValueError("streamplot() needs u and v of shape (len(y), len(x))")
+        if (w, h) != (w2, h2):
+            raise ValueError(f"streamplot() needs u and v of one shape; got {h}x{w} and {h2}x{w2}")
+        if curvilinear:
+            raise ValueError("streamplot() needs a grid of straight rows and columns")
+        xc, yc = list(xs), list(ys)
         col = self._color(color)
         parts: list[Artist] = []
         heads = ([], [], [], [])
