@@ -21,6 +21,24 @@ pub(crate) fn check_alloc(bytes: f64, who: &str, shape: &str) -> Result<()> {
     Ok(())
 }
 
+/// The points at angles `theta` and radii `r`, relative to the center, where the
+/// radius is `rmin`. Angles count from `zero`, clockwise if `direction` is -1.
+/// Radii below `rmin` become `inside`: 0 for the center, NaN for no point.
+pub fn polar(
+    theta: &[f64],
+    r: &[f64],
+    (zero, direction): (f64, f64),
+    rmin: f64,
+    inside: f64,
+) -> (Vec<f64>, Vec<f64>) {
+    let point = |(t, r): (&f64, &f64)| {
+        let (sin, cos) = (zero + direction * t).sin_cos();
+        let r = if *r < rmin { inside } else { r - rmin };
+        (r * cos, r * sin)
+    };
+    theta.iter().zip(r).map(point).unzip()
+}
+
 /// `(min, max)` of each of the `N` columns over the rows in which every value lies
 /// strictly inside its column's `domain`, or `None` if there is no such row. `get`
 /// reads a cell.

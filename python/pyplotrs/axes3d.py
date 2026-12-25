@@ -17,9 +17,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, NamedTuple
 
-from . import _core, _hints, _legend
+from . import _check, _core, _hints, _legend
 from . import _data as data
 from . import norms as _norms
+from ._axis import Axis
 from ._canvas import NO_LINE, Canvas, dash
 from ._frame import (
     ANY,
@@ -62,6 +63,7 @@ Ticks3D = list[tuple[float, str]]  # position in the unit cube, label
 PANE_FILL, PANE_EDGE, GRID = 0.05, 1 / 3, 0.16
 CUBE_FILL = 0.86  # fraction of the plot area the projected cube fills
 CUBE_MIN = 0.4  # how much of that it keeps when its labels need the room
+HEAD = 5.0  # the length of an arrow's head
 LABEL_GAP = 3.5  # between an edge of the cube, its tick labels and its label
 
 
@@ -99,7 +101,7 @@ class Camera:
     nearer)."""
 
     def __init__(self, elev: float, azim: float) -> None:
-        e, a = math.radians(elev), math.radians(azim)
+        e, a = (math.radians(_check.finite(k, v)) for k, v in (("elev", elev), ("azim", azim)))
         d = (math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e))
         right = (-math.sin(a), math.cos(a), 0.0)
         up = (
@@ -191,10 +193,10 @@ Box = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
 
 @dataclass
 class _Pieces:
-    """Part of a mark, cut to the axes box: points, segments or faces, each a
+    """Part of a mark, cut to the axes box: points, segments, arrows or faces, each a
     tuple of indices into the columns ``xs, ys, zs`` (data coordinates)."""
 
-    kind: Literal["pt", "seg", "poly"]
+    kind: Literal["pt", "seg", "arrow", "poly"]
     cols: tuple[Any, Any, Any]
     items: list[tuple[int, ...]]
     color: RGBA
@@ -263,7 +265,7 @@ def _cut(pieces: _Pieces, box: Box) -> _Pieces:
         if not all(lo <= v <= hi for p in pts for v, (lo, hi) in zip(p, box, strict=True)):
             if pieces.kind == "pt":
                 continue
-            pts = (_cut_segment if pieces.kind == "seg" else _cut_polygon)(pts, box)
+            pts = (_cut_polygon if pieces.kind == "poly" else _cut_segment)(pts, box)
             if not pts:
                 continue
             item = tuple(range(len(cols[0]), len(cols[0]) + len(pts)))
@@ -329,10 +331,17 @@ def _pieces(m: Mark3D, box: Box) -> list[_Pieces]:
             data.f64([*c, *(a + b for a, b in zip(c, d, strict=True))])
             for c, d in zip(cols, m.extra, strict=True)
         )
+        whole: list[tuple[int, ...]] = []
+        cut: list[tuple[int, ...]] = []  # those whose head is out of sight
+        for i in range(n):
+            tip = [c[n + i] for c in both]
+            inside = all(lo <= v <= hi for v, (lo, hi) in zip(tip, box, strict=True))
+            (whole if inside else cut).append((i, n + i))
         out = [
-            _Pieces("seg", both, [(i, n + i) for i in range(n)], **line),
-            _Pieces("pt", both, [(n + i,) for i in range(n)], m.color, marker="o", size=3.0),
+            _Pieces("arrow", both, whole, m.color, width=m.linewidth, size=HEAD),
+            _Pieces("seg", both, cut, **line),
         ]
+        out = [p for p in out if p.items]
     return [_cut(p, box) for p in out]
 
 
@@ -371,7 +380,7 @@ class Axes3D(AxesBase):
         self.xlabel: Label | None = None
         self.ylabel: Label | None = None
         self.zlabel: Label | None = None
-        self._lims: list[tuple[float, float] | None] = [None, None, None]
+        self._axes = (Axis(), Axis(), Axis())
         self.elev, self.azim = 30.0, -60.0
 
     def _mark(self, label: Any, zorder: float, alpha: float, **kw: Any) -> Mark3D:
@@ -602,9 +611,9 @@ class Axes3D(AxesBase):
         xlabel: Label | None = None,
         ylabel: Label | None = None,
         zlabel: Label | None = None,
-        xlim: tuple[float, float] | None = None,
-        ylim: tuple[float, float] | None = None,
-        zlim: tuple[float, float] | None = None,
+        xlim: tuple[float | None, float | None] | None = None,
+        ylim: tuple[float | None, float | None] | None = None,
+        zlim: tuple[float | None, float | None] | None = None,
         elev: float | None = None,
         azim: float | None = None,
     ) -> Axes3D:
@@ -613,19 +622,22 @@ class Axes3D(AxesBase):
         `Axes.set`.
 
         ``title``, ``xlabel``, ``ylabel`` and ``zlabel`` are text; ``xlim``, ``ylim`` and
-        ``zlim`` are ``(lo, hi)`` pairs.
+        ``zlim`` are ``(lo, hi)`` pairs, where ``None`` leaves an end automatic.
         """
         self._set_title(title, title_loc, letter)
         for attr, value in (("xlabel", xlabel), ("ylabel", ylabel), ("zlabel", zlabel)):
             if value is not None:
                 setattr(self, attr, as_label(value))
-        for i, lim in enumerate((xlim, ylim, zlim)):
+        for name, axis, lim in zip("xyz", self._axes, (xlim, ylim, zlim), strict=True):
             if lim is not None:
-                self._lims[i] = (float(lim[0]), float(lim[1]))
+                if isinstance(lim, str) or not hasattr(lim, "__len__") or len(lim) != 2:
+                    raise TypeError(f"{name}lim must be a pair (lo, hi), got {lim!r}")
+                ends = [None if v is None else _check.number(f"{name}lim", v) for v in lim]
+                axis.set_view(name, ends)
         if elev is not None:
-            self.elev = float(elev)
+            self.elev = _check.finite("elev", elev)
         if azim is not None:
-            self.azim = float(azim)
+            self.azim = _check.finite("azim", azim)
         return self
 
     def _limits(self) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
@@ -642,17 +654,8 @@ class Axes3D(AxesBase):
             for i in range(3):
                 for c in cols[i::3]:
                     spans[i] = data.union(spans[i], _core.finite_range(c))
-        out = []
-        for i in range(3):
-            if self._lims[i] is not None:
-                out.append(self._lims[i])
-                continue
-            lo, hi = spans[i] or (0.0, 1.0)
-            if lo == hi:
-                lo, hi = lo - 0.5, hi + 0.5
-            pad = (hi - lo) * 0.05
-            out.append((lo - pad, hi + pad))
-        return tuple(out)  # type: ignore[return-value]
+        x, y, z = (axis.view(span) for axis, span in zip(self._axes, spans, strict=True))
+        return x, y, z
 
     def get_xlim(self) -> tuple[float, float]:
         """The x range that will be shown."""

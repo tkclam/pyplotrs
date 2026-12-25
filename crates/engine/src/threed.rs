@@ -1,11 +1,13 @@
 //! Orthographic camera and batch vertex projection for 3D axes. 3D marks are
 //! projected to ordinary 2D shapes, so every backend draws them as usual.
 
-use kurbo::Point;
+use std::f64::consts::TAU;
+
+use kurbo::{Arc, BezPath, Point, Vec2};
 
 use crate::draw::{Paint, SceneBuilder, markers, polygons, segments};
 use crate::geometry::Transform;
-use crate::scene::{Color, Stroke};
+use crate::scene::{Color, PathNode, Stroke};
 
 /// A 3D point.
 pub type Vec3 = (f64, f64, f64);
@@ -115,6 +117,13 @@ pub enum Look {
     },
     /// Item after item, dashes run on.
     Segments(Stroke),
+    /// From the first vertex to the second. `head` is the length of the head in
+    /// points; without a `shaft` it is all there is.
+    Arrows {
+        color: Color,
+        shaft: Option<Stroke>,
+        head: f64,
+    },
     /// `fills` holds four bytes a face.
     Faces {
         fills: Vec<u8>,
@@ -122,11 +131,14 @@ pub enum Look {
     },
 }
 
+/// Half the width of an arrow's head, as a share of its length.
+const HEAD_WIDTH: f64 = 0.44;
+
 /// Draw `parts` as `cam` sees them, whatever is furthest away first. What is
 /// equally far keeps its order.
 pub fn draw(out: &mut SceneBuilder, parts: &[Part], cam: &Camera3D, frame: &Frame) {
-    // The vertices of each part on the page, and how far into a dashed line its
-    // items start.
+    // The vertices of each part on the page, and for each of its items how far into
+    // a dashed line it starts, or how far an arrow comes toward the viewer.
     let mut pages: Vec<(Vec<Point>, Vec<f64>)> = Vec::new();
     let mut order: Vec<(f64, usize, usize)> = Vec::new();
     for (k, part) in parts.iter().enumerate() {
@@ -137,22 +149,28 @@ pub fn draw(out: &mut SceneBuilder, parts: &[Part], cam: &Camera3D, frame: &Fram
                 (Point::from(frame.to_device(sx, sy)), depth)
             })
             .unzip();
-        let (mut starts, mut along) = (Vec::new(), 0.0);
+        let (mut extra, mut along) = (Vec::new(), 0.0);
         for (i, item) in part.items.iter().enumerate() {
             let sum: f64 = item.iter().map(|&v| depths[v as usize]).sum();
             order.push((sum / item.len() as f64, k, i));
-            if let (Look::Segments(_), &[a, b]) = (&part.look, &item[..]) {
-                starts.push(along);
-                along += points[a as usize].distance(points[b as usize]);
+            let &[a, b] = &item[..] else { continue };
+            let (a, b) = (a as usize, b as usize);
+            match part.look {
+                Look::Segments(_) => {
+                    extra.push(along);
+                    along += points[a].distance(points[b]);
+                }
+                Look::Arrows { .. } => extra.push((depths[b] - depths[a]) * frame.scale),
+                _ => {}
             }
         }
-        pages.push((points, starts));
+        pages.push((points, extra));
     }
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let page = Transform::IDENTITY;
     for run in order.chunk_by(|a, b| a.1 == b.1) {
-        let (part, (points, starts)) = (&parts[run[0].1], &pages[run[0].1]);
+        let (part, (points, extra)) = (&parts[run[0].1], &pages[run[0].1]);
         let items = || run.iter().map(|&(_, _, i)| &part.items[i]);
         // Vertex `nth` of every item, or all of them in a row.
         let column = |nth: usize| -> (Vec<f64>, Vec<f64>) {
@@ -181,8 +199,14 @@ pub fn draw(out: &mut SceneBuilder, parts: &[Part], cam: &Camera3D, frame: &Fram
             }
             Look::Segments(stroke) => {
                 let ((x0, y0), (x1, y1)) = (column(0), column(1));
-                let along: Vec<f64> = run.iter().map(|&(_, _, i)| starts[i]).collect();
+                let along: Vec<f64> = run.iter().map(|&(_, _, i)| extra[i]).collect();
                 segments(out, &x0, &y0, &x1, &y1, &page, stroke, &along);
+            }
+            Look::Arrows { color, shaft, head } => {
+                for &(_, _, i) in run {
+                    let ends = [0, 1].map(|nth| points[part.items[i][nth] as usize]);
+                    arrow(out, ends, extra[i], *color, shaft.as_ref(), *head);
+                }
             }
             Look::Faces { fills, edge } => {
                 let corners = items().flatten().map(|&v| points[v as usize].into());
@@ -199,6 +223,59 @@ pub fn draw(out: &mut SceneBuilder, parts: &[Part], cam: &Camera3D, frame: &Fram
             }
         }
     }
+}
+
+/// An arrow whose head is a cone, so that it can be told where an arrow points
+/// that comes toward the viewer, by `rise` points, or goes away.
+fn arrow(
+    out: &mut SceneBuilder,
+    [from, to]: [Point; 2],
+    rise: f64,
+    color: Color,
+    shaft: Option<&Stroke>,
+    head: f64,
+) {
+    let seen = (to - from).hypot();
+    let length = seen.hypot(rise);
+    if length <= 0.0 {
+        return;
+    }
+    let along = if seen > 0.0 {
+        (to - from) / seen
+    } else {
+        Vec2::new(1.0, 0.0)
+    };
+    // The cone shows as its tip and its round base, an ellipse `flat` by `wide`.
+    let (cos, wide) = (seen / length, HEAD_WIDTH * head);
+    let (high, flat) = (head.min(length) * cos, wide * (rise / length).abs());
+    let base = to - along * high;
+    if let Some(shaft) = shaft {
+        let (from, base) = (from.into(), base.into());
+        let ((x0, y0), (x1, y1)): ((f64, f64), (f64, f64)) = (from, base);
+        let page = Transform::IDENTITY;
+        segments(out, &[x0], &[y0], &[x1], &[y1], &page, shaft, &[]);
+    }
+    let mut outline = BezPath::new();
+    let mut start = 0.0;
+    if high > flat {
+        start = (flat / high).acos(); // where the lines from the tip touch it
+        outline.move_to(to);
+    }
+    let radii = Vec2::new(flat, wide);
+    let arc = Arc::new(base, radii, start, TAU - 2.0 * start, along.atan2());
+    let (sin, cos) = start.sin_cos();
+    let first = base + along * (flat * cos) + Vec2::new(-along.y, along.x) * (wide * sin);
+    if high > flat {
+        outline.line_to(first);
+    } else {
+        outline.move_to(first);
+    }
+    outline.extend(arc.append_iter(0.02));
+    outline.close_path();
+    out.push(PathNode {
+        fill: Some(color),
+        ..PathNode::new(outline)
+    });
 }
 
 /// The 8 corners of the normalized unit cube, used to fit the projection into
@@ -235,7 +312,7 @@ pub fn cube_screen_bbox(cam: &Camera3D) -> (f64, f64, f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Node, PathNode};
+    use crate::scene::Node;
     use kurbo::Shape;
 
     fn approx(a: f64, b: f64) {
@@ -271,6 +348,42 @@ mod tests {
         let near = c.view((1.0, 0.0, 0.0)).2;
         let far = c.view((-1.0, 0.0, 0.0)).2;
         assert!(near > far, "{near} should exceed {far}");
+    }
+
+    #[test]
+    fn the_head_of_an_arrow_is_a_cone() {
+        let head = |to: Point, rise: f64| {
+            let mut out = SceneBuilder::new(100.0, 100.0);
+            let from = Point::new(20.0, 50.0);
+            arrow(&mut out, [from, to], rise, Color::BLACK, None, 5.0);
+            match out.nodes() {
+                [Node::Path(PathNode { geometry, .. })] => geometry.bounding_box(),
+                [] => kurbo::Rect::ZERO,
+                _ => panic!("one head"),
+            }
+        };
+        let near = |r: kurbo::Rect, want: [f64; 4]| {
+            let off = [
+                r.x0 - want[0],
+                r.y0 - want[1],
+                r.x1 - want[2],
+                r.y1 - want[3],
+            ];
+            assert!(off.iter().all(|v| v.abs() < 0.02), "{r:?} is not {want:?}");
+        };
+        // Across the view: a triangle.
+        near(head(Point::new(40.0, 50.0), 0.0), [35.0, 47.8, 40.0, 52.2]);
+        // Straight at the viewer, or away: the round base.
+        for rise in [20.0, -20.0] {
+            near(head(Point::new(20.0, 50.0), rise), [17.8, 47.8, 22.2, 52.2]);
+        }
+        // At 45 degrees, the far side of the base sticks out.
+        let (high, flat) = (5.0 * 0.5_f64.sqrt(), 2.2 * 0.5_f64.sqrt());
+        near(
+            head(Point::new(40.0, 50.0), 20.0),
+            [40.0 - high - flat, 47.8, 40.0, 52.2],
+        );
+        near(head(Point::new(20.0, 50.0), 0.0), [0.0; 4]); // no direction, no arrow
     }
 
     #[test]

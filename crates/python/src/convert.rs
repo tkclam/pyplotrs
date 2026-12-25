@@ -212,7 +212,7 @@ impl Pieces {
             .min(self.cols.2.len());
         let least = match &self.kind[..] {
             "pt" => 1,
-            "seg" => 2,
+            "seg" | "arrow" => 2,
             _ => 3,
         };
         let fits = |item: &Vec<u32>| item.len() >= least && item.iter().all(|&v| (v as usize) < n);
@@ -233,6 +233,11 @@ impl Pieces {
                 }
                 threed::Look::Segments(line.unwrap_or_default())
             }
+            "arrow" => threed::Look::Arrows {
+                color: color(self.color),
+                shaft: stroke(Some(self.color), self.width, None, "butt", "miter")?,
+                head: size("arrow head", self.size)?,
+            },
             _ => {
                 let one = vec![self.color; self.items.len()];
                 let colors = self.colors.unwrap_or(one);

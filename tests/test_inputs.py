@@ -415,7 +415,7 @@ def test_interactive_html_has_every_mark_and_every_axes():
     page = fig.to_bytes("html").decode()
     assert page.count("<canvas") == 1
     assert page.count("data:image/svg+xml") == 1
-    assert {m["kind"] for m in ax._payload()["marks"]} == {"poly", "seg", "pt"}
+    assert {m["kind"] for m in ax._payload()["marks"]} == {"poly", "arrow"}
 
 
 # -- figures -------------------------------------------------------------------
@@ -526,7 +526,11 @@ def test_single_positions_take_the_categories_that_are_there():
     assert ax.text("b", 2, "here").x == 1.0
     ax.set(xlim=("a", "b"), xticks=["a", "c"])
     assert ax.get_xlim() == (0.0, 1.0)
-    for call in (lambda: ax.text("z", 1, "a"), lambda: ax.axvline("z"), lambda: ax.set(xticks="z")):
+    for call in (
+        lambda: ax.text("z", 1, "a"),
+        lambda: ax.axvline("z"),
+        lambda: ax.set(xticks=["z"]),
+    ):
         with pytest.raises(
             ValueError, match="'z' is not a category on the x axis; it has 'a', 'b'"
         ):

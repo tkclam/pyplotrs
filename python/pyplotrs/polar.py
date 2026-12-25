@@ -12,6 +12,7 @@ from __future__ import annotations
 import builtins
 import copy
 import math
+from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -203,7 +204,6 @@ class PolarAxes(AxesBase):
             linestyle,
             marker,
             self.theme.marker_size if markersize is None else markersize,
-            False,
         )
         return self._mark(art, theta, r, label, zorder, alpha)
 
@@ -289,23 +289,24 @@ class PolarAxes(AxesBase):
         """
         self._set_title(title, title_loc, letter)
         if rmin is not None:
-            self._rmin = float(rmin)
+            self._rmin = _check.finite("rmin", rmin)
         if rmax is not None:
-            self._rmax = float(rmax)
+            self._rmax = _check.finite("rmax", rmax)
         if rticks is not None:
-            self._rticks = [float(v) for v in rticks]
+            self._rticks = [_check.finite("rticks", v) for v in _check.many("rticks", rticks)]
         if thetagrids is not None:
-            self._thetagrids = [float(v) for v in thetagrids]
+            grids = _check.many("thetagrids", thetagrids)
+            self._thetagrids = [_check.finite("thetagrids", v) for v in grids]
         if theta_zero is not None:
             if isinstance(theta_zero, str):
                 theta_zero = _ZERO[_check.choice("theta_zero", theta_zero.upper(), _ZERO)]
-            self._zero = _check.number("theta_zero", theta_zero)
+            self._zero = _check.finite("theta_zero", theta_zero)
         if theta_direction is not None:
             if theta_direction not in (1, -1):
                 raise ValueError("theta_direction must be 1 or -1")
             self._direction = theta_direction
         if rlabel_angle is not None:
-            self._rlabel = float(rlabel_angle)
+            self._rlabel = _check.finite("rlabel_angle", rlabel_angle)
         return self
 
     def get_rlim(self) -> tuple[float, float]:
@@ -334,15 +335,12 @@ class PolarAxes(AxesBase):
         return self._zero + self._direction * theta
 
     def _unit(self, m: _PolarMark, rmin: float) -> tuple[Any, Any]:
-        """The points of a mark in the unit frame."""
-        xs, ys = [], []
-        for t, r in zip(m.theta, m.r, strict=True):
-            a, rr = self._angle(t), r - rmin
-            if rr < 0.0:  # inside the center: never on the opposite side
-                rr = 0.0 if isinstance(m.artist, Band) else math.nan
-            xs.append(rr * math.cos(a))
-            ys.append(rr * math.sin(a))
-        return data.f64(xs), data.f64(ys)
+        """The points of a mark in the unit frame. Those inside the center must
+        not end up on the opposite side."""
+        inside = 0.0 if isinstance(m.artist, Band) else math.nan
+        turn = (self._zero, float(self._direction))
+        x, y = _core.polar(m.theta, m.r, turn, rmin, inside)
+        return array("d", x), array("d", y)
 
     def _draw(self, canvas: Canvas, plan: _Plan, place: Place) -> None:
         th = canvas.theme

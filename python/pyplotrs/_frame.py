@@ -477,10 +477,8 @@ class ColorbarSpec:
         axis.ticks = list(values)
         shown = axis.locate(*view, minus=canvas.theme.unicode_minus)
         named = dict(zip(shown.values, shown.labels, strict=True))
-        horizontal, room = (
-            self.orientation == "horizontal",
-            _room(canvas, self.orientation == "horizontal"),
-        )
+        horizontal = self.orientation == "horizontal"
+        room = _room(canvas, horizontal)
 
         def clear(some: Sequence[float]) -> bool:
             some = [v for v in some if v in named]

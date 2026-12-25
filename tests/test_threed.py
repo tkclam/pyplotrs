@@ -74,8 +74,13 @@ def test_points_are_projected_onto_the_page(mark, elev, azim):
         pairs = [[a, b] for a, b in pairwise(want)]
     else:
         ax.quiver([0], [-1], [100], [3], [1.5], [60], color=RED)
-        got = [r for s in red(fig) if s.kind == "path" for r in s.runs]
-        pairs = [[want[0], want[4]]]
+        shaft, head = red(fig)
+        assert math.dist(head.points[0], want[4]) < 0.05
+        assert math.dist(want[0], want[4]) == pytest.approx(
+            math.dist(*shaft.points) + math.dist(shaft.points[1], want[4]), abs=0.05
+        )
+        got = [[want[0], shaft.points[0]]]
+        pairs = [[want[0], want[0]]]
     got = [g if isinstance(g, list) else [g] for g in got]
     for pair in pairs:
         assert any(
@@ -173,6 +178,58 @@ def test_limits_cover_every_mark():
     assert ax.get_zlim() == pytest.approx((-0.5, 10.5))
     ax.set(zlim=(0, 1))
     assert ax.get_zlim() == (0, 1)
+
+
+def test_limits_may_leave_an_end_automatic():
+    _, ax = pp.subplots(projection="3d")
+    ax.line([0, 10], [1, 1], [0.3, 0.1 + 0.2])
+    ax.set(xlim=(2, None), ylim=(None, 5))
+    assert ax.get_xlim() == pytest.approx((2, 10.5))
+    assert ax.get_ylim()[0] < 1 and ax.get_ylim()[1] == 5
+    lo, hi = ax.get_zlim()
+    assert hi - lo > 0.01  # a rounding error is not a range to zoom into
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"xlim": 5}, "xlim must be a pair"),
+        ({"zlim": (0, math.nan)}, "must be finite"),
+        ({"ylim": ("a", 1)}, "ylim must be a number"),
+        ({"elev": math.inf}, "elev must be finite"),
+        ({"azim": "left"}, "azim must be a number"),
+    ],
+)
+def test_settings_are_checked(settings, message):
+    _, ax = pp.subplots(projection="3d")
+    with pytest.raises((TypeError, ValueError), match=message):
+        ax.set(**settings)
+
+
+def test_points_without_a_height_are_left_out():
+    def drawn(z, **kw):
+        fig, ax = pp.subplots(projection="3d")
+        ax.scatter([0, 1, 2, 3], [0, 1, 2, 3], z, color=RED)
+        ax.set(xlim=(-1, 4), ylim=(-1, 4), zlim=(-1, 4))
+        return [s.points[0] for s in red(fig)]
+
+    whole, holes = drawn([0, 1, 2, 3]), drawn([0, math.nan, 2, math.inf])
+    assert len(whole) == 4 and len(holes) == 2
+    assert all(p in whole for p in holes)
+
+
+def test_an_arrow_shows_where_it_points():
+    def heads(elev, **limits):
+        fig, ax = pp.subplots(projection="3d")
+        ax.quiver([0], [0], [0], [0], [0], [1], color=RED, linewidth=0)
+        ax.set(elev=elev, azim=0, xlim=(-1, 1), ylim=(-1, 1), **{"zlim": (-1, 1), **limits})
+        return [s.bounds for s in red(fig)]
+
+    ((left, top, right, bottom),) = heads(0)  # across the view
+    assert (right - left, bottom - top) == pytest.approx((4.4, 5.0), abs=0.05)
+    ((left, top, right, bottom),) = heads(90)  # at the viewer
+    assert (right - left, bottom - top) == pytest.approx((4.4, 4.4), abs=0.05)
+    assert not heads(0, zlim=(-1, 0.5))  # the head is out of sight
 
 
 def test_data_outside_the_limits_stay_out():

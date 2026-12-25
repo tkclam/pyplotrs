@@ -57,6 +57,9 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
   edge of the grid; `fig.set(inner_labels=True)` shows them on every axes.
 - PNG files have an alpha channel only where a pixel needs one, as with
   `transparent=True`, and are up to half as large.
+- Arrows of a 3D `quiver` have a head, drawn as a cone, instead of ending in a dot.
+- Limits of 3D axes may leave an end automatic, as in `zlim=(0, None)`, and
+  settings of polar and 3D axes are checked like those of 2D axes.
 - Shared axes are one axis, as in matplotlib: limits, a scale, ticks, their names or
   a direction set on one of them hold for all, categories are one list, and empty
   axes have no say. `xticklabels=[]` hides the labels of one axes alone.

@@ -2241,11 +2241,15 @@ class Axes(AxesBase):
                 given = axis.limits if lim is _UNSET else self._limits(k, lim)
                 axis.set_view(k, given, scale)
             if ticks is not _UNSET or labels is not _UNSET:
-                names = None if labels is _UNSET or labels is None else list(labels)
+                names = None
+                if labels is not _UNSET and labels is not None:
+                    names = _check.many(f"{k}ticklabels", labels)
                 bare = names == []
                 if labels is _UNSET or bare:
                     names = axis.ticklabels if ticks is _UNSET else None
                 at = axis.ticks if ticks is _UNSET else ticks
+                if at is not None:
+                    at = _check.many(f"{k}ticks", at)
                 axis.set_ticks(
                     k, None if at is None else [self._at(k, f"{k}ticks", v) for v in at], names
                 )
@@ -2266,7 +2270,7 @@ class Axes(AxesBase):
                 axis.inverted = _check.flag(f"{k}inverted", inv)
         if xtickrotation is not None:
             auto = xtickrotation == "auto"
-            host._xtickrotation = "auto" if auto else _check.number("xtickrotation", xtickrotation)
+            host._xtickrotation = "auto" if auto else _check.finite("xtickrotation", xtickrotation)
         if grid is not None:
             host._grid = _check.flag("grid", grid)
         if aspect is not None:

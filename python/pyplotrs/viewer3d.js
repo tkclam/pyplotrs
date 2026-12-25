@@ -71,6 +71,25 @@ function drawMarker(ctx, cx, cy, d, shape, fc, ec){
   if (ec){ ctx.strokeStyle = rgba(ec); ctx.lineWidth = 1; ctx.stroke(); }
 }
 
+// As `arrow` in threed.rs: the head is a cone, seen as its tip and its round base.
+function drawArrow(ctx, from, to, rise, color, width, head){
+  const dx = to[0]-from[0], dy = to[1]-from[1];
+  const seen = Math.hypot(dx, dy), length = Math.hypot(seen, rise);
+  if (!(length > 0)) return;
+  const ux = seen > 0 ? dx/seen : 1, uy = seen > 0 ? dy/seen : 0;
+  const wide = 0.44*head, high = Math.min(head, length)*seen/length, flat = wide*Math.abs(rise)/length;
+  const bx = to[0] - ux*high, by = to[1] - uy*high;
+  if (width > 0){
+    ctx.lineCap = "butt"; ctx.strokeStyle = rgba(color); ctx.lineWidth = width;
+    ctx.beginPath(); ctx.moveTo(from[0], from[1]); ctx.lineTo(bx, by); ctx.stroke(); ctx.lineCap = "round";
+  }
+  ctx.beginPath();
+  const start = high > flat ? Math.acos(flat/high) : 0;
+  if (start) ctx.moveTo(to[0], to[1]);
+  ctx.ellipse(bx, by, flat, wide, Math.atan2(uy, ux), start, 2*Math.PI - start);
+  ctx.closePath(); ctx.fillStyle = rgba(color); ctx.fill();
+}
+
 class Plot3D {
   constructor(canvas, data){
     this.cv = canvas; this.ctx = canvas.getContext("2d"); this.d = data;
@@ -103,7 +122,7 @@ class Plot3D {
     const scx = (minx + maxx)/2, scy = (miny + maxy)/2;
     const toDev = (sx, sy) => [ccx + (sx - scx)*scale, ccy - (sy - scy)*scale];
     const projn = p => { const s = viewOf(cam, p); const dv = toDev(s[0], s[1]); return [dv[0], dv[1], s[2]]; };
-    return { cam, projn, depth: p => viewOf(cam, p)[2], center: toDev(0, 0) };
+    return { cam, scale, projn, depth: p => viewOf(cam, p)[2], center: toDev(0, 0) };
   }
 
   draw(){
@@ -158,6 +177,7 @@ class Plot3D {
     prims.sort((a, b) => a.z - b.z);
     for (const { m, q, along, color } of prims){
       if (m.kind === "pt"){ drawMarker(ctx, q[0][0], q[0][1], m.size, m.marker, color, m.edge); continue; }
+      if (m.kind === "arrow"){ drawArrow(ctx, q[0], q[1], (q[1][2]-q[0][2])*P.scale, color, m.width, m.size); continue; }
       ctx.beginPath();
       q.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
       if (m.kind === "seg"){

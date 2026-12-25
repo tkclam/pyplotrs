@@ -50,6 +50,31 @@ def test_points_sit_at_their_angle_and_radius(mark, name):
         assert angle == pytest.approx((zero + direction * d) % 360, abs=0.1)
 
 
+def test_a_long_line_is_thinned():
+    fig, ax = pp.subplots(projection="polar")
+    theta = [i * 1e-4 for i in range(60_000)]
+    ax.line(theta, [1 + math.sin(3 * t) for t in theta], color=RED)
+    (line,) = red(fig)
+    assert 50 < len(line.points) < 2000
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"rmin": math.nan}, "rmin must be finite"),
+        ({"rmax": "a"}, "rmax must be a number"),
+        ({"rticks": 1.0}, "rticks must be a list"),
+        ({"thetagrids": [0, math.inf]}, "thetagrids must be finite"),
+        ({"rlabel_angle": math.nan}, "rlabel_angle must be finite"),
+        ({"theta_zero": math.nan}, "theta_zero must be finite"),
+    ],
+)
+def test_settings_are_checked(settings, message):
+    _, ax = pp.subplots(projection="polar")
+    with pytest.raises((TypeError, ValueError), match=message):
+        ax.set(**settings)
+
+
 @pytest.mark.parametrize("name", ORIENTATIONS)
 def test_angle_labels_stand_on_their_spokes(name):
     settings, zero, direction = ORIENTATIONS[name]
