@@ -43,8 +43,7 @@ def test_commands_draw_what_tex_draws(expr, drawn):
 
 
 def test_symbols_typed_as_themselves_are_spaced_like_commands():
-    fig, ax = pp.subplots()
-    canvas = fig._render()
+    canvas = pp.subplots()[0]._render()
     assert canvas.measure("$x ≤ 5$", 10) == canvas.measure(r"$x \leq 5$", 10)
     assert canvas.measure("$a → b$", 10) == canvas.measure(r"$a \to b$", 10)
 

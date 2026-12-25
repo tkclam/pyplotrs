@@ -1,6 +1,7 @@
 //! Text shaping with rustybuzz into [`crate::scene::GlyphRun`]s, which every
 //! backend draws identically.
 
+use crate::bidi;
 use crate::scene::{FontData, GlyphRun, PositionedGlyph};
 use rustybuzz::{Direction, Face, UnicodeBuffer};
 use std::collections::HashMap;
@@ -49,88 +50,90 @@ fn covers(font: &FontData, text: &str) -> bool {
     missing_glyphs(font, text).is_empty()
 }
 
-/// Shape `text` into one run per face, trying `primary` then each fallback per
-/// character. Neighboring characters on the same face shape together, so
-/// kerning is kept. Glyph positions are relative to the text origin across
-/// runs. Characters no face covers stay on `primary`.
+/// Cut `text` where the face changes: each character goes to `primary` or the
+/// first fallback that has it, and to `primary` when none does.
+fn split_by_face<'a>(
+    primary: &'a FontData,
+    fallbacks: &'a [FontData],
+    text: &'a str,
+) -> Vec<(&'a FontData, &'a str)> {
+    if covers(primary, text) {
+        return vec![(primary, text)];
+    }
+    let mut out: Vec<(&FontData, &str)> = Vec::new();
+    let mut start = 0;
+    let mut current: Option<&FontData> = None;
+    for (i, ch) in text.char_indices() {
+        // Spaces, joiners and variation selectors stay in the run they are in
+        // rather than splitting it.
+        let invisible = matches!(ch, '\u{200B}'..='\u{200F}' | '\u{FE00}'..='\u{FE0F}');
+        if ch.is_whitespace() || ch.is_control() || invisible {
+            continue;
+        }
+        let one = &text[i..i + ch.len_utf8()];
+        let has = |f: &&FontData| covers(f, one);
+        let face = (std::iter::once(primary).chain(fallbacks))
+            .find(has)
+            .unwrap_or(primary);
+        match current {
+            Some(f) if f.key() != face.key() => {
+                out.push((f, &text[start..i]));
+                start = i;
+            }
+            _ => {}
+        }
+        current = Some(face);
+    }
+    out.push((current.unwrap_or(primary), &text[start..]));
+    out
+}
+
+/// Shape `text` into runs in drawing order, one per change of face or direction.
+/// Neighboring characters on the same face shape together, so kerning is kept.
+/// Glyph positions are relative to the left end of the text across runs. `rtl`
+/// says whether the label as a whole reads from right to left.
 pub fn shape_with_fallback(
     primary: &FontData,
     fallbacks: &[FontData],
     text: &str,
     size: f32,
+    rtl: bool,
 ) -> Vec<GlyphRun> {
-    if text.is_empty() || covers(primary, text) {
-        return vec![shape_text(primary, text, size)];
-    }
-    // Which face draws each character, as an index into [primary, fallbacks..].
-    let face_for = |ch: char| -> usize {
-        let s = ch.to_string();
-        if covers(primary, &s) {
-            return 0;
-        }
-        fallbacks
-            .iter()
-            .position(|f| covers(f, &s))
-            .map_or(0, |i| i + 1)
-    };
-    let pick = |i: usize| -> &FontData { if i == 0 { primary } else { &fallbacks[i - 1] } };
-
     let mut runs = Vec::new();
     let mut cursor = 0.0f32;
-    let mut start = 0usize;
-    let mut current: Option<usize> = None;
-    // A run break is emitted at every coverage change, plus one at the end.
-    let mut flush = |start: usize, end: usize, which: usize, cursor: &mut f32| {
-        if start >= end {
-            return;
+    for (range, rtl) in bidi::visual_runs(text, rtl) {
+        let mut parts = split_by_face(primary, fallbacks, &text[range]);
+        if rtl {
+            parts.reverse();
         }
-        let mut run = shape_text(pick(which), &text[start..end], size);
-        // Positions are global, but `source_text` and clusters stay per run: PDF and
-        // SVG map each run's glyphs back to its own text.
-        for g in &mut run.glyphs {
-            g.x += *cursor;
-        }
-        *cursor += run.glyphs.iter().map(|g| g.advance).sum::<f32>();
-        runs.push(run);
-    };
-
-    for (i, ch) in text.char_indices() {
-        let which = if ch.is_whitespace() || ch.is_control() {
-            // Neutral: it stays with whatever run it is in rather than
-            // splitting one in two around a space.
-            current.unwrap_or(0)
-        } else {
-            face_for(ch)
-        };
-        match current {
-            Some(c) if c == which => {}
-            Some(c) => {
-                flush(start, i, c, &mut cursor);
-                start = i;
-                current = Some(which);
+        for (font, part) in parts {
+            let mut run = shape_text(font, part, size, rtl);
+            // Positions are global, but `source_text` and clusters stay per run: PDF
+            // and SVG map each run's glyphs back to its own text.
+            for g in &mut run.glyphs {
+                g.x += cursor;
             }
-            None => current = Some(which),
+            cursor += run_width(&run);
+            runs.push(run);
         }
-    }
-    if let Some(c) = current {
-        flush(start, text.len(), c, &mut cursor);
-    }
-    if runs.is_empty() {
-        runs.push(shape_text(primary, text, size));
     }
     runs
 }
 
-/// Shape `text` at the given `size` (in points) using `font`, returning a
-/// [`GlyphRun`] with absolute glyph positions/advances scaled to `size`.
-pub fn shape_text(font: &FontData, text: &str, size: f32) -> GlyphRun {
+/// Shape `text`, which runs in one direction, at `size` points. Glyphs come out
+/// in drawing order, left to right, at positions scaled to `size`.
+pub fn shape_text(font: &FontData, text: &str, size: f32, rtl: bool) -> GlyphRun {
     let face = Face::from_slice(&font.data, font.index).expect("invalid font data");
     let units_per_em = face.units_per_em() as f32;
     let scale = size / units_per_em;
 
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
-    buffer.set_direction(Direction::LeftToRight);
+    buffer.set_direction(if rtl {
+        Direction::RightToLeft
+    } else {
+        Direction::LeftToRight
+    });
     buffer.guess_segment_properties();
 
     let glyph_buffer = rustybuzz::shape(&face, &[], buffer);
@@ -143,8 +146,9 @@ pub fn shape_text(font: &FontData, text: &str, size: f32) -> GlyphRun {
         .iter()
         .zip(glyph_buffer.glyph_positions())
     {
+        // Fonts measure y upward, the scene downward.
         let x = cursor_x + pos.x_offset as f32 * scale;
-        let y = cursor_y + pos.y_offset as f32 * scale;
+        let y = cursor_y - pos.y_offset as f32 * scale;
         let advance = pos.x_advance as f32 * scale;
         glyphs.push(PositionedGlyph {
             glyph_id: info.glyph_id as u16,
@@ -154,7 +158,7 @@ pub fn shape_text(font: &FontData, text: &str, size: f32) -> GlyphRun {
             cluster: info.cluster,
         });
         cursor_x += advance;
-        cursor_y += pos.y_advance as f32 * scale;
+        cursor_y -= pos.y_advance as f32 * scale;
     }
 
     GlyphRun {

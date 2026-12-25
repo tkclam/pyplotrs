@@ -13,10 +13,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
+from unicodedata import category
 
 from . import _core
 from .colors import RGBA
-from .text import Label, Span, flatten
+from .text import Label, Span, flatten, visual_order
 from .theme import Theme
 
 HAlign = Literal["left", "center", "right"]
@@ -157,6 +158,8 @@ class Canvas:
                 _warn_once(name, f"unknown TeX command \\{name} in {s!r} is drawn as plain letters")
         if not s.isascii():
             for ch in self.scene.missing_glyphs(s):
+                if category(ch) == "Cf":  # invisible, such as a direction mark
+                    continue
                 _warn_once(
                     f"glyph:{ch}",
                     f"no font can draw {ch!r} (U+{ord(ch):04X}) in {s!r}; "
@@ -168,7 +171,7 @@ class Canvas:
 
     def _runs(self, s: Span, size: float, bold: bool, italic: bool) -> list[_Run]:
         runs = []
-        for text, st in flatten(s):
+        for text, st in visual_order(flatten(s)):
             run_size = float(st["size"]) if "size" in st else size * float(st.get("scale", 1.0))
             runs.append(
                 _Run(

@@ -511,7 +511,8 @@ impl<'a> Engine<'a> {
     /// `\text{...}`: a kerned run in a body face, like the text outside math.
     fn text_run(&self, s: &str, face: FaceStyle, size: f32) -> Layout {
         let font = self.body[face.index()].data;
-        shaped_text_layout(font, self.fonts.text_fallbacks, s, size)
+        let rtl = crate::bidi::starts_rtl(s);
+        shaped_text_layout(font, self.fonts.text_fallbacks, s, size, rtl)
     }
 
     /// `n` primes as a superscript. Fonts draw the character small and raised
@@ -2053,14 +2054,16 @@ fn kern_layout(w: f32) -> Layout {
 }
 
 /// A plain (non-math) span shaped with `font` and, per character, `fallbacks`.
-/// One draw per run; the band is the deepest of the faces used.
+/// One draw per run; the band is the deepest of the faces used. `rtl` is the
+/// direction of the label the span is part of.
 pub(crate) fn shaped_text_layout(
     font: &FontData,
     fallbacks: &[FontData],
     s: &str,
     size: f32,
+    rtl: bool,
 ) -> Layout {
-    let runs = crate::text::shape_with_fallback(font, fallbacks, s, size);
+    let runs = crate::text::shape_with_fallback(font, fallbacks, s, size, rtl);
     let w = runs.iter().map(crate::text::run_width).sum::<f32>();
     let mut ascent = 0.0f32;
     let mut depth = 0.0f32;

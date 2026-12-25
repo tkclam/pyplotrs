@@ -6,6 +6,7 @@
 //! substitution tables. A character drawn in two ways (an Arabic letter joined
 //! and alone) needs a second face.
 
+use crate::bidi;
 use crate::scene::{FontData, GlyphRun};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -27,7 +28,10 @@ pub struct PlacedChar {
 /// accents) the rest draw a blank; surplus glyphs get private-use characters.
 pub fn placed_chars(run: &GlyphRun) -> Vec<PlacedChar> {
     let mut glyphs = run.glyphs.clone();
-    glyphs.sort_by_key(|g| g.cluster); // right-to-left runs come in drawing order
+    if bidi::has_rtl(&run.source_text) {
+        glyphs.reverse(); // they come in drawing order
+    }
+    glyphs.sort_by_key(|g| g.cluster);
     let mut out = Vec::with_capacity(glyphs.len());
     let mut rest = &glyphs[..];
     while let Some(first) = rest.first() {
@@ -358,7 +362,7 @@ mod tests {
     #[test]
     fn characters_after_a_ligature_keep_their_place() {
         let font = font(fonts::LIBERATION_REGULAR);
-        let run = shape_text(&font, "office e\u{301}x", 10.0);
+        let run = shape_text(&font, "office e\u{301}x", 10.0, false);
         let chars = placed_chars(&run);
         let text: String = chars.iter().map(|c| c.ch).collect();
         assert_eq!(text, run.source_text);

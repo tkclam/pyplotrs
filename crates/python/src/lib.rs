@@ -11,7 +11,7 @@ use pyo3::types::PyBytes;
 
 use pyplotrs_engine::geometry::Scale;
 use pyplotrs_engine::render::raster;
-use pyplotrs_engine::{color, kernels, threed};
+use pyplotrs_engine::{bidi, color, kernels, threed};
 
 use convert::{Bytes, F64s, Transform, value_err};
 use scene::Scene;
@@ -283,6 +283,17 @@ fn render_apng<'py>(
     Ok(PyBytes::new(py, &bytes))
 }
 
+/// Stretches of `text` in the order they are drawn, left to right, as
+/// `(start, end, right_to_left)` in characters.
+#[pyfunction]
+fn visual_runs(text: &str) -> Vec<(usize, usize, bool)> {
+    let at = |byte: usize| text[..byte].chars().count();
+    bidi::visual_runs(text, bidi::starts_rtl(text))
+        .into_iter()
+        .map(|(range, rtl)| (at(range.start), at(range.end), rtl))
+        .collect()
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Scene>()?;
@@ -304,6 +315,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(palette_names, m)?)?;
     m.add_function(wrap_pyfunction!(project3d, m)?)?;
     m.add_function(wrap_pyfunction!(cube_bounds, m)?)?;
+    m.add_function(wrap_pyfunction!(visual_runs, m)?)?;
     m.add_function(wrap_pyfunction!(render_gif, m)?)?;
     m.add_function(wrap_pyfunction!(render_apng, m)?)?;
     Ok(())

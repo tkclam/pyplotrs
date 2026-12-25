@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use crate::resample;
 use crate::scene::{
     Color, FillRule as CoreFillRule, Group, ImageNode, LineCap as CoreLineCap,
-    LineJoin as CoreLineJoin, MarkerNode, Node, PathNode, Scene, Stroke as CoreStroke, TextNode,
+    LineJoin as CoreLineJoin, MarkerNode, Node, PathNode, PositionedGlyph, Scene,
+    Stroke as CoreStroke, TextNode,
 };
 use krilla::Document;
 use krilla::color::rgb;
@@ -146,13 +147,12 @@ impl PdfRenderer {
             let mut kglyphs = Vec::with_capacity(run.glyphs.len());
             for (i, glyph) in run.glyphs.iter().enumerate() {
                 let cluster_start = glyph.cluster as usize;
-                let cluster_end = run
-                    .glyphs
-                    .get(i + 1)
-                    .map(|g| g.cluster as usize)
-                    .unwrap_or(run.source_text.len())
-                    .max(cluster_start)
-                    .min(run.source_text.len());
+                // The text up to the next cluster, which in right-to-left runs
+                // belongs to an earlier glyph.
+                let later = |g: &&PositionedGlyph| g.cluster > glyph.cluster;
+                let (before, after) = run.glyphs.split_at(i);
+                let next = (after.iter().find(later)).or_else(|| before.iter().rev().find(later));
+                let cluster_end = next.map_or(run.source_text.len(), |g| g.cluster as usize);
                 kglyphs.push(KrillaGlyph::new(
                     GlyphId::new(glyph.glyph_id as u32),
                     glyph.advance / size,

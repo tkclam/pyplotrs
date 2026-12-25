@@ -10,10 +10,12 @@ mod font;
 mod layout;
 mod tables;
 
+use crate::bidi;
 use crate::scene::{
     Color, FillRule, FontData, LineCap, LineJoin, Node, PathNode, Stroke, TextNode,
 };
 use kurbo::Point;
+use std::collections::BTreeMap;
 
 use font::MathFont;
 use layout::{DrawKind, Layout};
@@ -202,20 +204,50 @@ fn split_segments(s: &str) -> Vec<(bool, String)> {
     math.zip(parts).collect()
 }
 
+/// The runs of [`split_segments`] from left to right, cut where the direction
+/// of the text changes, as `(is_math, text, right_to_left)`.
+fn in_drawing_order(segs: Vec<(bool, String)>) -> Vec<(bool, String, bool)> {
+    if !segs.iter().any(|(math, s)| !math && bidi::has_rtl(s)) {
+        return segs.into_iter().map(|(math, s)| (math, s, false)).collect();
+    }
+    let mut label = String::new();
+    let mut formulas = BTreeMap::new();
+    for (math, text) in segs {
+        if math {
+            formulas.insert(label.len(), text);
+            label.push(bidi::FORMULA);
+        } else {
+            label.push_str(&text);
+        }
+    }
+    let mut out = Vec::new();
+    for (range, rtl) in bidi::visual_runs(&label, bidi::starts_rtl(&label)) {
+        let mut start = range.start;
+        for (at, formula) in formulas.range(range.clone()) {
+            out.push((false, label[start..*at].to_string(), rtl));
+            out.push((true, formula.clone(), false));
+            start = at + bidi::FORMULA.len_utf8();
+        }
+        out.push((false, label[start..range.end].to_string(), rtl));
+    }
+    out
+}
+
 fn build_layout(fonts: &MathFonts, s: &str, size: f32) -> Layout {
     let ambient = fonts.face(fonts.ambient);
     let mf = MathFont::new(&fonts.math.data[..], fonts.math.index);
     let segs = split_segments(s);
     // Fast path: no math at all -> one shaped body run (kept kerned/editable).
     if !s.contains('$') || mf.is_none() {
-        return layout::shaped_text_layout(ambient, fonts.text_fallbacks, s, size);
+        let rtl = bidi::starts_rtl(s);
+        return layout::shaped_text_layout(ambient, fonts.text_fallbacks, s, size, rtl);
     }
     let mf = mf.unwrap();
     let fallback = fonts
         .fallback
         .and_then(|f| MathFont::new(&f.data[..], f.index).map(|face| (face, f)));
     let mut parts: Vec<Layout> = Vec::new();
-    for (is_math, seg) in segs {
+    for (is_math, seg, rtl) in in_drawing_order(segs) {
         if seg.is_empty() {
             continue;
         }
@@ -228,6 +260,7 @@ fn build_layout(fonts: &MathFonts, s: &str, size: f32) -> Layout {
                 fonts.text_fallbacks,
                 &seg,
                 size,
+                rtl,
             ));
         }
     }
