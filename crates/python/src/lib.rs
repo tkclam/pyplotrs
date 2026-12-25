@@ -105,20 +105,26 @@ fn gaussian_kde(py: Python<'_>, samples: F64s, grid: F64s, bandwidth: f64) -> Ve
     py.detach(|| kernels::gaussian_kde(&samples, &grid, bandwidth))
 }
 
-/// `([(x, y, count), ...], cell_width, cell_height)` for hexagonal bins.
+/// `((xmin, xmax), (ymin, ymax))` of the points with two finite coordinates.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+fn point_ranges(xs: F64s, ys: F64s) -> Option<((f64, f64), (f64, f64))> {
+    kernels::point_ranges(&xs, &ys)
+}
+
+/// `([(x, y, count), ...], column_pitch, row_pitch)` of the hexagonal bins
+/// holding at least `mincount` points.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
 fn hexbin(
     py: Python<'_>,
     xs: F64s,
     ys: F64s,
     gridsize: usize,
-    xlo: f64,
-    xhi: f64,
-    ylo: f64,
-    yhi: f64,
-) -> (Vec<(f64, f64, f64)>, f64, f64) {
-    py.detach(|| kernels::hexbin(&xs, &ys, gridsize, xlo, xhi, ylo, yhi))
+    mincount: f64,
+) -> PyResult<(Vec<(f64, f64, f64)>, f64, f64)> {
+    py.detach(|| kernels::hexbin(&xs, &ys, gridsize, mincount))
+        .map_err(value_err)
 }
 
 /// Iso-lines of a row-major `w x h` grid as `(level index, closed, points)`,
@@ -327,6 +333,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gaussian_kde, m)?)?;
     m.add_function(wrap_pyfunction!(hexbin, m)?)?;
     m.add_function(wrap_pyfunction!(contour_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(point_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(contourf_image, m)?)?;
     m.add_function(wrap_pyfunction!(map_colors, m)?)?;
     m.add_function(wrap_pyfunction!(colormap_table, m)?)?;

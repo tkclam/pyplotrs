@@ -1003,22 +1003,18 @@ class Axes(AxesBase):
     ) -> Polygons:
         """Hexagonal binning of points, colored by count."""
         xs, ys = self._xy("hexbin", x, y)
-        (xlo, xhi), (ylo, yhi) = _core.finite_range(xs) or (0, 1), _core.finite_range(ys) or (0, 1)
-        cells, sx, sy = _core.hexbin(xs, ys, gridsize, xlo, xhi, ylo, yhi)
-        cells = [c for c in cells if c[2] >= mincount]
+        cells, sx, sy = _core.hexbin(xs, ys, data.count("gridsize", gridsize), mincount)
         counts = data.f64([c[2] for c in cells])
+        hx, hy = array("d"), array("d")
+        for cx, cy, _ in cells:
+            hx.extend((cx, cx + sx / 2, cx + sx / 2, cx, cx - sx / 2, cx - sx / 2))
+            hy.extend(
+                (cy - sy / 3, cy - sy / 6, cy + sy / 6, cy + sy / 3, cy + sy / 6, cy - sy / 6)
+            )
         cm = _colormaps.get(cmap)
         nrm = _norms.get(norm, vmin, vmax).autoscale(counts)
         lut, code = nrm.lut(cm)
         fills = _core.map_colors(counts, lut, *nrm.limits, code)
-        offsets = [
-            (sx * math.cos(a), sy * math.sin(a) * 2 / 3)
-            for a in (math.pi / 6 + k * math.pi / 3 for k in range(6))
-        ]
-        hx, hy = array("d"), array("d")
-        for cx, cy, _ in cells:
-            hx.extend(cx + ox for ox, _ in offsets)
-            hy.extend(cy + oy for _, oy in offsets)
         poly = Polygons(hx, hy, [6] * len(cells), None, fills=fills)
         _as_mappable(poly, cm, nrm, 1.0)
         return self._add(poly, None, zorder)

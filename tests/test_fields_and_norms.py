@@ -10,7 +10,7 @@ from pyplotrs import _core, _data, colormaps
 from pyplotrs.norms import Norm
 
 from .conftest import decode_png
-from .drawn import page
+from .drawn import data, marks, page
 
 np = pytest.importorskip("numpy")
 
@@ -101,3 +101,33 @@ def test_empty_histograms_draw():
         a.hist(values)
         b.hist2d(values, values)
         fig.to_bytes("png", dpi=40)
+
+
+# -- hexbin ------------------------------------------------------------------------
+
+
+def test_hexagons_tile_the_plane_and_hold_the_nearest_points():
+    x, y = RNG.normal(size=800), RNG.normal(size=800)
+    x[0] = np.nan
+    fig, ax = pp.subplots()
+    ax.hexbin(x, y, gridsize=12, mincount=0)
+    cells, sx, sy = _core.hexbin(_data.f64(x), _data.f64(y), 12, 0)
+    at, counts = np.array([c[:2] for c in cells]), np.array([c[2] for c in cells])
+    p = np.column_stack([x, y])[1:]
+    far = ((p[:, None, :] - at) / (sx, sy)) ** 2 * (1, 3)
+    nearest = far.sum(-1).argmin(-1)
+    assert np.bincount(nearest, minlength=len(cells)).tolist() == counts.tolist()
+    tiles = [s for s in marks(fig) if s.fill]
+    runs = [run for s in tiles for run in s.runs]
+    assert len(runs) == len(cells)
+    # Regular in units of the grid, and exactly large enough to meet.
+    (x0, y0), (x1, y1) = np.min(runs[0], 0), np.max(runs[0], 0)
+    (ax0, ay0), (ax1, ay1) = data(ax, (x0, y1)), data(ax, (x1, y0))
+    assert ax1 - ax0 == pytest.approx(sx, rel=1e-2)
+    assert ay1 - ay0 == pytest.approx(sy * 2 / 3, rel=1e-2)
+
+
+def test_hexbin_leaves_out_bins_below_mincount():
+    _, ax = pp.subplots()
+    tiles = ax.hexbin([0, 0, 0, 1, 5], [0, 0, 0, 1, 5], gridsize=5, mincount=2)
+    assert list(tiles.counts) == [6]

@@ -271,21 +271,39 @@ pub fn gaussian_kde(samples: &[f64], grid: &[f64], bandwidth: f64) -> Vec<f64> {
         .collect()
 }
 
-/// Hexagonal binning: `(centers with counts, cell width, cell height)`.
-#[allow(clippy::too_many_arguments)]
+/// `(min, max)` of x and of y over the points with two finite coordinates.
+pub fn point_ranges(xs: &[f64], ys: &[f64]) -> Option<((f64, f64), (f64, f64))> {
+    let points = || {
+        let pairs = xs.iter().zip(ys);
+        pairs.filter(|(x, y)| x.is_finite() && y.is_finite())
+    };
+    let x = range_where(points().map(|p| *p.0), |_| true)?;
+    Some((x, range_where(points().map(|p| *p.1), |_| true)?))
+}
+
+/// Hexagonal binning: `(centers with counts, column pitch, row pitch)` for the
+/// cells holding at least `mincount` points. Rows of cells alternate between
+/// two lattices, half a pitch apart.
+#[allow(clippy::type_complexity)]
 pub fn hexbin(
     xs: &[f64],
     ys: &[f64],
     gridsize: usize,
-    xlo: f64,
-    xhi: f64,
-    ylo: f64,
-    yhi: f64,
-) -> (Vec<(f64, f64, f64)>, f64, f64) {
-    let nx = gridsize.max(1);
+    mincount: f64,
+) -> Result<(Vec<(f64, f64, f64)>, f64, f64)> {
+    if gridsize == 0 {
+        return Err("hexbin needs a gridsize of at least 1".into());
+    }
+    let nx = gridsize;
     let ny = ((nx as f64 / 3.0_f64.sqrt()) as usize).max(1);
-    let (xlo, xhi) = expand_if_singular(xlo, xhi);
-    let (ylo, yhi) = expand_if_singular(ylo, yhi);
+    check_alloc(
+        nx as f64 * ny as f64 * 80.0,
+        "hexbin",
+        &format!("about {nx} x {} cells", 2 * ny),
+    )?;
+    let (x, y) = point_ranges(xs, ys).unwrap_or(((0.0, 1.0), (0.0, 1.0)));
+    let (xlo, xhi) = expand_if_singular(x.0, x.1);
+    let (ylo, yhi) = expand_if_singular(y.0, y.1);
     let pad = 1e-9 * (xhi - xlo);
     let (xlo, xhi) = (xlo - pad, xhi + pad);
     let sx = (xhi - xlo) / nx as f64;
@@ -293,46 +311,32 @@ pub fn hexbin(
     let (nx1, ny1, nx2, ny2) = (nx + 1, ny + 1, nx, ny);
     let mut n1 = vec![0.0_f64; nx1 * ny1];
     let mut n2 = vec![0.0_f64; nx2 * ny2];
-    for (&px, &py) in xs.iter().zip(ys.iter()) {
+    for (&px, &py) in xs.iter().zip(ys) {
         if !(px.is_finite() && py.is_finite()) {
             continue;
         }
         let x = (px - xlo) / sx;
         let y = (py - ylo) / sy;
-        let ix1 = x.round();
-        let iy1 = y.round();
-        let ix2 = x.floor();
-        let iy2 = y.floor();
+        let (ix1, iy1) = (x.round_ties_even(), y.round_ties_even());
+        let (ix2, iy2) = (x.floor(), y.floor());
         let d1 = (x - ix1).powi(2) + 3.0 * (y - iy1).powi(2);
         let d2 = (x - ix2 - 0.5).powi(2) + 3.0 * (y - iy2 - 0.5).powi(2);
-        if d1 <= d2 {
+        if d1 < d2 {
             if let (Some(ix), Some(iy)) = (in_grid(ix1, nx1), in_grid(iy1, ny1)) {
-                n1[ix * ny1 + iy] += 1.0;
+                n1[iy * nx1 + ix] += 1.0;
             }
         } else if let (Some(ix), Some(iy)) = (in_grid(ix2, nx2), in_grid(iy2, ny2)) {
-            n2[ix * ny2 + iy] += 1.0;
+            n2[iy * nx2 + ix] += 1.0;
         }
     }
-    let mut out = Vec::with_capacity(nx1 * ny1 + nx2 * ny2);
-    for iy in 0..ny1 {
-        for ix in 0..nx1 {
-            out.push((
-                xlo + ix as f64 * sx,
-                ylo + iy as f64 * sy,
-                n1[ix * ny1 + iy],
-            ));
+    let mut out = Vec::new();
+    for (counts, columns, shift) in [(n1, nx1, 0.0), (n2, nx2, 0.5)] {
+        for (i, n) in counts.into_iter().enumerate().filter(|c| c.1 >= mincount) {
+            let (ix, iy) = ((i % columns) as f64, (i / columns) as f64);
+            out.push((xlo + (ix + shift) * sx, ylo + (iy + shift) * sy, n));
         }
     }
-    for iy in 0..ny2 {
-        for ix in 0..nx2 {
-            out.push((
-                xlo + (ix as f64 + 0.5) * sx,
-                ylo + (iy as f64 + 0.5) * sy,
-                n2[ix * ny2 + iy],
-            ));
-        }
-    }
-    (out, sx, sy)
+    Ok((out, sx, sy))
 }
 
 fn in_grid(v: f64, n: usize) -> Option<usize> {
@@ -340,7 +344,6 @@ fn in_grid(v: f64, n: usize) -> Option<usize> {
 }
 
 fn expand_if_singular(lo: f64, hi: f64) -> (f64, f64) {
-    let (lo, hi) = if hi < lo { (hi, lo) } else { (lo, hi) };
     if hi > lo {
         return (lo, hi);
     }
@@ -598,5 +601,7 @@ mod tests {
     #[test]
     fn oversized_requests_are_refused() {
         assert!(histogram(&[1.0], &Bins::Even(1 << 40), None, false).is_err());
+        assert!(hexbin(&[1.0], &[1.0], 1 << 30, 1.0).is_err());
+        assert!(hexbin(&[1.0], &[1.0], 0, 1.0).is_err());
     }
 }
