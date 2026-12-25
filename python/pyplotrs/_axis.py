@@ -34,6 +34,9 @@ class Axis:
     margin: float = DEFAULT_MARGIN
     inverted: bool = False
     ticks: list[float] | None = None
+    #: Where unnamed groups (boxes, violins) stand: one tick each, unless
+    #: `ticks` says otherwise.
+    groups: list[float] = field(default_factory=list)
     ticklabels: list[Label] | None = None
     formatter: Callable[..., str] | None = None
     #: Minor intervals per major interval on a linear axis (0 = none).
@@ -103,12 +106,13 @@ class Axis:
         """Tick positions and labels for the view ``lo..hi``."""
         a, b = min(lo, hi), max(lo, hi)
         offset = ""
-        if self.ticks is not None:
+        fixed = self.ticks if self.ticks is not None else self.groups
+        if fixed or self.ticks is not None:
             eps = (b - a) * 1e-9
-            values = [v for v in self.ticks if a - eps <= v <= b + eps]
+            values = [v for v in fixed if a - eps <= v <= b + eps]
             labels: list[Label] = [ticker.plain(v, minus) for v in values]
             if self.ticklabels is not None:
-                by_value = dict(zip(self.ticks, self.ticklabels, strict=False))
+                by_value = dict(zip(fixed, self.ticklabels, strict=False))
                 labels = [by_value.get(v, "") for v in values]
         else:
             pairs = self.scale.ticks(a, b, self.max_ticks, minus)

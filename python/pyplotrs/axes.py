@@ -689,13 +689,16 @@ class Axes(AxesBase):
 
     def _groups(self, name: str, values: Any, positions: Any, axis: str) -> tuple[list, list]:
         """The datasets of a box or violin plot and where they go: at
-        ``positions``, else at their names, else at 1, 2, 3, ..."""
+        ``positions``, else at their names, else at 0, 1, 2, ..."""
         names, sets = data.datasets(values, f"{name}(): data")
         if positions is None:
-            positions = names if names is not None else [float(i + 1) for i in range(len(sets))]
+            positions = names if names is not None else range(len(sets))
         pos = list(self._coords(positions, axis, f"{name}(): positions"))
         if len(pos) != len(sets):
             raise ValueError(f"{name}() got {len(pos)} positions for {len(sets)} datasets")
+        ax = self.xaxis if axis == "x" else self.yaxis
+        if not isinstance(ax.scale, (_scales.Categorical, _scales.Date)):
+            ax.groups = sorted({*ax.groups, *filter(math.isfinite, pos)})
         return pos, sets
 
     def boxplot(
@@ -715,7 +718,9 @@ class Axes(AxesBase):
         samples, a dict or data frame (its keys become categories on the axis),
         a 2-D array (one box per column) or one flat sample.
 
-        Unnamed boxes stand at 1, 2, 3, ... unless ``positions`` says otherwise.
+        Unnamed boxes stand at 0, 1, 2, ..., as named ones do, unless
+        ``positions`` says otherwise. Each gets a tick, so that
+        ``set(xticklabels=[...])`` can name them later.
         """
         pos, sets = self._groups("boxplot", data_, positions, "x" if vertical else "y")
         stats = [data.boxstats(s, whis) for s in sets]

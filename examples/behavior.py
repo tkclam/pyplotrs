@@ -33,11 +33,10 @@ axd["B"].set(title=pp.bold("b"), title_loc="left", frame=False, ylim=(-80, None)
 # c: walking speed by condition, with significance brackets
 groups = ["ctrl", "dark", "odor"]
 speed = [rng.normal(m, 1.2, 20) for m in (8, 6, 11)]
-axd["C"].boxplot(speed, positions=[0, 1, 2])
-axd["C"].set(xticks=[0, 1, 2], xticklabels=groups)
-axd["C"].bracket(0, 1, 0.003)
-axd["C"].bracket(1, 2, 2e-5)
-axd["C"].bracket(0, 2, 0.2)
+axd["C"].boxplot(dict(zip(groups, speed, strict=True)))
+axd["C"].bracket("ctrl", "dark", 0.003)
+axd["C"].bracket("dark", "odor", 2e-5)
+axd["C"].bracket("ctrl", "odor", 0.2)
 axd["C"].set(title=pp.bold("c"), title_loc="left", ylabel="speed (mm/s)")
 
 # d: bout counts where one behavior dwarfs the rest, on a broken axis

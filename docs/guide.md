@@ -55,7 +55,8 @@ Data can be lists, `array.array`, NumPy arrays, or columns from pandas, polars,
 xarray or PyTorch. They are copied, so changing your data later does not change
 the figure. NaN and `None` leave a gap in a line. Strings make a categorical
 axis and datetimes a date axis. `boxplot` and `violinplot` also take a dict or a
-data frame, and name the groups on the axis.
+data frame, and name the groups on the axis. Categories and groups stand at
+0, 1, 2, ...
 
 Colors are names (`"steelblue"`, `"k"`), hex (`"#1f77b4"`), RGB tuples, or
 palette entries `"C0"`, `"C1"`, ... from the theme. A tuple of integers is 0-255

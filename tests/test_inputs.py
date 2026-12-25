@@ -262,7 +262,7 @@ def test_named_groups_become_categories(name, table):
 def test_a_table_as_an_array_has_one_box_per_column():
     _, ax = pp.subplots()
     boxes = ax.boxplot(np.array([[1.0, 10.0], [2.0, 20.0], [3.0, 30.0]]))
-    assert list(boxes.positions) == [1, 2]
+    assert list(boxes.positions) == [0, 1]
     assert [s["med"] for s in boxes.stats] == [2, 20]
     assert len(ax.boxplot([1.0, 2.0, 3.0]).stats) == 1
 
@@ -284,8 +284,8 @@ def test_violins_skip_missing_values_and_show_groups_without_spread():
     violins = [box(ax, s) for s in marks(fig)]
     assert len(violins) == 3
     assert violins[0][1::2] == pytest.approx((1, 3), abs=0.02)
-    assert violins[1] == pytest.approx((1.6, 5, 2.4, 5), abs=0.02)
-    assert violins[2] == pytest.approx((2.6, 4, 3.4, 4), abs=0.02)
+    assert violins[1] == pytest.approx((0.6, 5, 1.4, 5), abs=0.02)
+    assert violins[2] == pytest.approx((1.6, 4, 2.4, 4), abs=0.02)
 
 
 def test_density_uses_the_sample_standard_deviation():
