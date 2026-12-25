@@ -1,5 +1,6 @@
-"""Interactive HTML for 3D figures: a canvas you can orbit (drag), zoom
-(scroll) and pan (shift-drag), with nothing fetched at view time."""
+"""Interactive HTML for figures with 3D axes: a canvas you can orbit (drag),
+zoom (scroll) and pan (shift-drag), with nothing fetched at view time. Other
+axes in the figure are embedded as still images."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from importlib.resources import files
 from typing import TYPE_CHECKING
 
 from . import _core
+from .axes3d import Axes3D
 from .colors import to_hex
 from .text import plain
 
@@ -19,7 +21,7 @@ if TYPE_CHECKING:
 
 def interactive_html(fig: Figure, title: str, alt: str) -> str:
     th = fig.theme
-    payload = {"axes": [ax._payload() for ax in fig.axes]}
+    payload = {"axes": [ax._payload() for ax in fig.axes if isinstance(ax, Axes3D)]}
     script = (
         "const FIG = " + json.dumps(payload, separators=(",", ":")).replace("</", "<\\/") + ";\n"
     )
@@ -27,9 +29,15 @@ def interactive_html(fig: Figure, title: str, alt: str) -> str:
     font = base64.b64encode(_core.Scene(1, 1, list(th.font_family)).font_data()).decode()
     w, h = fig.size
     cw, ch = w / fig.ncols, h / fig.nrows
-    cells = "\n".join(
-        '<div class="figcell"><canvas class="pyplotrs3d"></canvas></div>' for _ in fig.axes
-    )
+    cells = []
+    for ax, (r, c, rs, cs) in fig._slots:
+        if isinstance(ax, Axes3D):
+            body = '<canvas class="pyplotrs3d"></canvas>'
+        else:
+            svg = base64.b64encode(fig._alone(ax, (cw * cs, ch * rs)).to_bytes("svg")).decode()
+            body = f'<img alt="" src="data:image/svg+xml;base64,{svg}">'
+        area = f"{r + 1} / {c + 1} / span {rs} / span {cs}"
+        cells.append(f'<div class="figcell" style="grid-area:{area}">{body}</div>')
     bg = to_hex(th.figure_facecolor) if th.figure_facecolor else "#fff"
     ink = to_hex(th.text_color)
     suptitle = (
@@ -48,6 +56,7 @@ body{{display:flex;flex-direction:column;align-items:center;justify-content:cent
 .suptitle{{font-size:{th.suptitle_size}px;margin:10px 0 4px}}
 .grid{{display:grid;grid-template-columns:repeat({fig.ncols},{cw:.1f}px);grid-template-rows:repeat({fig.nrows},{ch:.1f}px);gap:6px}}
 .figcell{{position:relative;width:100%;height:100%}}
+.figcell img{{width:100%;height:100%;display:block}}
 canvas.pyplotrs3d{{width:100%;height:100%;display:block;cursor:grab;touch-action:none}}
 canvas.pyplotrs3d:active{{cursor:grabbing}}
 .hint{{font-size:11px;opacity:.6;margin:6px 0 10px}}
@@ -55,7 +64,7 @@ canvas.pyplotrs3d:active{{cursor:grabbing}}
 </head>
 <body>
 {suptitle}<div class="grid" role="img" aria-label="{html.escape(alt)}">
-{cells}
+{chr(10).join(cells)}
 </div>
 <div class="hint">drag to rotate &middot; scroll to zoom &middot; shift-drag to pan &middot; double-click to reset</div>
 <script>

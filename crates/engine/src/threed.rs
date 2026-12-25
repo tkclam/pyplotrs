@@ -16,15 +16,6 @@ fn cross(a: Vec3, b: Vec3) -> Vec3 {
     )
 }
 
-fn normalize(v: Vec3) -> Vec3 {
-    let n = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt();
-    if n < 1e-12 {
-        (0.0, 0.0, 0.0)
-    } else {
-        (v.0 / n, v.1 / n, v.2 / n)
-    }
-}
-
 /// An orthographic camera looking at the origin from `(elev, azim)` degrees,
 /// matching matplotlib's mplot3d angle convention.
 ///
@@ -43,14 +34,9 @@ impl Camera3D {
         let e = elev.to_radians();
         let a = azim.to_radians();
         // Unit vector from the origin toward the camera.
-        let dir = normalize((e.cos() * a.cos(), e.cos() * a.sin(), e.sin()));
-        let world_up: Vec3 = (0.0, 0.0, 1.0);
-        let mut right = cross(world_up, dir);
-        if right.0 * right.0 + right.1 * right.1 + right.2 * right.2 < 1e-12 {
-            // Looking straight down or up: any perpendicular will do.
-            right = (1.0, 0.0, 0.0);
-        }
-        let right = normalize(right);
+        let dir = (e.cos() * a.cos(), e.cos() * a.sin(), e.sin());
+        // Follows `azim` alone, so the view turns smoothly over the poles.
+        let right = (-a.sin(), a.cos(), 0.0);
         let up = cross(dir, right); // already unit: orthonormal basis
         Self { right, up, dir }
     }
@@ -204,10 +190,13 @@ mod tests {
     }
 
     #[test]
-    fn looking_straight_down_still_has_a_basis() {
-        let c = Camera3D::new(90.0, 0.0);
-        approx(dot(c.right, c.right), 1.0);
-        approx(dot(c.up, c.up), 1.0);
+    fn looking_straight_down_continues_the_view_from_just_beside_it() {
+        for azim in [0.0, -60.0, 137.0] {
+            let (at, near) = (Camera3D::new(90.0, azim), Camera3D::new(89.9999, azim));
+            for (a, b) in [(at.right, near.right), (at.up, near.up)] {
+                assert!(dot(a, b) > 0.999_999);
+            }
+        }
     }
 
     #[test]

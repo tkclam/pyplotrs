@@ -10,16 +10,13 @@ const CUBE_DIAG = Math.sqrt(3);
 const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
 const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
-function norm(v){ const n = Math.hypot(v[0], v[1], v[2]); return n < 1e-12 ? [0,0,0] : [v[0]/n, v[1]/n, v[2]/n]; }
 function rgba(c){ return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + ((c.length > 3 ? c[3] : 255)/255) + ")"; }
 function plainText(s){ return typeof s === "string" ? s.replace(/\$/g, "") : s; }
 
 function camera(elev, azim){
   const e = elev*Math.PI/180, a = azim*Math.PI/180;
-  const dir = norm([Math.cos(e)*Math.cos(a), Math.cos(e)*Math.sin(a), Math.sin(e)]);
-  let right = cross([0,0,1], dir);
-  if (right[0]**2 + right[1]**2 + right[2]**2 < 1e-12) right = [1,0,0];
-  right = norm(right);
+  const dir = [Math.cos(e)*Math.cos(a), Math.cos(e)*Math.sin(a), Math.sin(e)];
+  const right = [-Math.sin(a), Math.cos(a), 0];
   return { dir, right, up: cross(dir, right) };
 }
 const viewOf = (cam, p) => [dot(p, cam.right), dot(p, cam.up), dot(p, cam.dir)];
@@ -109,37 +106,38 @@ class Plot3D {
     for (const [nx] of d.xticks) grid([nx,yb,-0.5], [nx,yb,0.5]);
     for (const [nz] of d.zticks) grid([-0.5,yb,nz], [0.5,yb,nz]);
 
-    // Surfaces, then lines, then points (painter's order, like the static render).
-    for (const m of d.marks) if (m.kind === "surface") this._surface(ctx, m, P);
-    for (const m of d.marks) if (m.kind === "line") this._line(ctx, m, P);
-    for (const m of d.marks) if (m.kind === "scatter") this._scatter(ctx, m, P);
+    this._marks(ctx, d.marks, P);
 
     this._labels(ctx, d, P, zb);
     if (d.legend) this._legend(ctx, d.legend);
   }
 
-  _surface(ctx, m, P){
-    const nr = m.nr, nc = m.nc, faces = [];
-    for (let i = 0; i < nr-1; i++) for (let j = 0; j < nc-1; j++){
-      const a = P.projn(m.verts[i*nc+j]), b = P.projn(m.verts[i*nc+j+1]),
-            c = P.projn(m.verts[(i+1)*nc+j+1]), e = P.projn(m.verts[(i+1)*nc+j]);
-      faces.push([(a[2]+b[2]+c[2]+e[2])/4, a, b, c, e, m.facecolors[i*(nc-1)+j]]);
+  // Every point, segment and face of every mark, farthest first.
+  _marks(ctx, marks, P){
+    const prims = [];
+    for (const m of marks){
+      const v = m.verts.map(P.projn);
+      let along = 0;  // so that dashes run on from one segment to the next
+      m.items.forEach((item, i) => {
+        const q = item.map(k => v[k]);
+        prims.push({ z: q.reduce((s, p) => s + p[2], 0)/q.length, m, q, along, color: m.colors ? m.colors[i] : m.color });
+        if (m.kind === "seg") along += Math.hypot(q[1][0]-q[0][0], q[1][1]-q[0][1]);
+      });
     }
-    faces.sort((p, q) => p[0] - q[0]);
-    for (const f of faces){
-      ctx.beginPath(); ctx.moveTo(f[1][0], f[1][1]); ctx.lineTo(f[2][0], f[2][1]); ctx.lineTo(f[3][0], f[3][1]); ctx.lineTo(f[4][0], f[4][1]); ctx.closePath();
-      const col = rgba(f[5]); ctx.fillStyle = col; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 0.4; ctx.stroke();
+    prims.sort((a, b) => a.z - b.z);
+    for (const { m, q, along, color } of prims){
+      if (m.kind === "pt"){ drawMarker(ctx, q[0][0], q[0][1], m.size, m.marker, color, m.edge); continue; }
+      ctx.beginPath();
+      q.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+      if (m.kind === "seg"){
+        ctx.setLineDash(m.dash || []); ctx.lineDashOffset = along;
+        ctx.strokeStyle = rgba(color); ctx.lineWidth = m.width; ctx.stroke(); ctx.setLineDash([]);
+        continue;
+      }
+      ctx.closePath(); ctx.fillStyle = rgba(color); ctx.fill();
+      // An opaque face without an edge gets a hairline of its own color, so no seam shows.
+      if (m.edge || color[3] === 255){ ctx.strokeStyle = rgba(m.edge || color); ctx.lineWidth = m.edge ? m.width : 0.4; ctx.stroke(); }
     }
-  }
-  _line(ctx, m, P){
-    if (m.pts.length < 2) return;
-    ctx.beginPath();
-    m.pts.forEach((p, i) => { const dv = P.projn(p); i ? ctx.lineTo(dv[0], dv[1]) : ctx.moveTo(dv[0], dv[1]); });
-    ctx.setLineDash(m.dash || []); ctx.strokeStyle = rgba(m.color); ctx.lineWidth = m.linewidth; ctx.stroke(); ctx.setLineDash([]);
-  }
-  _scatter(ctx, m, P){
-    const pts = m.pts.map(p => P.projn(p)).sort((a, b) => a[2] - b[2]);
-    for (const dv of pts) drawMarker(ctx, dv[0], dv[1], m.d, m.marker, m.color, m.edgecolor);
   }
 
   _labels(ctx, d, P, zb){
@@ -186,7 +184,8 @@ class Plot3D {
     ctx.setLineDash([]);
     lg.entries.forEach((e, i) => {
       const cy = by + pad + rh*i + rh/2, x = bx + pad;
-      if (e.kind === "scatter"){ drawMarker(ctx, x + sw/2, cy, 9, e.marker || "o", e.color, null); }
+      if (e.kind === "marker"){ drawMarker(ctx, x + sw/2, cy, 9, e.marker || "o", e.color, null); }
+      else if (e.kind === "patch"){ ctx.fillStyle = rgba(e.color); ctx.fillRect(x, cy - 4, sw, 8); }
       else { ctx.strokeStyle = rgba(e.color); ctx.lineWidth = 2; ctx.setLineDash(e.dash || []); ctx.beginPath(); ctx.moveTo(x, cy); ctx.lineTo(x + sw, cy); ctx.stroke(); ctx.setLineDash([]); }
       ctx.fillStyle = rgba(this.d.theme.text); ctx.textAlign = "left"; ctx.fillText(plainText(e.label), x + sw + 6, cy);
     });
@@ -225,8 +224,7 @@ function boot(){
 }
 
 function _boot(){
-  const cells = [...document.querySelectorAll(".figcell")];
-  const plots = cells.map((cell, i) => new Plot3D(cell.querySelector("canvas"), FIG.axes[i]));
+  const plots = [...document.querySelectorAll("canvas.pyplotrs3d")].map((cv, i) => new Plot3D(cv, FIG.axes[i]));
   const sizeAll = () => plots.forEach(p => p.resize());
   sizeAll();
   window.addEventListener("resize", sizeAll);

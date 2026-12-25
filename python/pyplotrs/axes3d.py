@@ -15,13 +15,13 @@ import itertools
 import math
 from array import array
 from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal
 
 from . import _core, _legend
 from . import _data as data
 from . import colormaps as _colormaps
-from ._canvas import Canvas, check_linestyle, check_marker, dash
+from ._canvas import NO_LINE, Canvas, check_linestyle, check_marker, dash
 from ._frame import TITLE_GAP, Margins
 from .artists import Artist, Key, View
 from .axes import AxesBase, Cmap, Color
@@ -46,9 +46,7 @@ class Camera:
     def __init__(self, elev: float, azim: float) -> None:
         e, a = math.radians(elev), math.radians(azim)
         d = (math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e))
-        right = (-d[1], d[0], 0.0)  # (0, 0, 1) x d
-        n = math.hypot(*right)
-        right = (right[0] / n, right[1] / n, 0.0) if n > 1e-12 else (1.0, 0.0, 0.0)
+        right = (-math.sin(a), math.cos(a), 0.0)
         up = (
             d[1] * right[2] - d[2] * right[1],
             d[2] * right[0] - d[0] * right[2],
@@ -110,18 +108,164 @@ def _grid3(X: Any, Y: Any, Z: Any) -> tuple[Any, Any, Any, int, int]:
     may be 2D grids or 1D coordinates (``len(X) == cols``, ``len(Y) == rows``)."""
     zs, nc, nr = data.grid(Z)
     if data.is_2d(X):
-        xs, *_ = data.grid(X)
+        xs, *_ = data.grid(X, "X")
     else:
-        col = data.f64(X)
+        col = data.column(X, "X")
         xs = array("d", list(col) * nr)
     if data.is_2d(Y):
-        ys, *_ = data.grid(Y)
+        ys, *_ = data.grid(Y, "Y")
     else:
-        row = data.f64(Y)
+        row = data.column(Y, "Y")
         ys = array("d", [row[r] for r in range(nr) for _ in range(nc)])
     if not (len(xs) == len(ys) == len(zs) == nr * nc):
         raise ValueError("X, Y and Z must describe the same grid")
     return xs, ys, zs, nr, nc
+
+
+Box = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
+
+
+@dataclass
+class _Pieces:
+    """Part of a mark, cut to the axes box: points, segments or faces, each a
+    tuple of indices into the columns ``xs, ys, zs`` (data coordinates)."""
+
+    kind: Literal["pt", "seg", "poly"]
+    cols: tuple[Any, Any, Any]
+    items: list[tuple[int, ...]]
+    color: RGBA
+    #: One color per item, instead of ``color``.
+    colors: list[RGBA] | None = None
+    edge: RGBA | None = None
+    width: float = 0.0
+    linestyle: str = "solid"
+    marker: str | None = None
+    size: float = 0.0
+
+
+def _cut_polygon(pts: list[Vec3], box: Box) -> list[Vec3]:
+    """A planar polygon cut to the box, one side at a time."""
+    for axis, (lo, hi) in enumerate(box):
+        for bound, sign in ((lo, 1.0), (hi, -1.0)):
+            out: list[Vec3] = []
+            for i, q in enumerate(pts):
+                p = pts[i - 1]
+                dp, dq = sign * (p[axis] - bound), sign * (q[axis] - bound)
+                if (dp >= 0) != (dq >= 0):
+                    out.append(_between(p, q, dp / (dp - dq)))
+                if dq >= 0:
+                    out.append(q)
+            pts = out
+    return pts
+
+
+def _cut_segment(pts: list[Vec3], box: Box) -> list[Vec3]:
+    p, q = pts
+    t0, t1 = 0.0, 1.0
+    for axis, (lo, hi) in enumerate(box):
+        d = q[axis] - p[axis]
+        if d == 0.0:
+            if not lo <= p[axis] <= hi:
+                return []
+            continue
+        a, b = sorted(((lo - p[axis]) / d, (hi - p[axis]) / d))
+        t0, t1 = max(t0, a), min(t1, b)
+    return [_between(p, q, t0), _between(p, q, t1)] if t0 < t1 else []
+
+
+def _between(p: Vec3, q: Vec3, t: float) -> Vec3:
+    return (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t)
+
+
+def _cut(pieces: _Pieces, box: Box) -> _Pieces:
+    """``pieces`` without items that are missing a coordinate, and without
+    whatever lies outside the box."""
+    ranges = [_core.finite_range(c) for c in pieces.cols]
+    if all(math.isfinite(sum(c)) for c in pieces.cols) and all(
+        r is None or (lo <= r[0] and r[1] <= hi) for r, (lo, hi) in zip(ranges, box, strict=True)
+    ):
+        return pieces
+    cols = tuple(list(c) for c in pieces.cols)
+    items: list[tuple[int, ...]] = []
+    colors: list[RGBA] = []
+    for k, item in enumerate(pieces.items):
+        pts: list[Vec3] = [(cols[0][i], cols[1][i], cols[2][i]) for i in item]
+        if not all(math.isfinite(v) for p in pts for v in p):
+            continue
+        if not all(lo <= v <= hi for p in pts for v, (lo, hi) in zip(p, box, strict=True)):
+            if pieces.kind == "pt":
+                continue
+            pts = (_cut_segment if pieces.kind == "seg" else _cut_polygon)(pts, box)
+            if not pts:
+                continue
+            item = tuple(range(len(cols[0]), len(cols[0]) + len(pts)))
+            for c, values in zip(cols, zip(*pts, strict=True), strict=True):
+                c.extend(values)
+        items.append(item)
+        if pieces.colors is not None:
+            colors.append(pieces.colors[k])
+    return replace(pieces, cols=cols, items=items, colors=colors if pieces.colors else None)
+
+
+# The corners of a box, as steps along x, y and z, and the corners of its faces.
+_BOX = ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))
+_FACES = ((0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (2, 3, 7, 6), (1, 2, 6, 5), (0, 3, 7, 4))
+
+
+def _pieces(m: Mark3D, box: Box) -> list[_Pieces]:
+    """What a mark draws, for the static renderer and the browser viewer alike."""
+    cols, n = (m.xs, m.ys, m.zs), len(m.xs)
+    line = {"color": m.color, "width": m.linewidth, "linestyle": m.linestyle}
+    if m.kind == "scatter":
+        points = [(i,) for i in range(n)]
+        out = [_Pieces("pt", cols, points, m.color, edge=m.edgecolor, marker=m.marker, size=m.size)]
+    elif m.kind == "line":
+        solid = m.linestyle not in NO_LINE
+        out = [_Pieces("seg", cols, [(i, i + 1) for i in range(n - 1)], **line)] if solid else []
+    elif m.kind == "wireframe":
+        nr, nc = m.shape
+        along = [(r * nc + c, r * nc + c + 1) for r in range(nr) for c in range(nc - 1)]
+        across = [(r * nc + c, (r + 1) * nc + c) for c in range(nc) for r in range(nr - 1)]
+        out = [_Pieces("seg", cols, along + across, **line)]
+    elif m.kind == "surface":
+        nr, nc = m.shape
+        faces = [
+            (i, i + 1, i + nc + 1, i + nc)
+            for r in range(nr - 1)
+            for i in range(r * nc, r * nc + nc - 1)
+        ]
+        colors = None
+        if m.cmap is not None:
+            lo, hi = _core.finite_range(m.zs) or (0.0, 1.0)
+            mean = data.f64([sum(m.zs[i] for i in f) / 4 for f in faces])
+            rgba = _core.map_colors(mean, m.cmap.lut(m.alpha), lo, hi)
+            colors = list(zip(*[iter(rgba)] * 4, strict=True))
+        out = [_Pieces("poly", cols, faces, m.color, colors)]
+    elif m.kind == "bar":
+        corners: tuple[list[float], ...] = ([], [], [])
+        faces = []
+        for i in range(n):
+            ends = [(c[i], c[i] + d[i]) for c, d in zip(cols, m.extra, strict=True)]
+            if not all(math.isfinite(v) for e in ends for v in e) or any(
+                max(e) < lo or min(e) > hi for e, (lo, hi) in zip(ends, box, strict=True)
+            ):
+                continue
+            start = len(corners[0])
+            faces += [tuple(start + k for k in f) for f in _FACES]
+            for step in _BOX:
+                for c, e, k, (lo, hi) in zip(corners, ends, step, box, strict=True):
+                    c.append(min(max(e[k], lo), hi))  # cut by the limits, a box stays a box
+        out = [_Pieces("poly", corners, faces, m.color, edge=_darker(m.color), width=0.6)]
+    else:  # quiver
+        both = tuple(
+            data.f64([*c, *(a + b for a, b in zip(c, d, strict=True))])
+            for c, d in zip(cols, m.extra, strict=True)
+        )
+        out = [
+            _Pieces("seg", both, [(i, n + i) for i in range(n)], **line),
+            _Pieces("pt", both, [(n + i,) for i in range(n)], m.color, marker="o", size=3.0),
+        ]
+    return [_cut(p, box) for p in out]
 
 
 class _Batcher:
@@ -153,9 +297,9 @@ class _Batcher:
                 xs, ys, [len(item[0]) for item in buf], fills=fills, stroke=edge, width=width
             )
         elif kind == "seg":
-            color, width, ls = style
+            color, width = style
             x0, y0, x1, y1 = (list(col) for col in zip(*buf, strict=True))
-            c.segments(x0, y0, x1, y1, color=color, width=width, dash=dash(ls), cap="round")
+            c.segments(x0, y0, x1, y1, color=color, width=width, cap="round")
         else:
             marker, size, fill, edge = style
             c.markers(
@@ -167,6 +311,30 @@ class _Batcher:
                 edge=edge,
             )
         self.buf = []
+
+
+def _dashed(segments: list[tuple[Vec3, Vec3]], pattern: list[float] | None) -> Any:
+    """The segments of a line cut into dashes on the page. The pattern runs on
+    from one segment to the next, because each is drawn on its own."""
+    if pattern is None:
+        yield from segments
+        return
+    ends = list(itertools.accumulate(pattern))
+    at = 0.0  # position in the pattern
+    for a, b in segments:
+        length, done = math.hypot(b[0] - a[0], b[1] - a[1]), 0.0
+        while done < length:
+            k = next(k for k, e in enumerate(ends) if at < e)
+            step = min(ends[k] - at, length - done)
+            if k % 2 == 0:
+                yield _between(a, b, done / length), _between(a, b, (done + step) / length)
+            done += step
+            at = 0.0 if at + step >= ends[-1] - 1e-9 else at + step
+
+
+def _place(v: float, lo: float, span: float) -> float:
+    """``v`` in the unit cube, as the viewer gets it."""
+    return round((v - lo) / span - 0.5, 5) if math.isfinite(v) else 0.0
 
 
 def _darker(c: RGBA, k: float = 0.65) -> RGBA:
@@ -188,7 +356,7 @@ class Axes3D(AxesBase):
 
     def _mark(self, label: Any, zorder: float, **kw: Any) -> Mark3D:
         for k in ("xs", "ys", "zs"):
-            kw[k] = data.f64(kw[k])
+            kw[k] = data.column(kw[k], f"{kw['kind']}: {k[0]}")
         data.same_length(kw["kind"], x=kw["xs"], y=kw["ys"], z=kw["zs"])
         return self._add(Mark3D(**kw), label, zorder)
 
@@ -321,9 +489,11 @@ class Axes3D(AxesBase):
         zorder: float = 0.0,
     ) -> Mark3D:
         """Boxes with a corner at ``(x, y, z)`` and size ``(dx, dy, dz)``."""
-        xs = data.f64(x)
+        xs = data.column(x, "bar3d(): x")
         n = len(xs)
-        sizes = (data.full(dx, n), data.full(dy, n), data.full(dz, n))
+        sizes = tuple(
+            data.full(v, n, f"bar3d(): {k}") for k, v in (("dx", dx), ("dy", dy), ("dz", dz))
+        )
         return self._mark(
             label,
             zorder,
@@ -351,9 +521,12 @@ class Axes3D(AxesBase):
         zorder: float = 0.0,
     ) -> Mark3D:
         """Arrows from each point along ``(u, v, w) * length``."""
-        xs = data.f64(x)
+        xs = data.column(x, "quiver(): x")
         n = len(xs)
-        vec = tuple(data.f64([length * s for s in data.full(c, n)]) for c in (u, v, w))
+        vec = tuple(
+            data.f64([length * s for s in data.full(c, n, f"quiver(): {k}")])
+            for k, c in (("u", u), ("v", v), ("w", w))
+        )
         return self._mark(
             label,
             zorder,
@@ -428,6 +601,10 @@ class Axes3D(AxesBase):
 
     def get_zlim(self) -> tuple[float, float]:
         return self.limits()[2]
+
+    def _box(self) -> Box:
+        x, y, z = (tuple(sorted(r)) for r in self.limits())
+        return x, y, z  # type: ignore[return-value]
 
     # -- rendering --------------------------------------------------------------
 
@@ -526,92 +703,25 @@ class Axes3D(AxesBase):
         prims: list[tuple[float, tuple, Any]] = []
         for m in sorted(self._artists, key=lambda a: a.zorder):
             assert isinstance(m, Mark3D)
-            if m.kind == "scatter":
-                key = ("pt", m.marker, m.size, m.color, m.edgecolor)
-                prims += [(p[2], key, p) for p in project(m.xs, m.ys, m.zs)]
-            elif m.kind == "line":
-                key = ("seg", m.color, m.linewidth, m.linestyle)
-                pts = project(m.xs, m.ys, m.zs)
-                prims += [
-                    ((a[2] + b[2]) / 2, key, (a[0], a[1], b[0], b[1]))
-                    for a, b in itertools.pairwise(pts)
-                    if all(math.isfinite(v) for v in (*a, *b))
-                ]
-            elif m.kind in ("surface", "wireframe"):
-                nr, nc = m.shape
-                pts = project(m.xs, m.ys, m.zs)
-                if m.kind == "wireframe":
-                    key = ("seg", m.color, m.linewidth, "solid")
-                    for r in range(nr):
-                        for c in range(nc):
-                            a = pts[r * nc + c]
-                            for b in ([pts[r * nc + c + 1]] if c + 1 < nc else []) + (
-                                [pts[(r + 1) * nc + c]] if r + 1 < nr else []
-                            ):
-                                prims.append(((a[2] + b[2]) / 2, key, (a[0], a[1], b[0], b[1])))
-                    continue
-                zs = m.zs
-                zlo, zhi = _core.finite_range(zs) or (0.0, 1.0)
-                key = ("poly", None, 0.0)
-                for r in range(nr - 1):
-                    for c in range(nc - 1):
-                        idx = (r * nc + c, r * nc + c + 1, (r + 1) * nc + c + 1, (r + 1) * nc + c)
-                        q = [pts[i] for i in idx]
-                        if not all(math.isfinite(v) for p in q for v in p):
-                            continue
-                        if m.cmap is not None:
-                            zc = sum(zs[i] for i in idx) / 4
-                            col = with_alpha(m.cmap((zc - zlo) / ((zhi - zlo) or 1.0)), m.alpha)
-                        else:
-                            col = m.color
-                        prims.append(
-                            (
-                                sum(p[2] for p in q) / 4,
-                                key,
-                                ([p[0] for p in q], [p[1] for p in q], col),
-                            )
-                        )
-            elif m.kind == "bar":
-                dxs, dys, dzs = m.extra
-                edge = _darker(m.color)
-                key = ("poly", edge, 0.6)
-                for i in range(len(m.xs)):
-                    a, b = (
-                        (m.xs[i], m.ys[i], m.zs[i]),
-                        (m.xs[i] + dxs[i], m.ys[i] + dys[i], m.zs[i] + dzs[i]),
-                    )
-                    cx = [a[0], b[0], b[0], a[0], a[0], b[0], b[0], a[0]]
-                    cy = [a[1], a[1], b[1], b[1], a[1], a[1], b[1], b[1]]
-                    cz = [a[2]] * 4 + [b[2]] * 4
-                    cp = project(cx, cy, cz)
-                    for face in (
-                        (0, 1, 2, 3),
-                        (4, 5, 6, 7),
-                        (0, 1, 5, 4),
-                        (2, 3, 7, 6),
-                        (1, 2, 6, 5),
-                        (0, 3, 7, 4),
-                    ):
-                        q = [cp[f] for f in face]
-                        prims.append(
-                            (
-                                sum(p[2] for p in q) / 4,
-                                key,
-                                ([p[0] for p in q], [p[1] for p in q], m.color),
-                            )
-                        )
-            elif m.kind == "quiver":
-                us, vs, ws = m.extra
-                base = project(m.xs, m.ys, m.zs)
-                tips = project(
-                    data.f64([a + b for a, b in zip(m.xs, us, strict=True)]),
-                    data.f64([a + b for a, b in zip(m.ys, vs, strict=True)]),
-                    data.f64([a + b for a, b in zip(m.zs, ws, strict=True)]),
-                )
-                seg, pt = ("seg", m.color, m.linewidth, "solid"), ("pt", "o", 3.0, m.color, None)
-                for a, b in zip(base, tips, strict=True):
-                    prims.append(((a[2] + b[2]) / 2, seg, (a[0], a[1], b[0], b[1])))
-                    prims.append((b[2], pt, b))
+            for part in _pieces(m, self._box()):
+                pts = project(*part.cols)
+                if part.kind == "pt":
+                    key = ("pt", part.marker, part.size, part.color, part.edge)
+                    prims += [(pts[i][2], key, pts[i]) for (i,) in part.items]
+                elif part.kind == "seg":
+                    key = ("seg", part.color, part.width)
+                    ends = [(pts[i], pts[j]) for i, j in part.items]
+                    prims += [
+                        ((a[2] + b[2]) / 2, key, (a[0], a[1], b[0], b[1]))
+                        for a, b in _dashed(ends, dash(part.linestyle))
+                    ]
+                else:
+                    key = ("poly", part.edge, part.width)
+                    for k, item in enumerate(part.items):
+                        q = [pts[i] for i in item]
+                        color = part.colors[k] if part.colors else part.color
+                        xy = ([p[0] for p in q], [p[1] for p in q], color)
+                        prims.append((sum(p[2] for p in q) / len(q), key, xy))
         prims.sort(key=lambda p: p[0])
         batch = _Batcher(canvas)
         for _, key, item in prims:
@@ -689,63 +799,27 @@ class Axes3D(AxesBase):
             xs: Sequence[float], ys: Sequence[float], zs: Sequence[float]
         ) -> list[list[float]]:
             return [
-                [(a - x0) / sx - 0.5, (b - y0) / sy - 0.5, (c - z0) / sz - 0.5]
+                # Entries of skipped points may be missing; JSON has no NaN.
+                [_place(a, x0, sx), _place(b, y0, sy), _place(c, z0, sz)]
                 for a, b, c in zip(xs, ys, zs, strict=True)
             ]
 
-        marks: list[dict[str, Any]] = []
-        for m in self._artists:
-            assert isinstance(m, Mark3D)
-            if m.kind == "scatter":
-                marks.append(
-                    {
-                        "kind": "scatter",
-                        "pts": unit(m.xs, m.ys, m.zs),
-                        "color": list(m.color),
-                        "edgecolor": list(m.edgecolor) if m.edgecolor else None,
-                        "d": m.size,
-                        "marker": m.marker,
-                    }
-                )
-            elif m.kind in ("line", "wireframe"):
-                nr, nc = m.shape if m.kind == "wireframe" else (1, len(m.xs))
-                pts = unit(m.xs, m.ys, m.zs)
-                rows = [pts[r * nc : (r + 1) * nc] for r in range(nr)]
-                if m.kind == "wireframe":
-                    rows += [[pts[r * nc + c] for r in range(nr)] for c in range(nc)]
-                for row in rows:
-                    marks.append(
-                        {
-                            "kind": "line",
-                            "pts": row,
-                            "color": list(m.color),
-                            "linewidth": m.linewidth,
-                            "dash": dash(m.linestyle),
-                        }
-                    )
-            elif m.kind == "surface":
-                nr, nc = m.shape
-                zlo, zhi = _core.finite_range(m.zs) or (0.0, 1.0)
-                colors = []
-                for r in range(nr - 1):
-                    for c in range(nc - 1):
-                        zc = (
-                            m.zs[r * nc + c]
-                            + m.zs[r * nc + c + 1]
-                            + m.zs[(r + 1) * nc + c]
-                            + m.zs[(r + 1) * nc + c + 1]
-                        ) / 4
-                        col = m.cmap((zc - zlo) / ((zhi - zlo) or 1.0)) if m.cmap else m.color
-                        colors.append(list(col[:3]))
-                marks.append(
-                    {
-                        "kind": "surface",
-                        "nr": nr,
-                        "nc": nc,
-                        "verts": unit(m.xs, m.ys, m.zs),
-                        "facecolors": colors,
-                    }
-                )
+        marks = [
+            {
+                "kind": part.kind,
+                "verts": unit(*part.cols),
+                "items": part.items,
+                "color": part.color,
+                "colors": part.colors,
+                "edge": part.edge,
+                "width": part.width,
+                "dash": dash(part.linestyle),
+                "marker": part.marker,
+                "size": part.size,
+            }
+            for m in sorted(self._artists, key=lambda a: a.zorder)
+            for part in _pieces(m, self._box())  # type: ignore[arg-type]
+        ]
         th = self.theme
         legend = None
         if self._legend is not None:
@@ -754,7 +828,7 @@ class Axes3D(AxesBase):
                 "loc": "upper right" if self._legend.loc == "best" else self._legend.loc,
                 "entries": [
                     {
-                        "kind": "scatter" if k.kind == "marker" else "line",
+                        "kind": k.kind,
                         "label": str(lbl),
                         "color": list(k.color),
                         "marker": k.marker,
