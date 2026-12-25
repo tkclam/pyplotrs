@@ -17,7 +17,7 @@ from typing import Any
 from . import _core, _legend
 from . import _data as data
 from ._canvas import Canvas, check_linestyle, check_marker
-from ._frame import TITLE_GAP, Margins, draw_artists
+from ._frame import ANY, Layout, Place, Rooms, draw_artists, draw_title, measure_title
 from .artists import Artist, Band, Line, Scatter, View
 from .axes import AxesBase, Color
 from .scales import nice_ticks
@@ -38,9 +38,8 @@ class _PolarMark:
     r: Any
 
 
-@dataclass
-class _Plan:
-    margins: Margins
+@dataclass(kw_only=True)
+class _Plan(Layout):
     rlim: tuple[float, float]
 
 
@@ -187,21 +186,17 @@ class PolarAxes(AxesBase):
 
     # -- rendering --------------------------------------------------------------
 
-    def _measure(self, canvas: Canvas) -> _Plan:
-        m = Margins()
-        if self.title:
-            m.top = (
-                canvas.measure(self.title, self.theme.title_size, self.theme.title_weight).height
-                + TITLE_GAP
-            )
-        return _Plan(m, self.get_rlim())
+    def _measure(self, canvas: Canvas, room: Rooms = ANY) -> _Plan:
+        plan = _Plan(rlim=self.get_rlim())
+        measure_title(canvas, self, plan, room[0])
+        return plan
 
     def _angle(self, theta: float) -> float:
         return self._zero + self._direction * theta
 
-    def _draw(self, canvas: Canvas, plan: _Plan, rect: tuple[float, float, float, float]) -> None:
+    def _draw(self, canvas: Canvas, plan: _Plan, place: Place) -> None:
         th = canvas.theme
-        x, y, w, h = rect
+        x, y, w, h = rect = place.plot
         cx, cy = x + w / 2, y + h / 2
         size = th.tick_label_size
         gap = size * 0.5
@@ -285,16 +280,7 @@ class PolarAxes(AxesBase):
         for v, lab in rgrid:
             rr = (v - rmin) * k
             canvas.text(cx + rr * math.cos(ra) + 2, cy - rr * math.sin(ra), lab, size)
-        if self.title:
-            e = canvas.measure(self.title, th.title_size, th.title_weight)
-            canvas.text(
-                x + w / 2,
-                y - TITLE_GAP - e.depth,
-                self.title,
-                th.title_size,
-                weight=th.title_weight,
-                ha="center",
-            )
+        draw_title(canvas, self, plan, place, rect)
         if self._legend is not None:
             items = _legend.entries(self._artists)
             if items:

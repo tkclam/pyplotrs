@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 
 from . import _data, _frame, _legend
 from ._canvas import Canvas
-from ._frame import ColorbarSpec, Margins
+from ._frame import ColorbarSpec, Place
 from .artists import Mappable
 from .axes import Axes, AxesBase
 from .colors import to_hex
@@ -277,6 +277,84 @@ class Figure:
             at += size + (after[i] + gap + before[i + 1] if i < n - 1 else 0.0)
         return out, missing
 
+    def _arrange(
+        self, canvas: Canvas, area: tuple[float, float, float, float]
+    ) -> tuple[list[Any], list[Place], tuple[float, float]]:
+        """Measure every axes and place it in ``area`` (left, top, right,
+        bottom). Also tells how much wider and higher the page must be for the
+        plots to fit (0 if they do)."""
+        left, top, right, bottom = area
+        views = self._views()
+        hint = ((right - left) / self.ncols - 50.0, (bottom - top) / self.nrows - 40.0)
+
+        def measure(ax: Any, span: Span, room: _frame.Rooms) -> Any:
+            if not isinstance(ax, Axes):
+                return ax._measure(canvas, room)
+            (_, _, rs, cs), (xr, yr) = span, views[id(ax)]
+            return _frame.measure(ax, canvas, xr, yr, hint[0] * cs, hint[1] * rs, room)
+
+        def tight(plan: Any, place: Place) -> bool:
+            """Whether a label is longer than the room it has."""
+            return any(n > place.room(along_y).limit + 0.01 for _, n, along_y in plan.labels)
+
+        plans = [measure(ax, span, _frame.ANY) for ax, span in self._slots]
+        places, more = self._place(area, plans)
+        # Wrapping a label takes space from the plots, which can make another
+        # one too long; this settles at once in practice.
+        for _ in range(3):
+            if not any(map(tight, plans, places)):
+                break
+            plans = [
+                measure(ax, span, (place.room(), place.room(True)))
+                for (ax, span), place in zip(self._slots, places, strict=True)
+            ]
+            places, more = self._place(area, plans)
+        cut = [
+            plain(label)
+            for plan, place in zip(plans, places, strict=True)
+            for label, n, along_y in plan.labels
+            if n > place.room(along_y).limit + 0.01
+        ]
+        if cut:
+            _data.warn(
+                f"the label {cut[0]!r} has a word that is longer than its plot"
+                + (f" (and {len(cut) - 1} more labels)" if len(cut) > 1 else "")
+                + "; shorten it, make its font smaller or make the figure larger"
+            )
+        return plans, places, more
+
+    def _place(
+        self, area: tuple[float, float, float, float], plans: list[Any]
+    ) -> tuple[list[Place], tuple[float, float]]:
+        """Where each axes goes, given the margins it needs."""
+        left, top, right, bottom = area
+
+        def edges(side: str, axis: int, at_start: bool) -> list[float]:
+            """The largest margin on one side of the axes, for every track."""
+            out = [0.0] * (self.nrows, self.ncols)[axis]
+            for (_, span), plan in zip(self._slots, plans, strict=True):
+                track = span[axis] if at_start else span[axis] + span[2 + axis] - 1
+                out[track] = max(out[track], getattr(plan.margins, side))
+            return out
+
+        lefts, rights = edges("left", 1, True), edges("right", 1, False)
+        tops, bottoms = edges("top", 0, True), edges("bottom", 0, False)
+        cols, more_w = self._tracks(
+            left, right - left, self.ncols, self.width_ratios, lefts, rights, WSPACE
+        )
+        rows, more_h = self._tracks(
+            top, bottom - top, self.nrows, self.height_ratios, tops, bottoms, HSPACE
+        )
+        places = []
+        for _, (r, c, rs, cs) in self._slots:
+            c1, r1 = c + cs - 1, r + rs - 1
+            x0, x1 = cols[c][0], sum(cols[c1])
+            y0, y1 = rows[r][0], sum(rows[r1])
+            cx, cy = x0 - lefts[c], y0 - tops[r]
+            cell = (cx, cy, x1 + rights[c1] - cx, y1 + bottoms[r1] - cy)
+            places.append(Place((x0, y0, x1 - x0, y1 - y0), cell))
+        return places, (more_w, more_h)
+
     def _render(self, transparent: bool = False) -> Canvas:
         w, h = self.size
         th = self.theme
@@ -312,69 +390,18 @@ class Figure:
                 else:
                     bottom -= legend_box.height + LEGEND_GAP
 
-        views = self._views()
-        width_hint = (right - left) / max(self.ncols, 1) - 50.0
-        height_hint = (bottom - top) / max(self.nrows, 1) - 40.0
-        plans: list[Any] = []
-        margins: list[Margins] = []
-        for ax, (_, _, rs, cs) in self._slots:
-            if isinstance(ax, Axes):
-                xr, yr = views[id(ax)]
-                plan = _frame.measure(ax, canvas, xr, yr, width_hint * cs, height_hint * rs)
-                plans.append(plan)
-                margins.append(plan.margins)
-            else:
-                plan = ax._measure(canvas)
-                plans.append(plan)
-                margins.append(plan.margins)
-
-        def edge(attr: str, index: int, is_start: bool, along_rows: bool) -> float:
-            best = 0.0
-            for (_, (r, c, rs, cs)), m in zip(self._slots, margins, strict=True):
-                pos = (
-                    (r if is_start else r + rs - 1)
-                    if along_rows
-                    else (c if is_start else c + cs - 1)
-                )
-                if pos == index:
-                    best = max(best, getattr(m, attr))
-            return best
-
-        cols, more_w = self._tracks(
-            left,
-            right - left,
-            self.ncols,
-            self.width_ratios,
-            [edge("left", c, True, False) for c in range(self.ncols)],
-            [edge("right", c, False, False) for c in range(self.ncols)],
-            WSPACE,
-        )
-        rows, more_h = self._tracks(
-            top,
-            bottom - top,
-            self.nrows,
-            self.height_ratios,
-            [edge("top", r, True, True) for r in range(self.nrows)],
-            [edge("bottom", r, False, True) for r in range(self.nrows)],
-            HSPACE,
-        )
-        if more_w or more_h:
+        plans, places, more = self._arrange(canvas, (left, top, right, bottom))
+        if any(more):
             _data.warn(
                 f"the plots do not fit on this {w:.0f} x {h:.0f} pt page, so some run off it; "
                 f"with these labels, figsize needs at least "
-                f"({math.ceil(w + more_w)}, {math.ceil(h + more_h)}) points"
+                f"({math.ceil(w + more[0])}, {math.ceil(h + more[1])}) points"
             )
-
-        for (ax, (r, c, rs, cs)), plan in zip(self._slots, plans, strict=True):
-            x0, _ = cols[c]
-            x1 = cols[c + cs - 1][0] + cols[c + cs - 1][1]
-            y0, _ = rows[r]
-            y1 = rows[r + rs - 1][0] + rows[r + rs - 1][1]
-            rect = (x0, y0, x1 - x0, y1 - y0)
+        for (ax, _), plan, place in zip(self._slots, plans, places, strict=True):
             if isinstance(ax, Axes):
-                _frame.draw(ax, canvas, plan, rect)
+                _frame.draw(ax, canvas, plan, place)
             else:
-                ax._draw(canvas, plan, rect)
+                ax._draw(canvas, plan, place)
 
         if suptitle is not None:
             canvas.text(
@@ -387,8 +414,12 @@ class Figure:
                 va="top",
             )
         if legend_box is not None:
-            grid_top, grid_bottom = rows[0][0], rows[-1][0] + rows[-1][1]
-            grid_left, grid_right = cols[0][0], cols[-1][0] + cols[-1][1]
+            plots = [place.plot for place in places]
+            grid_left, grid_right = min(x for x, *_ in plots), max(x + pw for x, _, pw, _ in plots)
+            grid_top, grid_bottom = (
+                min(y for _, y, *_ in plots),
+                max(y + ph for _, y, _, ph in plots),
+            )
             if self._legend_loc == "right":
                 lx = w - OUTER - legend_box.width
                 ly = (grid_top + grid_bottom - legend_box.height) / 2

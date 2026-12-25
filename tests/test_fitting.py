@@ -1,0 +1,90 @@
+"""Titles, labels and legends are fitted to the page, or the user is told."""
+
+from __future__ import annotations
+
+import warnings
+
+import pytest
+
+import pyplotrs as pp
+
+from .drawn import frame
+from .lettering import collisions, find, off_page, written
+
+TITLE = "Effect of optogenetic silencing of descending neurons on walking speed"
+YLABEL = "normalized fluorescence change relative to baseline (%)"
+
+
+@pytest.fixture(autouse=True)
+def quiet():
+    """No warning unless the test expects it."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        yield
+
+
+def text_of(fig) -> str:
+    return " ".join(w.text for w in written(fig))
+
+
+# -- titles and axis labels ---------------------------------------------------------
+
+
+def test_long_titles_and_labels_wrap():
+    fig, ax = pp.subplots()
+    ax.line([0, 1], [0, 1])
+    ax.set(title=TITLE, ylabel=YLABEL, xlabel=TITLE)
+    assert text_of(fig).count(TITLE) == 2 and YLABEL in text_of(fig)
+    assert not off_page(fig) and not collisions(fig)
+
+
+def test_every_side_wraps():
+    fig, ax = pp.subplots(figsize=(400, 200))
+    im = ax.scatter([0, 1], [0, 1], c=[0, 1])
+    fig.colorbar(im, label=YLABEL)
+    ax.twinx().set(ylabel=YLABEL, ylim=(0, 1))
+    ax.twiny().set(xlabel=TITLE + " and on flight", xlim=(0, 1))
+    assert text_of(fig).count(YLABEL) == 2 and TITLE in text_of(fig)
+    assert not off_page(fig) and not collisions(fig)
+
+
+@pytest.mark.parametrize("projection", [None, "polar", "3d"])
+def test_titles_keep_out_of_the_neighboring_panel(projection):
+    fig, axs = pp.subplots(1, 3, figsize=(420, 150), projection=projection)
+    for ax in axs:
+        ax.set(title="Mean walking speed after optogenetic silencing")
+    assert not off_page(fig)
+    assert not [pair for pair in collisions(fig) if any(" " in s for s in pair)]
+
+
+def test_a_title_that_fits_is_left_alone():
+    fig, ax = pp.subplots()
+    ax.set(title="Walking speed", ylabel="speed (mm/s)")
+    title = find(fig, "Walking speed")
+    x0, _, x1, _ = frame(ax)
+    assert title.middle[0] == pytest.approx((x0 + x1) / 2, abs=0.01)
+
+
+def test_a_title_slightly_wider_than_the_plot_moves_before_it_wraps():
+    fig, ax = pp.subplots(figsize=(150, 120))
+    title = "Mean walking speed here"
+    ax.set(title=title, ylabel="speed")
+    w = find(fig, title)
+    x0, _, x1, _ = frame(ax)
+    assert w.box[2] - w.box[0] > x1 - x0
+    assert not off_page(fig)
+
+
+def test_a_word_that_cannot_fit_warns_once():
+    fig, ax = pp.subplots(figsize=(120, 100))
+    ax.set(title="Pneumonoultramicroscopicsilicovolcanoconiosis")
+    with pytest.warns(UserWarning, match="has a word that is longer than its plot") as caught:
+        fig._render()
+    assert len(caught) == 1
+
+
+def test_rich_titles_wrap_in_their_styles():
+    fig, ax = pp.subplots()
+    ax.set(title=pp.rich("Effect of ", pp.bold("optogenetic silencing", color="C3"), TITLE[31:]))
+    assert TITLE in text_of(fig)
+    assert not off_page(fig)

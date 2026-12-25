@@ -8,22 +8,23 @@ needs around the plot area (the figure uses this to place every axes), and
 
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import dataclass, field
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from . import _core, _legend
 from . import scales as _scales
 from ._axis import Axis, Range, Ticks, join
-from ._canvas import Canvas
+from ._canvas import Canvas, Extent
 from .artists import Mappable, View
 from .colormaps import Colormap
 from .norms import BoundaryNorm, Norm
 from .text import Label
 
 if TYPE_CHECKING:
-    from .axes import Axes
+    from .axes import Axes, AxesBase
 
 Side = Literal["left", "right", "top", "bottom"]
 
@@ -36,6 +37,9 @@ CBAR_WIDTH = 11.0
 MINOR_TICK = 0.6  # minor tick length relative to major
 BREAK_GAP = 5.0  # between the pieces of a broken axis
 BREAK_MARK = 3.0  # half-length of a break mark across its spine
+REACH = 4.0  # how far a title or axis label may stick out of its cell
+
+Rect = tuple[float, float, float, float]  # x, y, width, height
 
 
 @dataclass
@@ -58,6 +62,104 @@ class AxisBand:
     tick_thickness: float = 0.0  # tick marks + tick labels, without the axis label
 
 
+@dataclass(kw_only=True)
+class Layout:
+    """What every kind of axes measures before it is drawn."""
+
+    margins: Margins = field(default_factory=Margins)
+    title: Label | None = None  # wrapped to fit
+    above: float = 0.0  # what sits between the plot and the title
+    #: The labels that run along the plot, with their length and whether
+    #: they run along y, to tell whether they fit.
+    labels: list[tuple[Label, float, bool]] = field(default_factory=list)
+
+
+class Room(NamedTuple):
+    """How long a label along the plot may be, and the length to wrap it to if
+    it is longer: one that keeps it centered on the plot."""
+
+    limit: float = math.inf
+    wrap: float = math.inf
+
+
+@dataclass
+class Place:
+    """Where an axes goes on the page."""
+
+    plot: Rect
+    #: The part of the page the axes has to itself: the plot and its margins.
+    cell: Rect
+    #: The lower edge of the title, if not right above the plot.
+    title_bottom: float | None = None
+
+    def room(self, along_y: bool = False) -> Room:
+        """The room for a label along the plot."""
+        start, size = self.plot[along_y], self.plot[2 + along_y]
+        before = start - self.cell[along_y]
+        after = self.cell[2 + along_y] - size - before
+        return Room(self.cell[2 + along_y] + 2 * REACH, size + 2 * min(before, after))
+
+    def reach(self, along_y: bool = False) -> tuple[float, float]:
+        """The span a label along the plot must stay in."""
+        start, size = self.cell[along_y], self.cell[2 + along_y]
+        return start - REACH, start + size + REACH
+
+
+Rooms = tuple[Room, Room]  # along x, along y
+ANY = (Room(), Room())
+
+
+def _wrapped(
+    canvas: Canvas, label: Label, room: Room, size: float, weight: str
+) -> tuple[Label, Extent]:
+    e = canvas.measure(label, size, weight)
+    if e.width <= room.limit:
+        return label, e
+    label = canvas.wrap(label, room.wrap, size, weight)
+    return label, canvas.measure(label, size, weight)
+
+
+def within(middle: float, length: float, span: tuple[float, float]) -> float:
+    """The center for something ``length`` long: ``middle``, or as near to it
+    as keeps the ends in ``span``."""
+    lo, hi = span[0] + length / 2, span[1] - length / 2
+    return min(max(middle, lo), hi) if lo <= hi else (lo + hi) / 2
+
+
+def measure_title(canvas: Canvas, ax: AxesBase, plan: Layout, room: Room) -> None:
+    """Fit the title to ``room`` and add it to the top margin."""
+    th, m = canvas.theme, plan.margins
+    plan.above = m.top
+    if ax.title:
+        plan.title, e = _wrapped(canvas, ax.title, room, th.title_size, th.title_weight)
+        plan.labels.append((plan.title, e.width, False))
+        m.top += e.height + TITLE_GAP
+
+
+def draw_title(canvas: Canvas, ax: AxesBase, plan: Layout, place: Place, plot: Rect) -> None:
+    if plan.title is None:
+        return
+    th = canvas.theme
+    x, y, w, _ = plot
+    e = canvas.measure(plan.title, th.title_size, th.title_weight)
+    loc = ax._title_loc
+    middle = {
+        "left": x + e.width / 2,
+        "center": x + w / 2,
+        "right": x + w - e.width / 2,
+    }[loc]
+    middle = within(middle, e.width, place.reach())
+    bottom = y - plan.above - TITLE_GAP if place.title_bottom is None else place.title_bottom
+    canvas.text(
+        middle + {"left": -0.5, "center": 0.0, "right": 0.5}[loc] * e.width,
+        bottom - e.depth,
+        plan.title,
+        th.title_size,
+        weight=th.title_weight,
+        ha=loc,
+    )
+
+
 def _rotated(width: float, height: float, deg: float) -> tuple[float, float, float]:
     """``(below, left, right)`` extents of a label hung from its anchor at
     ``deg`` degrees, right end at the anchor."""
@@ -76,7 +178,10 @@ def _label_box(canvas: Canvas, label: Label, size: float) -> tuple[float, float]
     return e.width, a + max(e.depth, d)
 
 
-def measure_band(canvas: Canvas, band: AxisBand, show_ticks: bool = True) -> AxisBand:
+def measure_band(
+    canvas: Canvas, band: AxisBand, show_ticks: bool = True, room: Room = ANY[0]
+) -> AxisBand:
+    """Work out the size of ``band``, fitting its label to ``room``."""
     th = canvas.theme
     size = th.tick_label_size
     tick_out = th.tick_length if th.tick_direction == "out" else 0.0
@@ -92,10 +197,9 @@ def measure_band(canvas: Canvas, band: AxisBand, show_ticks: bool = True) -> Axi
             thick = tick_out + TICK_LABEL_GAP + max((w for w, _ in sizes), default=0.0)
     band.tick_thickness = thick
     if band.label:
-        thick += (
-            AXIS_LABEL_GAP
-            + canvas.measure(band.label, th.axis_label_size, th.axis_label_weight).height
-        )
+        ls, lw = th.axis_label_size, th.axis_label_weight
+        band.label, e = _wrapped(canvas, band.label, room, ls, lw)
+        thick += AXIS_LABEL_GAP + e.height
     band.thickness = thick
     return band
 
@@ -108,9 +212,11 @@ def draw_band(
     minors: list[float],
     outset: float = 0.0,
     show_ticks: bool = True,
+    reach: tuple[float, float] = (-math.inf, math.inf),
 ) -> None:
     """Draw ``band`` along ``rect`` (x, y, w, h). ``majors``/``minors`` are
-    device positions along the side; ``outset`` moves the band outward."""
+    device positions along the side; ``outset`` moves the band outward. The
+    label is centered on the side, but kept inside the span ``reach``."""
     th = canvas.theme
     x, y, w, h = rect
     size = th.tick_label_size
@@ -173,18 +279,13 @@ def draw_band(
         ls, lw = th.axis_label_size, th.axis_label_weight
         e = canvas.measure(band.label, ls, lw)
         at = edge + sign * (band.tick_thickness + AXIS_LABEL_GAP)
-        if side == "bottom":
-            canvas.text(x + w / 2, at + e.ascent, band.label, ls, weight=lw, ha="center")
-        elif side == "top":
-            canvas.text(x + w / 2, at - e.depth, band.label, ls, weight=lw, ha="center")
-        elif side == "left":
-            canvas.text(
-                at - e.depth, y + h / 2, band.label, ls, weight=lw, ha="center", rotation=90
-            )
+        at += e.ascent if side in ("bottom", "right") else -e.depth
+        if horizontal:
+            middle = within(x + w / 2, e.width, reach)
+            canvas.text(middle, at, band.label, ls, weight=lw, ha="center")
         else:
-            canvas.text(
-                at + e.ascent, y + h / 2, band.label, ls, weight=lw, ha="center", rotation=90
-            )
+            middle = within(y + h / 2, e.width, reach)
+            canvas.text(at, middle, band.label, ls, weight=lw, ha="center", rotation=90)
 
 
 def _rotation(deg: float, x: float, y: float) -> tuple[float, float, float, float, float, float]:
@@ -204,7 +305,6 @@ class ColorbarSpec:
     shrink: float = 1.0
     ticks: list[float] | None = None
     formatter: object = None
-    band: AxisBand | None = None
 
     def norm(self) -> Norm:
         return self.mappable.norm
@@ -265,16 +365,17 @@ def _piecewise(bounds: tuple[float, ...], v: float) -> float:
     return 1.0
 
 
-def measure_colorbar(canvas: Canvas, cb: ColorbarSpec) -> float:
-    side: Side = "right" if cb.orientation == "vertical" else "bottom"
-    cb.band = measure_band(canvas, AxisBand(side, cb.located(canvas.theme.unicode_minus), cb.label))
-    return CBAR_GAP + CBAR_WIDTH + cb.band.thickness
+def measure_colorbar(canvas: Canvas, cb: ColorbarSpec, room: Rooms) -> AxisBand:
+    vertical = cb.orientation == "vertical"
+    band = AxisBand(
+        "right" if vertical else "bottom", cb.located(canvas.theme.unicode_minus), cb.label
+    )
+    return measure_band(canvas, band, room=room[vertical])
 
 
 def draw_colorbar(
-    canvas: Canvas, cb: ColorbarSpec, plot: tuple[float, float, float, float], outset: float
+    canvas: Canvas, cb: ColorbarSpec, band: AxisBand, plot: Rect, outset: float, place: Place
 ) -> None:
-    assert cb.band is not None
     x, y, w, h = plot
     vertical = cb.orientation == "vertical"
     shrink = min(1.0, max(0.05, cb.shrink))
@@ -289,26 +390,25 @@ def draw_colorbar(
         canvas.colormapped_image(ramp, 256, 1, cb.strip_lut(), 0.0, 1.0, *rect)
     rx, ry, rw, rh = rect
     canvas.rects([rx], [ry], [rx + rw], [ry + rh], stroke=canvas.theme.spine_color, width=0.8)
-    pos = cb.positions(cb.band.ticks.values)
+    pos = cb.positions(band.ticks.values)
     majors = [ry + rh * (1 - p) for p in pos] if vertical else [rx + rw * p for p in pos]
-    draw_band(canvas, cb.band, rect, majors, [])
+    draw_band(canvas, band, rect, majors, [], reach=place.reach(vertical))
 
 
 # -- the axes frame --------------------------------------------------------------
 
 
-@dataclass
-class Plan:
-    """An axes measured for layout."""
+@dataclass(kw_only=True)
+class Plan(Layout):
+    """A 2D axes measured for layout."""
 
     xr: Range
     yr: Range
     bottom: AxisBand
     left: AxisBand
-    margins: Margins
-    title_h: float = 0.0
     twins: list[tuple[Axes, AxisBand, Range]] = field(default_factory=list)
-    cbar_outset: float = 0.0
+    colorbar: AxisBand | None = None
+    colorbar_outset: float = 0.0
 
 
 def _fit(canvas: Canvas, axis: Axis, r: Range, length: float, horizontal: bool) -> Ticks:
@@ -328,11 +428,9 @@ def _fit(canvas: Canvas, axis: Axis, r: Range, length: float, horizontal: bool) 
             need = canvas.measure("0", size).height * 1.6
         if need <= spacing:
             break
-        saved, axis.max_ticks = axis.max_ticks, n
-        try:
-            ticks = axis.locate(*r, minus=minus)
-        finally:
-            axis.max_ticks = saved
+        fewer = copy.copy(axis)  # the axis itself may be in use by another thread
+        fewer.max_ticks = n
+        ticks = fewer.locate(*r, minus=minus)
     return ticks
 
 
@@ -434,7 +532,10 @@ def measure(
     yr: Range,
     width_hint: float = 200.0,
     height_hint: float = 160.0,
+    room: Rooms = ANY,
 ) -> Plan:
+    """Work out the space the frame needs. The hints are the size the plot is
+    expected to have; labels are fitted to ``room``."""
     th = canvas.theme
     minus = th.unicode_minus
     frame = ax._frame_on
@@ -443,8 +544,8 @@ def measure(
     xticks = _fit_pieces(canvas, ax.xaxis, xr, width_hint, True)
     yticks = _fit_pieces(canvas, ax.yaxis, yr, height_hint, False)
     rot = _x_rotation(canvas, ax, xticks, width_hint) if frame else 0.0
-    bottom = measure_band(canvas, AxisBand("bottom", xticks, ax.xaxis.label, rot), frame)
-    left = measure_band(canvas, AxisBand("left", yticks, ax.yaxis.label), frame)
+    bottom = measure_band(canvas, AxisBand("bottom", xticks, ax.xaxis.label, rot), frame, room[0])
+    left = measure_band(canvas, AxisBand("left", yticks, ax.yaxis.label), frame, room[1])
     m = Margins(left=left.thickness, bottom=bottom.thickness)
 
     # Tick labels centered on the outermost ticks hang past the plot's ends.
@@ -457,34 +558,42 @@ def measure(
                 m.left = max(m.left, half - px)
                 m.right = max(m.right, half - (width_hint - px))
 
-    plan = Plan(xr, yr, bottom, left, m)
+    plan = Plan(xr=xr, yr=yr, bottom=bottom, left=left, margins=m)
     if frame and yticks.offset:
         m.top += OFFSET_GAP + canvas.measure(yticks.offset, th.tick_label_size).height
     for twin, which in ax._twins:
         txr, tyr = twin._data_view()
         if which == "x":  # twinx: shares x, own y axis on the right
             band = measure_band(
-                canvas, AxisBand("right", twin.yaxis.locate(*tyr, minus=minus), twin.yaxis.label)
+                canvas,
+                AxisBand("right", twin.yaxis.locate(*tyr, minus=minus), twin.yaxis.label),
+                room=room[1],
             )
             m.right += band.thickness
             plan.twins.append((twin, band, tyr))
         else:
             band = measure_band(
-                canvas, AxisBand("top", twin.xaxis.locate(*txr, minus=minus), twin.xaxis.label)
+                canvas,
+                AxisBand("top", twin.xaxis.locate(*txr, minus=minus), twin.xaxis.label),
+                room=room[0],
             )
             m.top += band.thickness
             plan.twins.append((twin, band, txr))
     if ax._colorbar is not None:
-        cb_thick = measure_colorbar(canvas, ax._colorbar)
+        plan.colorbar = measure_colorbar(canvas, ax._colorbar, room)
+        thick = CBAR_GAP + CBAR_WIDTH + plan.colorbar.thickness
         if ax._colorbar.orientation == "vertical":
-            plan.cbar_outset = m.right
-            m.right += cb_thick
+            plan.colorbar_outset = m.right
+            m.right += thick
         else:
-            plan.cbar_outset = m.bottom
-            m.bottom += cb_thick
-    if ax.title:
-        plan.title_h = canvas.measure(ax.title, th.title_size, th.title_weight).height + TITLE_GAP
-        m.top += plan.title_h
+            plan.colorbar_outset = m.bottom
+            m.bottom += thick
+    bands = [bottom, left, *(band for _, band, _ in plan.twins)]
+    for band in [*bands, plan.colorbar] if plan.colorbar else bands:
+        if band.label:
+            e = canvas.measure(band.label, th.axis_label_size, th.axis_label_weight)
+            plan.labels.append((band.label, e.width, band.side in ("left", "right")))
+    measure_title(canvas, ax, plan, room[0])
     return plan
 
 
@@ -499,10 +608,12 @@ def transform(
     return _core.Transform(ax_, x - tx0 * ax_, ay_, y + h - ty0 * ay_, scale_x.code, scale_y.code)
 
 
-def _equal_aspect(
-    ax: Axes, xr: Range, yr: Range, rect: tuple[float, float, float, float]
-) -> tuple[float, float, float, float]:
+def plot_rect(ax: Axes, xr: Range, yr: Range, rect: Rect) -> Rect:
+    """The part of ``rect`` the plot takes: all of it, or with an equal aspect
+    the largest centered part with the right proportions."""
     x, y, w, h = rect
+    if ax._aspect != "equal":
+        return rect
     sx = abs(ax.xaxis.scale.transform(xr[1]) - ax.xaxis.scale.transform(xr[0])) or 1.0
     sy = abs(ax.yaxis.scale.transform(yr[1]) - ax.yaxis.scale.transform(yr[0])) or 1.0
     u = min(w / sx, h / sy)
@@ -510,11 +621,9 @@ def _equal_aspect(
     return x + (w - nw) / 2, y + (h - nh) / 2, nw, nh
 
 
-def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, float]) -> View:
+def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
     th = canvas.theme
-    if ax._aspect == "equal":
-        rect = _equal_aspect(ax, plan.xr, plan.yr, rect)
-    x, y, w, h = rect
+    x, y, w, h = rect = plot_rect(ax, plan.xr, plan.yr, place.plot)
     tf = transform(ax.xaxis.scale, ax.yaxis.scale, plan.xr, plan.yr, rect)
     view = View(tf, x, y, w, h, plan.xr, plan.yr)
     xcuts = _cuts(ax.xaxis, plan.xr, x, w, True)
@@ -568,6 +677,7 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
     since = canvas.scene.count()  # what the legend must keep clear of
     for _, cell_view, region in cells:
         draw_artists(canvas, ax._artists, cell_view, region)
+    twin_views: list[View] = []
     for twin, band, r in plan.twins:
         if band.side == "right":
             twin_tf = transform(ax.xaxis.scale, twin.yaxis.scale, plan.xr, r, rect)
@@ -577,6 +687,7 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
             twin_view = View(twin_tf, x, y, w, h, r, plan.yr)
         draw_artists(canvas, twin._artists, twin_view)
         twin._last_view = twin_view
+        twin_views.append(twin_view)
 
     if ax._frame_on:
         spines = set(th.spines) | {band.side for _, band, _ in plan.twins}
@@ -584,49 +695,42 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, rect: tuple[float, float, float, 
             _draw_broken_spines(canvas, spines, xcuts, ycuts)
         else:
             _draw_spines(canvas, spines, rect)
-        draw_band(canvas, plan.bottom, rect, xs, xm)
-        draw_band(canvas, plan.left, rect, ys, ym)
-    else:
-        draw_band(canvas, plan.bottom, rect, [], [], show_ticks=False)
-        draw_band(canvas, plan.left, rect, [], [], show_ticks=False)
+    along_x, along_y = place.reach(), place.reach(along_y=True)
+    shown = ax._frame_on
+    draw_band(canvas, plan.bottom, rect, xs, xm, show_ticks=shown, reach=along_x)
+    draw_band(canvas, plan.left, rect, ys, ym, show_ticks=shown, reach=along_y)
     top_outset = (
         canvas.measure(yt.offset, th.tick_label_size).height + OFFSET_GAP
         if yt.offset and ax._frame_on
         else 0.0
     )
     right_outset = 0.0
-    for twin, band, _ in plan.twins:
-        tv = twin._last_view
-        assert tv is not None
+    for (_, band, _), tv in zip(plan.twins, twin_views, strict=True):
         if band.side == "right":
-            pos = [tv.tf.y(v) for v in band.ticks.values]
-            draw_band(canvas, band, rect, pos, [tv.tf.y(v) for v in band.ticks.minor], right_outset)
+            majors, minors = (
+                [tv.tf.y(v) for v in t] for t in (band.ticks.values, band.ticks.minor)
+            )
+            draw_band(canvas, band, rect, majors, minors, right_outset, reach=along_y)
             right_outset += band.thickness
         else:
-            pos = [tv.tf.x(v) for v in band.ticks.values]
-            draw_band(canvas, band, rect, pos, [tv.tf.x(v) for v in band.ticks.minor], top_outset)
+            majors, minors = (
+                [tv.tf.x(v) for v in t] for t in (band.ticks.values, band.ticks.minor)
+            )
+            draw_band(canvas, band, rect, majors, minors, top_outset, reach=along_x)
             top_outset += band.thickness
-    if ax._colorbar is not None:
-        draw_colorbar(canvas, ax._colorbar, rect, plan.cbar_outset)
-    if ax.title:
-        e = canvas.measure(ax.title, th.title_size, th.title_weight)
-        loc = ax._title_loc
-        tx = {"left": x, "center": x + w / 2, "right": x + w}[loc]
-        canvas.text(
-            tx,
-            y - top_outset - TITLE_GAP - e.depth,
-            ax.title,
-            th.title_size,
-            weight=th.title_weight,
-            ha=loc,
-        )  # type: ignore[arg-type]
+    if ax._colorbar is not None and plan.colorbar is not None:
+        draw_colorbar(canvas, ax._colorbar, plan.colorbar, rect, plan.colorbar_outset, place)
+    draw_title(canvas, ax, plan, place, rect)
     for inset, bounds in ax._insets:
         bx, by, bw, bh = bounds
         inset_rect = (x + bx * w, y + (1 - by - bh) * h, bw * w, bh * h)
         ixr, iyr = inset._data_view()
         ix, iy, iw, ih = inset_rect
         canvas.rects([ix], [iy], [ix + iw], [iy + ih], fill=th.background)
-        draw(inset, canvas, measure(inset, canvas, ixr, iyr, iw, ih), inset_rect)
+        iplan = measure(inset, canvas, ixr, iyr, iw, ih)
+        im = iplan.margins
+        cell = (ix - im.left, iy - im.top, iw + im.left + im.right, ih + im.top + im.bottom)
+        draw(inset, canvas, iplan, Place(inset_rect, cell))
     if ax._legend is not None:
         everything = ax._artists + [a for t, _ in ax._twins for a in t._artists]
         items = _legend.entries(everything)
@@ -727,4 +831,4 @@ def _draw_spines(canvas: Canvas, spines: set[str], rect: tuple[float, float, flo
         )
 
 
-__all__ = ["Axis", "ColorbarSpec", "Margins", "Plan", "draw", "measure"]
+__all__ = ["Axis", "ColorbarSpec", "Layout", "Margins", "Place", "Plan", "draw", "measure"]

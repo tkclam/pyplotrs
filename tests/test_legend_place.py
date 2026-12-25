@@ -161,3 +161,14 @@ def test_a_legend_larger_than_its_plot_is_centered_with_a_warning(spot):
         box = spot(fig)
     v = ax._last_view
     assert (box[0] + box[2]) / 2 == pytest.approx(v.x + v.w / 2)
+
+
+def test_rounding_does_not_count_as_cover(spot):
+    fig, ax = unit_axes()
+    r = np.random.default_rng(0)
+    for x, y in r.uniform(0.1, 0.5, (500, 2)):
+        ax.polygon([(x, y), (x + 0.0371, y + 0.0113), (x + 0.0117, y + 0.0731)])
+    ax.line([0, 0.01], [0, 0.01], label="a")
+    ax.set(xlim=(0, 1), ylim=(0, 1))
+    ax.legend()
+    assert holds(ax, spot(fig), *CORNER["upper right"])

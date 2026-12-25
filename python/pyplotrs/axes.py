@@ -73,6 +73,7 @@ class AxesBase:
         self.theme = theme
         self.figure = figure
         self.title: Label | None = None
+        self._title_loc: Literal["left", "center", "right"] = "center"
         self._artists: list[Artist] = []
         self._legend: LegendSpec | None = None
         #: The axes this one is a twin of, if any.
@@ -182,7 +183,6 @@ class Axes(AxesBase):
         self._grid: bool | None = None
         self._aspect: str = "auto"
         self._xtickrotation: float | str = "auto"
-        self._title_loc: Literal["left", "center", "right"] = "center"
         self._last_view: View | None = None
 
     def __getstate__(self) -> dict[str, Any]:

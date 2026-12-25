@@ -220,7 +220,8 @@ fn area_inside(polygon: &[Point], r: Rect) -> f64 {
         }
         a = b;
     }
-    area.abs()
+    // Far edges cancel only up to rounding.
+    if area.abs() > 1e-6 { area.abs() } else { 0.0 }
 }
 
 #[cfg(test)]

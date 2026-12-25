@@ -22,7 +22,7 @@ from . import _core, _legend
 from . import _data as data
 from . import colormaps as _colormaps
 from ._canvas import NO_LINE, Canvas, check_linestyle, check_marker, dash
-from ._frame import TITLE_GAP, Margins
+from ._frame import ANY, Layout, Place, Rooms, draw_title, measure_title
 from .artists import Artist, Key, View
 from .axes import AxesBase, Cmap, Color
 from .colors import RGBA, with_alpha
@@ -96,11 +96,6 @@ class Mark3D(Artist):
 
     def draw(self, canvas: Canvas, view: View) -> None:  # drawn by Axes3D
         pass
-
-
-@dataclass
-class _Plan:
-    margins: Margins
 
 
 def _grid3(X: Any, Y: Any, Z: Any) -> tuple[Any, Any, Any, int, int]:
@@ -608,14 +603,10 @@ class Axes3D(AxesBase):
 
     # -- rendering --------------------------------------------------------------
 
-    def _measure(self, canvas: Canvas) -> _Plan:
-        m = Margins()
-        if self.title:
-            m.top = (
-                canvas.measure(self.title, self.theme.title_size, self.theme.title_weight).height
-                + TITLE_GAP
-            )
-        return _Plan(m)
+    def _measure(self, canvas: Canvas, room: Rooms = ANY) -> Layout:
+        plan = Layout()
+        measure_title(canvas, self, plan, room[0])
+        return plan
 
     def _ticks(self, lo: float, hi: float) -> list[tuple[float, str]]:
         span = (hi - lo) or 1.0
@@ -625,9 +616,9 @@ class Axes3D(AxesBase):
             if -1e-9 <= (v - lo) / span <= 1 + 1e-9
         ]
 
-    def _draw(self, canvas: Canvas, plan: _Plan, rect: tuple[float, float, float, float]) -> None:
+    def _draw(self, canvas: Canvas, plan: Layout, place: Place) -> None:
         th = canvas.theme
-        x, y, w, h = rect
+        x, y, w, h = rect = place.plot
         cam = Camera(self.elev, self.azim)
         (x0, x1), (y0, y1), (z0, z1) = self.limits()
         bx0, bx1, by0, by1 = _core.cube_bounds(self.elev, self.azim)
@@ -731,7 +722,7 @@ class Axes3D(AxesBase):
 
         center = unit((0.0, 0.0, 0.0))
 
-        def place(
+        def label(
             anchor: Vec3, text: Label, size: float, outward: float, weight: str = "normal"
         ) -> None:
             px, py, _ = unit(anchor)
@@ -755,27 +746,18 @@ class Axes3D(AxesBase):
         )
         ts, ls, lw = th.tick_label_size, th.axis_label_size, th.axis_label_weight
         for t, s in xt:
-            place((t, x_edge, zb), s, ts, 9.0)
+            label((t, x_edge, zb), s, ts, 9.0)
         for t, s in yt:
-            place((y_edge, t, zb), s, ts, 9.0)
+            label((y_edge, t, zb), s, ts, 9.0)
         for t, s in zt:
-            place((z_edge[0], z_edge[1], t), s, ts, 9.0)
+            label((z_edge[0], z_edge[1], t), s, ts, 9.0)
         if self.xlabel:
-            place((0.0, x_edge, zb), self.xlabel, ls, 26.0, lw)
+            label((0.0, x_edge, zb), self.xlabel, ls, 26.0, lw)
         if self.ylabel:
-            place((y_edge, 0.0, zb), self.ylabel, ls, 26.0, lw)
+            label((y_edge, 0.0, zb), self.ylabel, ls, 26.0, lw)
         if self.zlabel:
-            place((z_edge[0], z_edge[1], 0.0), self.zlabel, ls, 30.0, lw)
-        if self.title:
-            e = canvas.measure(self.title, th.title_size, th.title_weight)
-            canvas.text(
-                x + w / 2,
-                y - TITLE_GAP - e.depth,
-                self.title,
-                th.title_size,
-                weight=th.title_weight,
-                ha="center",
-            )
+            label((z_edge[0], z_edge[1], 0.0), self.zlabel, ls, 30.0, lw)
+        draw_title(canvas, self, plan, place, rect)
         if self._legend is not None:
             items = _legend.entries(self._artists)
             if items:
