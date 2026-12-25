@@ -7,7 +7,7 @@ the [artist](#artists) they create, and `set` returns the axes.
 
 ::: pyplotrs.subplots
 ::: pyplotrs.subplot_mosaic
-::: pyplotrs.figure
+::: pyplotrs.figure.figure
 ::: pyplotrs.Figure
 
 ## Axes
@@ -35,10 +35,12 @@ the [artist](#artists) they create, and `set` returns the axes.
 ## Norms
 
 ::: pyplotrs.norms
+    options: {inherited_members: false}
 
 ## Scales
 
 ::: pyplotrs.scales
+    options: {inherited_members: false}
 
 ## Tick labels
 
@@ -57,3 +59,4 @@ the [artist](#artists) they create, and `set` returns the axes.
 ## Artists
 
 ::: pyplotrs.artists
+    options: {inherited_members: false}

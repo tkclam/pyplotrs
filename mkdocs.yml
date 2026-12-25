@@ -46,7 +46,7 @@ plugins:
             members_order: source
             docstring_style: sphinx
             inherited_members: true
-            filters: ["!^_"]
+            filters: public
 
 markdown_extensions:
   - admonition

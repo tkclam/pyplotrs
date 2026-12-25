@@ -1,6 +1,8 @@
 """The documentation: every example runs, and the reference covers every public name."""
 
+import inspect
 import pathlib
+import pkgutil
 import re
 import runpy
 import textwrap
@@ -30,7 +32,7 @@ def namespace() -> dict:
         "x": x, "y": 2 + np.sin(x), "t": x, "v": np.cos(x), "e": [0.1, 0.2, 0.3],
         "z": z, "X": X, "Y": Y, "Z": z, "im": ax.imshow(z), "a": a, "b": b,
         "control": a, "drug_a": b, "drug_b": c, "names": ["a", "b", "c"], "h": [1, 2, 3],
-        "theta": x, "r": x,
+        "theta": x, "r": x, "anomaly": z - 0.5,
     }  # fmt: skip
 
 
@@ -53,6 +55,53 @@ def test_every_example_runs(page, line, code, tmp_path, monkeypatch):
     names = namespace()
     # Pad with newlines, so that a traceback has the line of the page.
     exec(compile("\n" * line + textwrap.dedent(code), str(page), "exec"), names)
+    names["fig"].to_bytes("svg")
+
+
+def documented() -> dict[str, object]:
+    """What the ``:::`` directives of the reference show, by its path."""
+    shown = {}
+    api = (ROOT / "docs/api.md").read_text(encoding="utf-8")
+    for path in re.findall(r"^::: (pyplotrs\.\S+)$", api, re.M):
+        target = shown[path] = pkgutil.resolve_name(path)
+        if inspect.ismodule(target):
+            own = [n for n, m in vars(target).items() if inspect.getmodule(m) is target]
+            names = getattr(target, "__all__", [n for n in own if n[0] != "_"])
+            shown |= {f"{path}.{n}": getattr(target, n) for n in names}
+    return shown
+
+
+def functions() -> dict[str, object]:
+    """Every function and method that the reference shows, by its path."""
+    found = {}
+    for path, member in documented().items():
+        if inspect.isfunction(member):
+            found[path] = member
+        elif inspect.isclass(member):
+            methods = inspect.getmembers(member, inspect.isfunction)
+            found |= {f"{path}.{n}": m for n, m in methods if not n.startswith("_")}
+    return found
+
+
+def docstring_examples() -> list:
+    """The code after each ``::`` in the docstrings of the reference and its modules."""
+    objects = {**documented(), **functions(), "pyplotrs": pp, "pyplotrs.themes": pp.themes}
+    found = []
+    for path, member in objects.items():
+        if not getattr(member, "__module__", getattr(member, "__name__", "")).startswith(
+            "pyplotrs"
+        ):
+            continue
+        blocks = re.findall(r"::\n\n((?:    .*\n|\n)+)", (inspect.getdoc(member) or "") + "\n")
+        found += [pytest.param(textwrap.dedent(b), id=f"{path}-{i}") for i, b in enumerate(blocks)]
+    return found
+
+
+@pytest.mark.parametrize("code", docstring_examples())
+def test_every_docstring_example_runs(code, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    names = namespace()
+    exec(code, names)
     names["fig"].to_bytes("svg")
 
 
@@ -98,3 +147,38 @@ def test_images_in_the_docs_exist():
         for image in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", page.read_text(encoding="utf-8")):
             if (ROOT / "docs/gallery").exists():  # not in the sdist
                 assert (page.parent / image).exists(), f"{page.name}: {image}"
+
+
+def test_the_reference_covers_every_public_name():
+    shown = {id(member) for member in documented().values()}
+    public = {n: getattr(pp, n) for n in pp.__all__ if n != "__version__"}
+    public |= {f"themes.{n}": getattr(pp.themes, n) for n in ("Theme", "get_theme", "set_theme")}
+    del public["themes"]
+    assert [n for n, member in public.items() if id(member) not in shown] == []
+    # Inherited members such as Axes.legend are shown only on request.
+    assert "inherited_members: true" in (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+
+
+def test_everything_in_the_reference_has_a_docstring():
+    """MkDocs leaves out what has none."""
+    # Artists, and the methods of norms and the like, are mostly for the library itself.
+    internal = re.compile(r"pyplotrs\.(artists\.|(norms|scales|ticker)\.\w+\.)")
+    silent = [
+        path
+        for path, member in {**documented(), **functions()}.items()
+        if callable(member) and not inspect.getdoc(member) and not internal.match(path)
+    ]
+    assert silent == []
+
+
+def test_every_parameter_of_a_plot_is_explained():
+    data = set("xyzXYZ")  # named by what they are
+    unexplained = [
+        f"{path}({name})"
+        for path, function in functions().items()
+        if "Axes" in path or "igure" in path or "subplot" in path or "nimat" in path
+        for name, p in inspect.signature(function).parameters.items()
+        if name not in {"self", *data} and p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)
+        if not re.search(rf"\b{name}\b", inspect.getdoc(function) or "")
+    ]
+    assert unexplained == []
