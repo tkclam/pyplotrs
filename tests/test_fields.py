@@ -441,3 +441,52 @@ def test_outline_of_a_mesh_follows_uneven_centers():
     ax.pcolormesh([1, 2, 6], [0, 1], GRID, edgecolor=RED)
     xs = sorted({round(x, 1) for run in outlines(ax, fig) for x, _ in run})
     assert xs == [0.5, 1.5, 4, 8]  # halfway between centers, mirrored at the ends
+
+
+@pytest.mark.parametrize("origin", ["upper", "lower"])
+def test_rgb_images_respect_their_origin(origin):
+    fig, ax = pp.subplots()
+    ax.imshow([[(255, 0, 0)], [(0, 0, 255)]], origin=origin)
+    rows = rendered(fig)
+    assert color_at(ax, rows, 0, 0)[:3] == (255, 0, 0)
+    assert color_at(ax, rows, 0, 1)[:3] == (0, 0, 255)
+    top = 0 if origin == "upper" else 1
+    assert page(ax, 0, top)[1] < page(ax, 0, 1 - top)[1]
+
+
+def test_contour_lines_take_the_color_of_their_level():
+    ramp = [[float(c) for c in range(5)]] * 3
+
+    def by_level(**options):
+        fig, ax = pp.subplots()
+        cs = ax.contour(ramp, levels=[1, 2, 3], linewidth=2, **options)
+        seen = {
+            round(data(ax, s.points[0])[0]): s.stroke
+            for s in marks(fig)
+            if s.stroke and s.width == 2
+        }
+        return cs, seen
+
+    cs, seen = by_level(cmap="viridis")
+    assert seen == {v: cs.cmap(cs.norm(v)) for v in (1, 2, 3)} and len(set(seen.values())) == 3
+    _, seen = by_level(colors=["r", "b"])
+    assert seen == {1: RED, 2: (0, 0, 255, 255), 3: RED}
+    assert len(set(by_level()[1].values())) == 1
+
+
+def test_default_levels_reach_both_ends_of_the_data():
+    _, ax = pp.subplots()
+    lv = ax.contour([[0.3, 4.0], [8.0, 9.7]]).levels
+    step = lv[1] - lv[0]
+    assert lv[0] - step <= 0.3 < lv[0] and lv[-1] < 9.7 <= lv[-1] + step
+
+
+@known("new: contour takes cell edges for the grid points, half a cell off")
+def test_contour_of_a_grid_given_by_its_edges():
+    fig, ax = pp.subplots()
+    edges, ramp = [0, 1, 2, 3], [[0.0] * 3, [1.0] * 3, [2.0] * 3]
+    try:
+        ax.contour(edges, edges, ramp, levels=[1.0001], colors="r")
+    except ValueError:
+        return
+    assert outlines(ax, fig)[0][0][1] == pytest.approx(1.5, abs=0.01)

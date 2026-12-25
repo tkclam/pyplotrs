@@ -300,3 +300,13 @@ def test_labels_in_data_units_are_not_clipped():
     svg = fig.to_bytes("svg").decode()
     before = svg[: svg.index("past the edge")]
     assert before.count("<g") == before.count("</g>")
+
+
+def test_runs_are_drawn_at_their_own_size():
+    fig, ax = pp.subplots()
+    ax.text(
+        0.1, 0.5, pp.rich("body ", pp.rich("small", scale=0.5), pp.rich("large", size=20)), size=10
+    )
+    svg = fig.to_bytes("svg").decode()
+    sizes = {t: float(v) for v, t in re.findall(r'font-size="([\d.]+)"[^>]*>([^<]*)<', svg)}
+    assert (sizes["body "], sizes["small"], sizes["large"]) == (10, 5, 20)

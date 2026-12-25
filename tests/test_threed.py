@@ -244,3 +244,30 @@ def test_the_browser_page_leaves_nothing_out(mark):
         fig.add_axes(0, 0, projection="3d").scatter([0], [0], [0])
         fig.add_axes(0, 1).line([0, 1], [0, 1])
     assert payload(fig)[1]["axes"][0]["marks"]
+
+
+@pytest.mark.parametrize(("elev", "azim"), [v for v in VIEWS if v[0] not in (0, 89)])
+def test_the_panes_stand_behind_the_data(elev, azim):
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(elev=elev, azim=azim, **LIMITS)
+    panes = [s for s in shapes(fig) if s.fill and s.stroke and len(s.points) == 4]
+    faces = []
+    for axis in range(3):
+        depth = {}
+        for side in (-0.5, 0.5):
+            center = [0.0, 0.0, 0.0]
+            center[axis] = side
+            depth[side] = screen(elev, azim, center)[2]
+        faces.append((axis, min(depth, key=depth.get)))
+    want = [
+        {tuple(c > 0 for c in corner) for corner in CORNERS if corner[axis] == side}
+        for axis, side in faces
+    ]
+    got = []
+    for pane in panes:
+        near = [
+            min(CORNERS, key=lambda c: math.dist(corner(fig, elev, azim, [v + 0.5 for v in c]), p))
+            for p in pane.points
+        ]
+        got.append({tuple(v > 0 for v in c) for c in near})
+    assert len(got) == 3 and all(face in got for face in want)

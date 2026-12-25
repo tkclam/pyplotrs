@@ -137,3 +137,17 @@ def test_negative_radii_autoscale():
     ax.line([0, 1, 2], [-30, -20, -10])
     lo, hi = ax.get_rlim()
     assert lo <= -30 and hi >= -10
+
+
+@pytest.mark.parametrize("name", ORIENTATIONS)
+def test_radial_labels_run_along_their_angle(name):
+    settings, zero, direction = ORIENTATIONS[name]
+    fig, ax = pp.subplots(projection="polar")
+    ax.scatter([0, 1], [3, 10])
+    ax.set(rmin=2, rmax=10, rticks=[1, 2, 5, 8, 12], rlabel_angle=60, **settings)
+    drawn = {s: p for s, p in texts(fig) if not s.endswith("°")}
+    assert set(drawn) == {"5", "8"}  # none at or inside the center, none past the rim
+    for s, (x, y) in drawn.items():
+        radius, angle = polar(fig, (x - 2, y))
+        assert radius == pytest.approx((float(s) - 2) / 8, abs=1e-3)
+        assert angle == pytest.approx((zero + direction * 60) % 360, abs=0.1)

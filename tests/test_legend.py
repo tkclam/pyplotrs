@@ -305,3 +305,37 @@ def test_every_colormapped_mark_takes_a_colorbar(draw):
     fig, ax = pp.subplots()
     fig.colorbar(draw(ax), label="value")
     assert strip(fig) and "value" in dict(texts(fig))
+
+
+def test_columns_are_as_wide_as_their_own_entries():
+    fig, ax = pp.subplots(figsize=(400, 300))
+    names = ["a long entry", "a longer entry still", "c", "d"]
+    for name in names:
+        ax.line([0, 1], [0, 1], label=name)
+    ax.legend("upper left", ncols=2)
+    measure, size = fig._render().measure, ax.theme.legend_size
+    at = {s: x for s, (x, _) in texts(fig) if s in names}
+    ends = {s: x + measure(s, size).width for s, x in at.items()}
+    assert at["c"] == at["d"]
+    # Between the columns: a gap, a key and the space after the key.
+    assert 25 < at["c"] - ends["a longer entry still"] < 45
+    assert 0 < legend_box(fig, ax)[2] - max(ends["c"], ends["d"]) < 10
+
+
+def test_a_crowded_colorbar_labels_the_right_levels():
+    fig, ax = pp.subplots()
+    ramp = [[float(c) for c in range(21)]] * 2
+    fig.colorbar(ax.contourf(ramp, levels=list(range(0, 21))))
+    drawn = texts(fig)
+    right = frame(ax)[2]
+    labels = sorted((y, float(s)) for s, (x, y) in drawn if x > right)
+    assert 4 <= len(labels) <= 8
+    # Evenly spaced levels: position and value are proportional.
+    (y0, v0), (y1, v1) = labels[0], labels[-1]
+    top, bottom = next(
+        (s.bounds[1], s.bounds[3]) for s in shapes(fig) if s.kind == "image" and s.bounds[0] > right
+    )
+    assert (v0 - v1) / (y1 - y0) == pytest.approx(20 / (bottom - top), rel=0.01)
+    assert all(
+        v == pytest.approx(v1 + (y1 - y) * (v0 - v1) / (y1 - y0), abs=0.05) for y, v in labels
+    )

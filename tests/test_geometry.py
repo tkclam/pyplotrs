@@ -356,6 +356,14 @@ def test_hatching_stays_inside_its_bar(angle):
     slopes = {round(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 180) for a, b in runs}
     want = {"/": {135}, "\\": {45}, "-": {0}, "|": {90}, "x": {45, 135}, "+": {0, 90}}
     assert slopes == want[angle]
+    # The lines are evenly spaced and leave no corner of the bar empty.
+    for corner in ((left, top), (right, top), (left, bottom), (right, bottom)):
+        away = [
+            abs((b[0] - a[0]) * (corner[1] - a[1]) - (b[1] - a[1]) * (corner[0] - a[0]))
+            / math.dist(a, b)
+            for a, b in runs
+        ]
+        assert min(away) < 6.05
     if angle in "-|+":  # diagonals are cut by a clip region
         for x, y in (p for run in runs for p in run):
             assert left - 0.01 <= x <= right + 0.01 and top - 0.01 <= y <= bottom + 0.01
@@ -513,3 +521,63 @@ def test_bracket_joins_its_groups():
     width = fig._render().measure("*", ax.theme.tick_label_size).width
     assert x + width / 2 == pytest.approx((x0 + x1) / 2, abs=0.02)
     assert base < y
+
+
+def test_outliers_stand_over_their_own_box():
+    fig, ax = pp.subplots()
+    # Quartiles 1 and 5 and a median near the top: the fences are at -5 and 11.
+    skewed = [1, 1, 1, 4.5, 5, 5, 5]
+    ax.boxplot([[*skewed, -4.5, 10.5], [*skewed, -5.5, 12]], positions=[1, 4], color=RED)
+    dots = [data(ax, s.points[0]) for s in red(fig) if s.kind == "marker"]
+    assert dots == [near(4, -5.5), near(4, 12)]
+    assert all(s.stroke == RED and s.fill is None for s in red(fig) if s.kind == "marker")
+
+
+def test_marker_edges():
+    fig, ax = pp.subplots()
+    ax.scatter([1], [1], color="b", edgecolor=RED, size=9)
+    (dot,) = red(fig)
+    assert dot.fill == (0, 0, 255, 255) and dot.stroke == RED and dot.width > 0
+
+
+@pytest.mark.parametrize("counterclock", [True, False])
+def test_pie_text_stands_in_the_middle_of_its_wedge(counterclock):
+    fig, ax = pp.subplots()
+    sizes = [0.1, 0.2, 0.1]  # shares of their sum, which need not be 1
+    ax.pie(sizes, labels=list("abc"), autopct="{:.0f}%", startangle=20, counterclock=counterclock)
+    drawn, measure, size = texts(fig), fig._render().measure, ax.theme.tick_label_size
+    center, r = page(ax, 0, 0), unit_of(ax)
+    start, sign = 20, 1 if counterclock else -1
+    assert [s for s, _ in drawn] == ["a", "25%", "b", "50%", "c", "25%"]
+    for i, share in enumerate((90, 180, 90)):
+        middle = math.radians(start + sign * share / 2)
+        for j, distance in ((2 * i, 1.1), (2 * i + 1, 0.6)):
+            s, (x, y) = drawn[j]
+            e = measure(s, size)
+            anchor = {0.6: 0.5}.get(
+                distance, 0.5 - 0.5 * (math.cos(middle) > 0.1) + 0.5 * (math.cos(middle) < -0.1)
+            )
+            at = (x + anchor * e.width, y - (e.ascent - e.depth) / 2)
+            want = (
+                center[0] + distance * r * math.cos(middle),
+                center[1] - distance * r * math.sin(middle),
+            )
+            assert at == pytest.approx(want, abs=0.1), s
+        start += sign * share
+
+
+@pytest.mark.parametrize(
+    "styles", [("dashed", "--"), ("dotted", ":"), ("dashdot", "-."), ("solid", "-")]
+)
+def test_dash_patterns(styles):
+    seen = []
+    for style in styles:
+        fig, ax = pp.subplots()
+        ax.line([0, 1], [0, 1], color=RED, linestyle=style)
+        seen.append(red(fig)[0].dash or [])
+    dash, same = seen
+    assert dash == same and len(dash) == {"dashdot": 4, "solid": 0}.get(styles[0], 2)
+    if styles[0] == "dashdot":  # dash, gap, dot, gap
+        assert dash[0] > dash[1] == dash[3] > dash[2]
+    elif dash:
+        assert (dash[0] > dash[1]) == (styles[0] == "dashed")

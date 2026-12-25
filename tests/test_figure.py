@@ -178,3 +178,16 @@ def test_threads_render_independently():
     with ThreadPoolExecutor(4) as pool:
         outputs = list(pool.map(render, range(8)))
     assert outputs[1] == render(1)
+
+
+def test_axes_spanning_rows_line_up_with_their_neighbors():
+    fig, axs = pp.subplot_mosaic("AB\nAC", figsize=(300, 240))
+    axs["A"].set(xlabel="time")
+    fig.to_bytes("svg")
+    a, b, c = (axs[k]._last_view for k in "ABC")
+    assert a.y == pytest.approx(b.y) and a.y + a.h == pytest.approx(c.y + c.h)
+    # The gap between B and C holds only B's own tick labels, not A's label.
+    label = fig._render().measure("time", axs["A"].theme.axis_label_size).height
+    axs["C"].set(xlabel="time")
+    fig.to_bytes("svg")
+    assert axs["C"]._last_view.y == pytest.approx(c.y, abs=0.01) and label > 5

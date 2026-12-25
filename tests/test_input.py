@@ -234,19 +234,22 @@ def test_ranges_ignore_what_cannot_be_drawn():
         assert _core.finite_range(array.array("d", empty)) is None
 
 
-@pytest.mark.parametrize("options", [{}, {"density": True}, {"cumulative": True}])
-@pytest.mark.parametrize("span", [None, (-1.0, 1.5)])
-def test_histograms_agree_with_numpy(options, span):
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"density": True}, {"cumulative": True}, {"density": True, "cumulative": True}],
+    ids=["counts", "density", "cumulative", "distribution"],
+)
+@pytest.mark.parametrize("bins", [(7, None), (7, (-1.0, 1.5)), ([-2, -1, 0, 0.5, 3], None)])
+def test_histograms_agree_with_numpy(options, bins):
     rng = random.Random(1)
     values = [rng.gauss(0, 1) for _ in range(500)] + [math.nan, math.inf]
     finite = [v for v in values if math.isfinite(v)]
     fig, ax = pp.subplots()
-    ax.hist(values, 7, range=span, color="r", **options)
-    counts, edges = np.histogram(finite, 7, span, density=options.get("density", False))
+    ax.hist(values, bins[0], range=bins[1], color="r", **options)
+    counts, edges = np.histogram(finite, *bins, density=options.get("density", False))
     if options.get("cumulative"):
-        counts = np.cumsum(counts)
+        counts = np.cumsum(counts * np.diff(edges) if options.get("density") else counts)
     bars = [box(ax, s) for s in red(fig)]
-    assert len(bars) == 7
     unit = counts.max()
     for (x0, y0, x1, y1), n, (a, b) in zip(bars, counts, pairwise(edges), strict=True):
         assert (x0, x1) == pytest.approx((a, b), abs=0.03)

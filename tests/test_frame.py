@@ -342,3 +342,57 @@ def test_break_marks_and_ticks_flank_the_gap():
     assert not [x for x in ticks if mid - 2.4 < x < mid + 2.4]
     assert min(ticks) == pytest.approx(left, abs=0.05) and max(ticks) > mid
     assert len(ticks) == len([s for s, (_, y) in texts(fig) if y > bottom + 5])
+
+
+@pytest.mark.parametrize(
+    ("scale", "limits", "cut", "sizes"),
+    [("linear", (0, 10), (2, 6), (2, 4)), ("log", (1, 1e5), (10, 1e3), (1, 2))],
+)
+def test_pieces_are_as_long_as_what_they_show(scale, limits, cut, sizes):
+    fig, ax = pp.subplots()
+    values = [0, 1, 8, 10] if scale == "linear" else [1, 3, 1e4, 1e5]
+    ax.set(xscale=scale, xlim=limits, xbreak=cut, xticks=values)
+    fig.to_bytes("svg")
+    left, _, right, _ = frame(ax)
+    unit = (right - left - 5) / sum(sizes)
+
+    def at(v):
+        t = ax.xaxis.scale.transform
+        if v <= cut[0]:
+            return left + unit * sizes[0] * (t(v) - t(limits[0])) / (t(cut[0]) - t(limits[0]))
+        return right - unit * sizes[1] * (t(limits[1]) - t(v)) / (t(limits[1]) - t(cut[1]))
+
+    assert tick_marks(ax, fig, "bottom") == pytest.approx([at(v) for v in values], abs=0.05)
+
+
+def test_the_last_tick_label_stays_on_the_page():
+    fig, ax = pp.subplots()
+    ax.set(xlim=(0, 1), xticks=[0, 1], xticklabels=["the first label", "the last label"])
+    measure, size = fig._render().measure, ax.theme.tick_label_size
+    at = dict(texts(fig))
+    assert at["the first label"][0] >= 0
+    assert at["the last label"][0] + measure("the last label", size).width <= fig.size[0]
+
+
+def test_a_manual_label_keeps_its_tick():
+    _, ax = pp.subplots()
+    ax.set(xlim=(0.5, 3), xticks=[0, 1, 2, 3], xticklabels=["zero", "one", "two", "three"])
+    assert (ax.get_xticks(), ax.get_xticklabels()) == ([1, 2, 3], ["one", "two", "three"])
+
+
+def test_two_twins_stand_side_by_side():
+    fig, ax = pp.subplots()
+    ax.line([0, 1], [0, 1])
+    for lo in (1000, 5000):
+        ax.twinx().line([0, 1], [lo, lo + 40])
+    canvas = fig._render()
+    right = frame(ax)[2]
+    columns = {}
+    for s, (x, y) in texts(fig):
+        if x > right and y < frame(ax)[3] + 5:
+            columns.setdefault(s[0], []).append(
+                (x, x + canvas.measure(s, ax.theme.tick_label_size).width)
+            )
+    first, second = columns["1"], columns["5"]
+    assert max(b for _, b in first) < min(a for a, _ in second)
+    assert max(b for _, b in second) <= fig.size[0]

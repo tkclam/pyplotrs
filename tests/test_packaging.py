@@ -19,6 +19,8 @@ LICENSES = {p for g in PROJECT["project"]["license-files"] for p in ROOT.glob(g)
 SOURCES = sorted((ROOT / "python/pyplotrs").glob("*.py"))
 EXAMPLES = sorted((ROOT / "examples").glob("*.py"))
 
+pytestmark = pytest.mark.skipif(not (ROOT / "vendor").is_dir(), reason="needs the repository")
+
 
 def test_every_named_file_exists():
     for pattern in PROJECT["project"]["license-files"]:
