@@ -101,6 +101,7 @@ class PolarAxes(AxesBase):
         size: float | None = None,
         marker: str = "o",
         edgecolor: Color = None,
+        edgewidth: float = 1.0,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -113,6 +114,7 @@ class PolarAxes(AxesBase):
             self.theme.marker_size if size is None else float(size),
             check_marker(marker) or "o",
             None if edgecolor is None else self.theme.color(edgecolor),
+            float(edgewidth),
         )
         return self._mark(art, theta, r, label, zorder)
 

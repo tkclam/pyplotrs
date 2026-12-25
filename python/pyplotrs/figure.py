@@ -184,7 +184,7 @@ class Figure:
         orientation: Literal["vertical", "horizontal"] = "vertical",
         shrink: float = 1.0,
         ticks: Sequence[float] | None = None,
-        format: Any = None,
+        formatter: Any = None,
     ) -> None:
         """A colorbar for a colormapped mark (from ``imshow``, ``scatter(c=...)``,
         ``contourf``, ...), beside or below the axes holding it."""
@@ -201,7 +201,7 @@ class Figure:
             orientation,
             float(shrink),
             None if ticks is None else [float(t) for t in ticks],
-            format,
+            formatter,
         )
 
     def _owner(self, artist: Any) -> Axes:

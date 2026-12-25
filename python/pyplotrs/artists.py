@@ -311,7 +311,7 @@ class Rects(Artist):
     y1: Array = field(repr=False)
     color: RGBA = (0, 0, 0, 255)
     edgecolor: RGBA | None = None
-    linewidth: float = 0.75
+    edgewidth: float = 0.75
     hatch: str | None = None
     #: Per-rectangle RGBA bytes, overriding `color`.
     fills: bytes | None = field(default=None, repr=False)
@@ -334,7 +334,7 @@ class Rects(Artist):
             fill=self.color,
             fills=self.fills,
             stroke=self.edgecolor,
-            width=self.linewidth,
+            width=self.edgewidth,
         )
         if self.hatch:
             tf = view.tf
@@ -347,7 +347,7 @@ class Rects(Artist):
                     tf.y(self.y1[i]),
                     self.hatch,
                     ink,
-                    max(self.linewidth * 0.5, 0.5),
+                    max(self.edgewidth * 0.5, 0.5),
                 )
 
     def legend_key(self) -> Key:
@@ -418,7 +418,7 @@ class Polygons(Artist):
     counts: list[int] = field(repr=False)
     color: RGBA | None = (0, 0, 0, 255)
     edgecolor: RGBA | None = None
-    linewidth: float = 1.0
+    edgewidth: float = 1.0
     linestyle: str = "solid"
     hatch: str | None = None
     fills: bytes | None = field(default=None, repr=False)
@@ -436,7 +436,7 @@ class Polygons(Artist):
                 fill=self.color,
                 fills=self.fills,
                 stroke=self.edgecolor,
-                width=self.linewidth,
+                width=self.edgewidth,
             )
         else:  # dashed outlines: one path per polygon
             start = 0
@@ -449,7 +449,7 @@ class Polygons(Artist):
                     fill=self.color,
                     close=True,
                     stroke=self.edgecolor,
-                    width=self.linewidth,
+                    width=self.edgewidth,
                     dash=dash(self.linestyle),
                 )
                 start += n
@@ -947,7 +947,7 @@ class ScaleBar(Artist):
     loc: str | tuple[float, float] = "lower right"
     color: RGBA | None = None
     linewidth: float = 1.5
-    size: float | None = None
+    fontsize: float | None = None
     #: Gap between the bars and the plot edge, in points.
     pad: float = 4.0
     clip: bool = field(default=False, kw_only=True)
@@ -960,7 +960,7 @@ class ScaleBar(Artist):
         ly = abs(tf.y(y0 + self.y) - tf.y(y0)) if self.y else 0.0
         if not (math.isfinite(lx) and math.isfinite(ly)) or not (lx or ly):
             return
-        size = self.size or canvas.theme.tick_label_size
+        size = self.fontsize or canvas.theme.tick_label_size
         color = self.color or canvas.theme.text_color
         ex = canvas.measure(self.xlabel, size) if lx and self.xlabel else None
         ey = canvas.measure(self.ylabel, size) if ly and self.ylabel else None
@@ -1020,7 +1020,7 @@ class Bracket(Artist):
     headroom: float = 0.0
     color: RGBA | None = None
     linewidth: float = 0.8
-    size: float | None = None
+    fontsize: float | None = None
     #: Length of the downward ticks at each end, in points.
     tip: float = 3.0
     clip: bool = field(default=False, kw_only=True)
@@ -1044,7 +1044,7 @@ class Bracket(Artist):
             [a, a, b, b], [y + t, y, y, y + t], stroke=color, width=self.linewidth, join="miter"
         )
         if self.text:
-            size = self.size or canvas.theme.tick_label_size
+            size = self.fontsize or canvas.theme.tick_label_size
             gap = 1.5 + self.linewidth / 2
             canvas.text((a + b) / 2, y - gap, self.text, size, color, ha="center", va="bottom")
 
@@ -1060,7 +1060,7 @@ class Text(Artist):
     x: float = 0.0
     y: float = 0.0
     text: Label = ""
-    size: float | None = None
+    fontsize: float | None = None
     color: RGBA | None = None
     weight: str = "normal"
     style: str = "normal"
@@ -1082,7 +1082,7 @@ class Text(Artist):
                 x,
                 y,
                 self.text,
-                self.size or canvas.theme.axis_label_size,
+                self.fontsize or canvas.theme.axis_label_size,
                 self.color,
                 weight=self.weight,
                 style=self.style,
@@ -1105,7 +1105,7 @@ class Annotation(Text):
             x0, y0 = self.anchor(view)
             x1, y1 = view.tf.x(self.target[0]), view.tf.y(self.target[1])
             ext = canvas.measure(
-                self.text, self.size or canvas.theme.axis_label_size, self.weight, self.style
+                self.text, self.fontsize or canvas.theme.axis_label_size, self.weight, self.style
             )
             # Start the arrow at the edge of the text box, not inside it.
             cx = x0 + {"left": ext.width / 2, "center": 0.0, "right": -ext.width / 2}.get(

@@ -10,6 +10,7 @@ goes through one method, ``set``::
 
 from __future__ import annotations
 
+import itertools
 import math
 from array import array
 from collections.abc import Callable, Sequence
@@ -60,6 +61,8 @@ if TYPE_CHECKING:
     from .figure import Figure
 
 Color = ColorLike | None
+#: One color, or a list with one for each bar, row, level, ...
+Colors = Color | Sequence[ColorLike]
 Cmap = str | _colormaps.Colormap
 NormLike = _norms.Norm | str | None
 
@@ -79,7 +82,7 @@ class AxesBase:
         self._host: Any = None
         self._cycle = [0]  # colors used so far; twin axes share the counter
 
-    def _color(self, color: Color, alpha: float = 1.0) -> RGBA:
+    def _color(self, color: Any, alpha: float = 1.0) -> RGBA:
         """``color`` resolved against the theme, or the next palette color."""
         if color is None:
             palette = self.theme.palette
@@ -89,18 +92,29 @@ class AxesBase:
             c = self.theme.color(color)
         return with_alpha(c, alpha)
 
-    def _fills(self, name: str, color: Any, n: int, alpha: float) -> tuple[RGBA, bytes | None]:
-        """One color for all ``n`` items, or a list of colors, one per item.
+    def _ink(self, color: Color, alpha: float) -> RGBA | None:
+        """A text color; ``None`` leaves it to the theme."""
+        if color is None and alpha >= 1.0:
+            return None
+        return self._color(self.theme.text_color if color is None else color, alpha)
 
-        Returns the main color (for the legend) and the per-item RGBA bytes.
-        """
+    def _each(self, name: str, color: Any, n: int, items: str, alpha: float) -> list[RGBA] | None:
+        """The colors of ``n`` items if ``color`` is a list with one for each,
+        ``None`` if it is one color for all."""
         if color is None or isinstance(color, str) or is_number_color(color):
+            return None
+        colors = list(data.unwrap(color))
+        if len(colors) != n:
+            raise ValueError(f"{name}() got {len(colors)} colors for {n} {items}")
+        return [self._color(c, alpha) for c in colors]
+
+    def _fills(self, name: str, color: Any, n: int, alpha: float) -> tuple[RGBA, bytes | None]:
+        """The color of the bars (for the legend, that of the first) and, if
+        they differ, the RGBA bytes of each."""
+        each = self._each(name, color, n, "bars", alpha)
+        if each is None:
             return self._color(color, alpha), None
-        color = list(data.unwrap(color))
-        if len(color) != n:
-            raise ValueError(f"{name}() got {len(color)} colors for {n} bars")
-        rgba = [self._color(c, alpha) for c in color]
-        return rgba[0] if rgba else (0, 0, 0, 255), b"".join(bytes(c) for c in rgba)
+        return each[0] if each else (0, 0, 0, 255), b"".join(map(bytes, each))
 
     def _add(self, artist: Any, label: Any = None, zorder: float = 0.0) -> Any:
         artist.label = None if label is None else as_label(label)
@@ -352,7 +366,7 @@ class Axes(AxesBase):
         values: Any,
         edges: Any = None,
         *,
-        baseline: float | None = 0.0,
+        bottom: float | None = 0.0,
         fill: bool = False,
         color: Color = None,
         linewidth: float | None = None,
@@ -361,7 +375,7 @@ class Axes(AxesBase):
         zorder: float = 0.0,
     ) -> Artist:
         """A step outline over bins: ``values[i]`` spans ``edges[i]..edges[i+1]``.
-        With ``fill``, the area down to ``baseline`` is filled."""
+        With ``fill``, the area down to ``bottom`` is filled."""
         vals = data.column(values, "stairs(): values")
         edges = (
             array("d", range(len(vals) + 1))
@@ -373,16 +387,16 @@ class Axes(AxesBase):
                 f"stairs() needs len(edges) == len(values) + 1; got {len(edges)} and {len(vals)}"
             )
         px = [edges[0]]
-        py = [vals[0] if baseline is None else baseline]
+        py = [vals[0] if bottom is None else bottom]
         for i, v in enumerate(vals):
             px += [edges[i], edges[i + 1]]
             py += [v, v]
-        if baseline is not None:
+        if bottom is not None:
             px.append(edges[-1])
-            py.append(baseline)
+            py.append(bottom)
         col = self._color(color, alpha)
         if fill:
-            base = 0.0 if baseline is None else baseline
+            base = 0.0 if bottom is None else bottom
             art = Rects(
                 edges[:-1],
                 array("d", [base]) * len(vals),
@@ -407,12 +421,13 @@ class Axes(AxesBase):
         marker: str | None = "o",
         markersize: float | None = None,
         linewidth: float = 1.0,
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Group:
         """Vertical stems from ``bottom`` to each point, with a marker on top."""
         xs, ys = self._xy("stem", x, y)
-        col = self._color(color)
+        col = self._color(color, alpha)
         n = len(xs)
         stems = Segments(xs, array("d", [bottom]) * n, xs, ys, col, linewidth)
         parts: list[Artist] = [stems]
@@ -449,6 +464,7 @@ class Axes(AxesBase):
         linestyle: str = "none",
         linewidth: float = 1.0,
         capsize: float = 2.0,
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> ErrorBars:
@@ -473,7 +489,7 @@ class Axes(AxesBase):
                 ys,
                 err(xerr, "xerr"),
                 err(yerr, "yerr"),
-                self._color(color),
+                self._color(color, alpha),
                 float(linewidth),
                 check_linestyle(linestyle),
                 check_marker(marker),
@@ -493,8 +509,9 @@ class Axes(AxesBase):
         *,
         width: float = 0.6,
         bottom: Any = 0.0,
-        color: Color | Sequence[ColorLike] = None,
+        color: Colors = None,
         edgecolor: Color = None,
+        edgewidth: float = 0.75,
         hatch: str | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
@@ -518,7 +535,7 @@ class Axes(AxesBase):
                 data.f64([p + q for p, q in zip(b, h, strict=True)]),
                 fill,
                 None if edgecolor is None else self.theme.color(edgecolor),
-                0.75,
+                float(edgewidth),
                 hatch,
                 fills,
                 sticky_y=sorted(set(b)) if data.is_number(bottom) else [],
@@ -534,8 +551,9 @@ class Axes(AxesBase):
         *,
         height: float = 0.6,
         left: Any = 0.0,
-        color: Color | Sequence[ColorLike] = None,
+        color: Colors = None,
         edgecolor: Color = None,
+        edgewidth: float = 0.75,
         hatch: str | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
@@ -557,7 +575,7 @@ class Axes(AxesBase):
                 data.f64([v + hh for v in ys]),
                 fill,
                 None if edgecolor is None else self.theme.color(edgecolor),
-                0.75,
+                float(edgewidth),
                 hatch,
                 fills,
                 sticky_x=sorted(set(lft)) if data.is_number(left) else [],
@@ -667,18 +685,20 @@ class Axes(AxesBase):
         x: Any,
         *ys: Any,
         labels: Sequence[Label] | None = None,
-        colors: Sequence[ColorLike] | None = None,
+        color: Colors = None,
         alpha: float = 1.0,
         zorder: float = 0.0,
     ) -> list[Band]:
-        """Stacked areas, one per series in ``ys``."""
+        """Stacked areas, one per series in ``ys``. ``color`` may be a list with one
+        color per series."""
         xs = self._coords(x, "x", "stackplot(): x")
         base = array("d", [0.0]) * len(xs)
         out = []
+        colors = self._each("stackplot", color, len(ys), "series", alpha)
         for i, series in enumerate(ys):
             values = data.full(series, len(xs), f"stackplot(): series {i}")
             top = data.f64([b + v for b, v in zip(base, values, strict=True)])
-            col = self._color(colors[i] if colors else None, alpha)
+            col = colors[i] if colors else self._color(color, alpha)
             out.append(
                 self._add(
                     Band(xs, base, top, col, False, [0.0]), labels[i] if labels else None, zorder
@@ -690,7 +710,7 @@ class Axes(AxesBase):
     def _groups(self, name: str, values: Any, positions: Any, axis: str) -> tuple[list, list]:
         """The datasets of a box or violin plot and where they go: at
         ``positions``, else at their names, else at 0, 1, 2, ..."""
-        names, sets = data.datasets(values, f"{name}(): data")
+        names, sets = data.datasets(values, f"{name}(): values")
         if positions is None:
             positions = names if names is not None else range(len(sets))
         pos = list(self._coords(positions, axis, f"{name}(): positions"))
@@ -703,18 +723,19 @@ class Axes(AxesBase):
 
     def boxplot(
         self,
-        data_: Any,
+        values: Any,
         *,
         positions: Sequence[float] | Sequence[str] | None = None,
-        widths: float = 0.5,
+        width: float = 0.5,
         color: Color = None,
         whis: float = 1.5,
         showfliers: bool = True,
-        vertical: bool = True,
+        orientation: Literal["vertical", "horizontal"] = "vertical",
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> BoxPlot:
-        """Box-and-whisker plots, one per dataset. ``data_`` is a list of
+        """Box-and-whisker plots, one per dataset. ``values`` is a list of
         samples, a dict or data frame (its keys become categories on the axis),
         a 2-D array (one box per column) or one flat sample.
 
@@ -722,18 +743,22 @@ class Axes(AxesBase):
         ``positions`` says otherwise. Each gets a tick, so that
         ``set(xticklabels=[...])`` can name them later.
         """
-        pos, sets = self._groups("boxplot", data_, positions, "x" if vertical else "y")
+        vertical = orientation == "vertical"
+        pos, sets = self._groups("boxplot", values, positions, "x" if vertical else "y")
         stats = [data.boxstats(s, whis) for s in sets]
         return self._add(
-            BoxPlot(pos, stats, self._color(color), widths, showfliers, vertical), label, zorder
+            BoxPlot(pos, stats, self._color(color, alpha), width, showfliers, vertical),
+            label,
+            zorder,
         )
 
     def violinplot(
         self,
-        data_: Any,
+        values: Any,
         *,
         positions: Sequence[float] | Sequence[str] | None = None,
-        widths: float = 0.7,
+        width: float = 0.7,
+        orientation: Literal["vertical", "horizontal"] = "vertical",
         color: Color = None,
         bandwidth: float | None = None,
         points: int = 100,
@@ -741,9 +766,10 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Polygons:
-        """Kernel density outlines, one per dataset, each as wide as ``widths``
-        at its peak. ``data_`` and ``positions`` work as in `boxplot`."""
-        pos, sets = self._groups("violinplot", data_, positions, "x")
+        """Kernel density outlines, one per dataset, each as wide as ``width``
+        at its peak. ``values`` and ``positions`` work as in `boxplot`."""
+        vertical = orientation == "vertical"
+        pos, sets = self._groups("violinplot", values, positions, "x" if vertical else "y")
         col = self._color(color)
         xs, ys, counts = array("d"), array("d"), []
         for p, s in zip(pos, sets, strict=True):
@@ -752,15 +778,17 @@ class Axes(AxesBase):
                 continue
             lo, hi = min(vals), max(vals)
             if lo == hi:  # no spread: a flat line of the full width
-                grid, half = [lo, lo], [widths / 2] * 2
+                grid, half = [lo, lo], [width / 2] * 2
             else:
                 grid = [lo + (hi - lo) * i / (points - 1) for i in range(points)]
                 dens = _core.gaussian_kde(vals, grid, bandwidth or 0.0)
                 peak = max(dens) or 1.0
-                half = [widths / 2 * d / peak for d in dens]
+                half = [width / 2 * d / peak for d in dens]
             xs.extend([p - h for h in half] + [p + h for h in reversed(half)])
             ys.extend(grid + grid[::-1])
             counts.append(2 * len(grid))
+        if not vertical:
+            xs, ys = ys, xs
         return self._add(Polygons(xs, ys, counts, with_alpha(col, alpha), col, 1.0), label, zorder)
 
     def pie(
@@ -768,22 +796,24 @@ class Axes(AxesBase):
         sizes: Sequence[float],
         *,
         labels: Sequence[Label] | None = None,
-        colors: Sequence[ColorLike] | None = None,
+        color: Colors = None,
         startangle: float = 90.0,
         autopct: str | Callable[[float], str] | None = None,
         radius: float = 1.0,
         counterclock: bool = True,
+        alpha: float = 1.0,
+        zorder: float = 0.0,
     ) -> Polygons:
         """A pie chart. Turns the frame off and keeps the aspect equal.
-        ``labels`` name the wedges (and feed the legend); ``autopct`` (e.g.
-        ``"{:.0f}%"``) writes each wedge's percentage inside it."""
+        ``labels`` name the wedges (and feed the legend), ``color`` may be a list
+        with one color per wedge, and ``autopct`` (such as ``"{:.0f}%"``) writes each wedge's percentage inside it."""
         vals = list(data.column(sizes, "pie(): sizes"))
         for i, v in enumerate(vals):
             if not (math.isfinite(v) and v >= 0):
                 raise ValueError(f"pie(): sizes must be finite and not negative; sizes[{i}] is {v}")
-        for name, given in (("labels", labels), ("colors", colors)):
-            if given is not None and len(given) != len(vals):
-                raise ValueError(f"pie() got {len(given)} {name} for {len(vals)} sizes")
+        if labels is not None and len(labels) != len(vals):
+            raise ValueError(f"pie() got {len(labels)} labels for {len(vals)} sizes")
+        colors = self._each("pie", color, len(vals), "sizes", alpha)
         total = sum(vals) or 1.0
         xs, ys, counts, fills = array("d"), array("d"), [], bytearray()
         angle = math.radians(startangle)
@@ -798,7 +828,7 @@ class Axes(AxesBase):
                 xs.append(radius * math.cos(a))
                 ys.append(radius * math.sin(a))
             counts.append(n + 2)
-            col = self._color(colors[i] if colors else None)
+            col = colors[i] if colors else self._color(color, alpha)
             fills += bytes(col)
             mid = angle + sweep / 2
             if labels:
@@ -812,7 +842,9 @@ class Axes(AxesBase):
                         self.theme.tick_label_size,
                         ha=ha,
                         va="center",
-                    )
+                    ),
+                    None,
+                    zorder,
                 )
             if autopct:
                 pct = 100 * v / total
@@ -827,11 +859,15 @@ class Axes(AxesBase):
                         (255, 255, 255, 255) if dark else (0, 0, 0, 255),
                         ha="center",
                         va="center",
-                    )
+                    ),
+                    None,
+                    zorder,
                 )
             angle += sweep
         wedges = self._add(
-            Polygons(xs, ys, counts, None, self.theme.background, 1.0, fills=bytes(fills))
+            Polygons(xs, ys, counts, None, self.theme.background, 1.0, fills=bytes(fills)),
+            None,
+            zorder,
         )
         # One legend entry per wedge.
         for i, lbl in enumerate(labels or []):
@@ -941,26 +977,29 @@ class Axes(AxesBase):
         self,
         *args: Any,
         levels: int | Sequence[float] | None = None,
-        colors: Any = None,
+        color: Colors = None,
         cmap: Cmap | None = None,
         linewidth: float = 0.8,
         linestyle: str = "solid",
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> ContourSet:
         """Contour lines of ``Z`` (``contour(Z)`` or ``contour(x, y, Z)``).
-        ``levels`` is a count hint (levels land on round numbers) or the values."""
+        ``levels`` is a count hint (levels land on round numbers) or the values.
+        ``color`` is one color, or a list to go through level by level."""
         xc, yc, values, w, h = _mesh_args(args)
         lv = data.levels(values, levels, filled=False)
         cm = _colormaps.get(cmap or "viridis")
         nrm = _norms.Norm(min(lv), max(lv)) if lv else _norms.Norm(0.0, 1.0)
-        if colors is None and cmap is None:
-            line_colors = [self._color(None)] * len(lv)
-        elif colors is not None:
-            cs = [colors] if isinstance(colors, str) or _is_color_tuple(colors) else list(colors)
-            line_colors = [self.theme.color(cs[i % len(cs)]) for i in range(len(lv))]
+        if color is None and cmap is None:
+            line_colors = [self._color(None, alpha)] * len(lv)
+        elif color is not None:
+            one = isinstance(color, str) or is_number_color(color)
+            cycle = itertools.cycle([color] if one else data.unwrap(color))
+            line_colors = [self._color(next(cycle), alpha) for _ in lv]
         else:
-            line_colors = [cm(nrm(v)) for v in lv]
+            line_colors = [with_alpha(cm(nrm(v)), alpha) for v in lv]
         children: list[Artist] = []
         for li, closed, pts in _core.contour_lines(values, w, h, data.f64(lv)):
             px = [data.interp(xc, p[0]) for p in pts]
@@ -1022,6 +1061,7 @@ class Axes(AxesBase):
         norm: NormLike = None,
         vmin: float | None = None,
         vmax: float | None = None,
+        alpha: float = 1.0,
         zorder: float = 0.0,
     ) -> Image:
         """A 2D histogram shown as an image."""
@@ -1035,7 +1075,7 @@ class Axes(AxesBase):
         self.xaxis.margin = self.yaxis.margin = 0.0
         nrm = _norms.get(norm, vmin, vmax).autoscale(counts)
         return self._add(
-            Image(counts, nx, ny, (xlo, xhi, ylo, yhi), _colormaps.get(cmap), nrm, "lower"),
+            Image(counts, nx, ny, (xlo, xhi, ylo, yhi), _colormaps.get(cmap), nrm, "lower", alpha),
             None,
             zorder,
         )
@@ -1051,6 +1091,7 @@ class Axes(AxesBase):
         vmin: float | None = None,
         vmax: float | None = None,
         mincount: int = 1,
+        alpha: float = 1.0,
         zorder: float = 0.0,
     ) -> Polygons:
         """Hexagonal binning of points, colored by count."""
@@ -1061,7 +1102,7 @@ class Axes(AxesBase):
         counts = data.f64([c[2] for c in cells])
         cm = _colormaps.get(cmap)
         nrm = _norms.get(norm, vmin, vmax).autoscale(counts)
-        lut, code = nrm.lut(cm)
+        lut, code = nrm.lut(cm, alpha)
         fills = _core.map_colors(counts, lut, *nrm.limits, code)
         offsets = [
             (sx * math.cos(a), sy * math.sin(a) * 2 / 3)
@@ -1072,7 +1113,7 @@ class Axes(AxesBase):
             hx.extend(cx + ox for ox, _ in offsets)
             hy.extend(cy + oy for _, oy in offsets)
         poly = Polygons(hx, hy, [6] * len(cells), None, fills=fills)
-        _as_mappable(poly, cm, nrm, 1.0)
+        _as_mappable(poly, cm, nrm, alpha)
         return self._add(poly, None, zorder)
 
     def quiver(
@@ -1085,6 +1126,7 @@ class Axes(AxesBase):
         scale: float = 1.0,
         color: Color = None,
         linewidth: float = 1.0,
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Arrows:
@@ -1096,7 +1138,9 @@ class Axes(AxesBase):
         us = data.f64([s * scale for s in data.column(flat[2], "quiver(): u")])
         vs = data.f64([s * scale for s in data.column(flat[3], "quiver(): v")])
         data.same_length("quiver", x=xs, y=ys, u=us, v=vs)
-        return self._add(Arrows(xs, ys, us, vs, self._color(color), linewidth), label, zorder)
+        return self._add(
+            Arrows(xs, ys, us, vs, self._color(color, alpha), linewidth), label, zorder
+        )
 
     def streamplot(
         self,
@@ -1109,6 +1153,7 @@ class Axes(AxesBase):
         color: Color = None,
         linewidth: float = 1.0,
         arrows: bool = True,
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Group:
@@ -1119,7 +1164,7 @@ class Axes(AxesBase):
         vv, w2, h2 = data.grid(v, "v")
         if (w, h) != (w2, h2) or (len(xc), len(yc)) != (w, h):
             raise ValueError("streamplot() needs u and v of shape (len(y), len(x))")
-        col = self._color(color)
+        col = self._color(color, alpha)
         parts: list[Artist] = []
         heads = ([], [], [], [])
         for px, py in data.streamlines(xc, yc, data.rows(uu, w, h), data.rows(vv, w, h), density):
@@ -1160,6 +1205,7 @@ class Axes(AxesBase):
         color: Color = None,
         linewidth: float = 1.0,
         linestyle: str = "solid",
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Segments:
@@ -1172,7 +1218,7 @@ class Axes(AxesBase):
                 ys,
                 data.full(xmax, n, "hlines(): xmax"),
                 ys,
-                self._color(color),
+                self._color(color, alpha),
                 float(linewidth),
                 check_linestyle(linestyle),
             ),
@@ -1189,6 +1235,7 @@ class Axes(AxesBase):
         color: Color = None,
         linewidth: float = 1.0,
         linestyle: str = "solid",
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Segments:
@@ -1201,7 +1248,7 @@ class Axes(AxesBase):
                 data.full(ymin, n, "vlines(): ymin"),
                 xs,
                 data.full(ymax, n, "vlines(): ymax"),
-                self._color(color),
+                self._color(color, alpha),
                 float(linewidth),
                 check_linestyle(linestyle),
             ),
@@ -1214,27 +1261,37 @@ class Axes(AxesBase):
         positions: Sequence[Any],
         *,
         orientation: Literal["horizontal", "vertical"] = "horizontal",
-        lineoffsets: float = 1.0,
-        linelengths: float = 0.8,
-        colors: Any = None,
+        lineoffset: float = 1.0,
+        linelength: float = 0.8,
+        color: Colors = None,
         linewidth: float = 1.0,
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
-    ) -> Segments:
+    ) -> Segments | Group:
         """A raster of event times: row ``i`` of ``positions`` is drawn as ticks
-        at height ``i * lineoffsets``. A flat sequence is a single row."""
+        at height ``i * lineoffset``. A flat sequence is a single row.
+        ``color`` may be a list with one color per row."""
         along, lo, hi = array("d"), array("d"), array("d")
+        sizes = []
         for i, r in enumerate(data.rows_of(positions, "eventplot(): positions")):
             along.extend(r)
-            c = i * lineoffsets
-            lo.extend(array("d", [c - linelengths / 2]) * len(r))
-            hi.extend(array("d", [c + linelengths / 2]) * len(r))
-        col = self._color(colors)
-        if orientation == "horizontal":
-            art = Segments(along, lo, along, hi, col, float(linewidth))
-        else:
-            art = Segments(lo, along, hi, along, col, float(linewidth))
-        return self._add(art, label, zorder)
+            sizes.append(len(r))
+            c = i * lineoffset
+            lo.extend(array("d", [c - linelength / 2]) * len(r))
+            hi.extend(array("d", [c + linelength / 2]) * len(r))
+        ends = (along, lo, along, hi) if orientation == "horizontal" else (lo, along, hi, along)
+        colors = self._each("eventplot", color, len(sizes), "rows", alpha)
+        if not colors:
+            one = Segments(*ends, self._color(color if colors is None else None, alpha), linewidth)
+            return self._add(one, label, zorder)
+        rows: list[Artist] = []
+        i = 0
+        for n, c in zip(sizes, colors, strict=True):
+            x0, y0, x1, y1 = (e[i : i + n] for e in ends)
+            rows.append(Segments(x0, y0, x1, y1, c, linewidth))
+            i += n
+        return self._add(Group(rows, Key("line", colors[0], linewidth)), label, zorder)
 
     def axhline(
         self,
@@ -1245,11 +1302,12 @@ class Axes(AxesBase):
         color: Color = None,
         linewidth: float | None = None,
         linestyle: str = "solid",
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 1.0,
     ) -> RefLine:
         """A horizontal line across the axes at ``y`` (``xmin``/``xmax`` are axes fractions)."""
-        col = self.theme.spine_color if color is None else self.theme.color(color)
+        col = self._color(self.theme.spine_color if color is None else color, alpha)
         lw = self.theme.spine_width if linewidth is None else float(linewidth)
         return self._add(
             RefLine(float(y), False, xmin, xmax, col, lw, check_linestyle(linestyle)), label, zorder
@@ -1264,11 +1322,12 @@ class Axes(AxesBase):
         color: Color = None,
         linewidth: float | None = None,
         linestyle: str = "solid",
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 1.0,
     ) -> RefLine:
         """A vertical line across the axes at ``x`` (``ymin``/``ymax`` are axes fractions)."""
-        col = self.theme.spine_color if color is None else self.theme.color(color)
+        col = self._color(self.theme.spine_color if color is None else color, alpha)
         lw = self.theme.spine_width if linewidth is None else float(linewidth)
         return self._add(
             RefLine(float(x), True, ymin, ymax, col, lw, check_linestyle(linestyle)), label, zorder
@@ -1313,6 +1372,7 @@ class Axes(AxesBase):
         color: Color = None,
         linewidth: float | None = None,
         linestyle: str = "solid",
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 1.0,
     ) -> AxLine:
@@ -1320,7 +1380,7 @@ class Axes(AxesBase):
         if (xy2 is None) == (slope is None):
             raise ValueError("axline() needs exactly one of xy2 or slope")
         p2 = xy2 if xy2 is not None else (xy1[0] + 1.0, xy1[1] + float(slope))  # type: ignore[arg-type]
-        col = self.theme.spine_color if color is None else self.theme.color(color)
+        col = self._color(self.theme.spine_color if color is None else color, alpha)
         lw = self.theme.spine_width if linewidth is None else float(linewidth)
         return self._add(
             AxLine(
@@ -1338,16 +1398,16 @@ class Axes(AxesBase):
         self,
         xs: list[float],
         ys: list[float],
-        facecolor: Color,
+        color: Color,
         edgecolor: Color,
-        linewidth: float,
+        edgewidth: float,
         linestyle: str,
         hatch: str | None,
         alpha: float,
         label: Any,
         zorder: float,
     ) -> Polygons:
-        fill = None if facecolor == "none" else self._color(facecolor, alpha)
+        fill = None if color == "none" else self._color(color, alpha)
         edge = None if edgecolor in (None, "none") else self.theme.color(edgecolor)
         return self._add(
             Polygons(
@@ -1356,7 +1416,7 @@ class Axes(AxesBase):
                 [len(xs)],
                 fill,
                 edge,
-                linewidth,
+                edgewidth,
                 check_linestyle(linestyle),
                 hatch,
             ),
@@ -1368,22 +1428,22 @@ class Axes(AxesBase):
         self,
         points: Sequence[tuple[float, float]],
         *,
-        facecolor: Color = None,
+        color: Color = None,
         edgecolor: Color = None,
-        linewidth: float = 1.0,
+        edgewidth: float = 1.0,
         linestyle: str = "solid",
         hatch: str | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Polygons:
-        """A filled polygon through ``points``. Use ``facecolor="none"`` for an outline."""
+        """A filled polygon through ``points``. Use ``color="none"`` for an outline."""
         return self._shape(
             [p[0] for p in points],
             [p[1] for p in points],
-            facecolor,
+            color,
             edgecolor,
-            linewidth,
+            edgewidth,
             linestyle,
             hatch,
             alpha,
@@ -1440,11 +1500,12 @@ class Axes(AxesBase):
         *,
         color: Color = None,
         linewidth: float = 1.0,
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Arrows:
         """An arrow from ``(x, y)`` to ``(x + dx, y + dy)``."""
-        col = self.theme.text_color if color is None else self.theme.color(color)
+        col = self._color(self.theme.text_color if color is None else color, alpha)
         return self._add(
             Arrows(_one(x), _one(y), _one(dx), _one(dy), col, linewidth, 7.0, 3.0),
             label,
@@ -1463,7 +1524,7 @@ class Axes(AxesBase):
         loc: str | tuple[float, float] = "lower right",
         color: Color = None,
         linewidth: float = 1.5,
-        size: float | None = None,
+        fontsize: float | None = None,
         pad: float = 4.0,
         zorder: float = 3.0,
     ) -> ScaleBar:
@@ -1497,7 +1558,7 @@ class Axes(AxesBase):
                 loc if isinstance(loc, str) else (float(loc[0]), float(loc[1])),
                 None if color is None else self.theme.color(color),
                 float(linewidth),
-                size,
+                fontsize,
                 float(pad),
             ),
             None,
@@ -1513,7 +1574,7 @@ class Axes(AxesBase):
         y: float | None = None,
         color: Color = None,
         linewidth: float | None = None,
-        size: float | None = None,
+        fontsize: float | None = None,
         tip: float = 3.0,
         zorder: float = 2.0,
     ) -> Bracket:
@@ -1559,7 +1620,7 @@ class Axes(AxesBase):
                 headroom,
                 None if color is None else self.theme.color(color),
                 self.theme.spine_width if linewidth is None else float(linewidth),
-                size,
+                fontsize,
                 float(tip),
             ),
             None,
@@ -1572,15 +1633,16 @@ class Axes(AxesBase):
         self,
         x: float,
         y: float,
-        s: Label,
+        text: Label,
         *,
-        size: float | None = None,
+        fontsize: float | None = None,
         color: Color = None,
         weight: str = "normal",
         style: str = "normal",
         ha: HAlign = "left",
         va: VAlign = "baseline",
         rotation: float = 0.0,
+        alpha: float = 1.0,
         coords: Literal["data", "axes"] = "data",
         zorder: float = 2.0,
     ) -> Text:
@@ -1589,9 +1651,9 @@ class Axes(AxesBase):
             Text(
                 float(x),
                 float(y),
-                as_label(s),
-                size,
-                None if color is None else self.theme.color(color),
+                as_label(text),
+                fontsize,
+                self._ink(color, alpha),
                 weight,
                 style,
                 ha,
@@ -1605,15 +1667,16 @@ class Axes(AxesBase):
 
     def annotate(
         self,
-        s: Label,
+        text: Label,
         xy: tuple[float, float],
         xytext: tuple[float, float] | None = None,
         *,
         arrow: bool = True,
-        size: float | None = None,
+        fontsize: float | None = None,
         color: Color = None,
         ha: HAlign = "center",
         va: VAlign = "center",
+        alpha: float = 1.0,
         zorder: float = 2.0,
     ) -> Annotation:
         """Text at ``xytext`` with an arrow pointing at ``xy`` (both data coordinates)."""
@@ -1621,9 +1684,9 @@ class Axes(AxesBase):
         art = Annotation(
             float(tx),
             float(ty),
-            as_label(s),
-            size,
-            None if color is None else self.theme.color(color),
+            as_label(text),
+            fontsize,
+            self._ink(color, alpha),
             ha=ha,
             va=va,
             target=(float(xy[0]), float(xy[1])),
@@ -1912,10 +1975,6 @@ def _default_extent(w: int, h: int, origin: str) -> tuple[float, float, float, f
     if origin == "upper":
         return (-0.5, w - 0.5, h - 0.5, -0.5)
     return (-0.5, w - 0.5, -0.5, h - 0.5)
-
-
-def _is_color_tuple(c: Any) -> bool:
-    return isinstance(c, tuple) and len(c) in (3, 4) and all(isinstance(v, (int, float)) for v in c)
 
 
 def _flat(a: Any) -> Any:

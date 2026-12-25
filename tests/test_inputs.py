@@ -280,7 +280,7 @@ def test_whiskers_never_end_inside_the_box():
 
 def test_violins_skip_missing_values_and_show_groups_without_spread():
     fig, ax = pp.subplots()
-    ax.violinplot([[1.0, math.nan, 2.0, 3.0], [5.0], [4.0, 4.0]], widths=0.8, color=RED)
+    ax.violinplot([[1.0, math.nan, 2.0, 3.0], [5.0], [4.0, 4.0]], width=0.8, color=RED)
     violins = [box(ax, s) for s in marks(fig)]
     assert len(violins) == 3
     assert violins[0][1::2] == pytest.approx((1, 3), abs=0.02)

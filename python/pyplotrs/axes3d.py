@@ -417,9 +417,9 @@ class Axes3D(AxesBase):
 
     def surface(
         self,
-        X: Any,
-        Y: Any,
-        Z: Any,
+        x: Any,
+        y: Any,
+        z: Any,
         *,
         cmap: Cmap = "viridis",
         color: Color = None,
@@ -428,7 +428,7 @@ class Axes3D(AxesBase):
         zorder: float = 0.0,
     ) -> Mark3D:
         """A surface over a grid, colored by height through ``cmap`` (or one ``color``)."""
-        xs, ys, zs, nr, nc = _grid3(X, Y, Z)
+        xs, ys, zs, nr, nc = _grid3(x, y, z)
         cm = None if color is not None else _colormaps.get(cmap)
         col = self.theme.color(color) if color is not None else cm(0.5)  # type: ignore[misc]
         return self._add(
@@ -448,9 +448,9 @@ class Axes3D(AxesBase):
 
     def wireframe(
         self,
-        X: Any,
-        Y: Any,
-        Z: Any,
+        x: Any,
+        y: Any,
+        z: Any,
         *,
         color: Color = None,
         linewidth: float = 0.8,
@@ -459,7 +459,7 @@ class Axes3D(AxesBase):
         zorder: float = 0.0,
     ) -> Mark3D:
         """A grid drawn as lines along its rows and columns."""
-        xs, ys, zs, nr, nc = _grid3(X, Y, Z)
+        xs, ys, zs, nr, nc = _grid3(x, y, z)
         return self._add(
             Mark3D(
                 kind="wireframe",
@@ -514,17 +514,18 @@ class Axes3D(AxesBase):
         v: Any,
         w: Any,
         *,
-        length: float = 1.0,
+        scale: float = 1.0,
         color: Color = None,
         linewidth: float = 1.2,
+        alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Mark3D:
-        """Arrows from each point along ``(u, v, w) * length``."""
+        """Arrows from each point along ``(u, v, w) * scale``."""
         xs = data.column(x, "quiver(): x")
         n = len(xs)
         vec = tuple(
-            data.f64([length * s for s in data.full(c, n, f"quiver(): {k}")])
+            data.f64([scale * s for s in data.full(c, n, f"quiver(): {k}")])
             for k, c in (("u", u), ("v", v), ("w", w))
         )
         return self._mark(
@@ -534,7 +535,7 @@ class Axes3D(AxesBase):
             xs=xs,
             ys=y,
             zs=z,
-            color=self._color(color),
+            color=self._color(color, alpha),
             linewidth=float(linewidth),
             extra=vec,
         )
@@ -567,7 +568,7 @@ class Axes3D(AxesBase):
             self.azim = float(azim)
         return self
 
-    def limits(self) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+    def _limits(self) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
         """The ``(x, y, z)`` ranges shown."""
         spans: list[tuple[float, float] | None] = [None, None, None]
         for m in self._artists:
@@ -594,16 +595,16 @@ class Axes3D(AxesBase):
         return tuple(out)  # type: ignore[return-value]
 
     def get_xlim(self) -> tuple[float, float]:
-        return self.limits()[0]
+        return self._limits()[0]
 
     def get_ylim(self) -> tuple[float, float]:
-        return self.limits()[1]
+        return self._limits()[1]
 
     def get_zlim(self) -> tuple[float, float]:
-        return self.limits()[2]
+        return self._limits()[2]
 
     def _box(self) -> Box:
-        x, y, z = (tuple(sorted(r)) for r in self.limits())
+        x, y, z = (tuple(sorted(r)) for r in self._limits())
         return x, y, z  # type: ignore[return-value]
 
     # -- rendering --------------------------------------------------------------
@@ -629,7 +630,7 @@ class Axes3D(AxesBase):
         th = canvas.theme
         x, y, w, h = rect
         cam = Camera(self.elev, self.azim)
-        (x0, x1), (y0, y1), (z0, z1) = self.limits()
+        (x0, x1), (y0, y1), (z0, z1) = self._limits()
         bx0, bx1, by0, by1 = _core.cube_bounds(self.elev, self.azim)
         scale = min(w / ((bx1 - bx0) or 1), h / ((by1 - by0) or 1)) * CUBE_FILL
         ccx, ccy, scx, scy = x + w / 2, y + h / 2, (bx0 + bx1) / 2, (by0 + by1) / 2
@@ -792,7 +793,7 @@ class Axes3D(AxesBase):
 
     def _payload(self) -> dict[str, Any]:
         """This axes as JSON for the browser viewer, in unit-cube coordinates."""
-        (x0, x1), (y0, y1), (z0, z1) = self.limits()
+        (x0, x1), (y0, y1), (z0, z1) = self._limits()
         sx, sy, sz = (x1 - x0) or 1.0, (y1 - y0) or 1.0, (z1 - z0) or 1.0
 
         def unit(
