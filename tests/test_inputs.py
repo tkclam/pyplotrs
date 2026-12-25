@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 import pyplotrs as pp
-from pyplotrs import _data
+from pyplotrs import _data, scales
 
 from .drawn import box, data, marks, shapes, texts
 
@@ -489,3 +489,46 @@ def test_the_guide_marks_the_groups_it_names():
     assert [(b.x0, b.x1) for b in brackets] == [(0, 1), (0, 2)]
     assert list(boxes.positions) == [0, 1, 2]
     fig.to_bytes("svg")
+
+
+# -- one position ----------------------------------------------------------------
+
+DAYS = [dt.date(2026, 1, d) for d in (1, 5, 9)]
+
+
+@pytest.mark.parametrize("wrap", [list, lambda days: np.array(days, dtype="datetime64[D]")])
+def test_single_positions_take_dates(wrap):
+    days = wrap(DAYS)
+    _, ax = pp.subplots()
+    ax.line(days, [1, 2, 3])
+    n = [scales.date2num(d) for d in DAYS]
+    assert ax.axvline(days[1]).value == n[1]
+    assert ax.text(days[1], 2, "a").x == n[1]
+    note = ax.annotate("a", (days[0], 1), (days[2], 2))
+    assert (note.target, note.x) == ((n[0], 1.0), n[2])
+    assert list(ax.rectangle((days[0], 1), 2, 1).xs) == [n[0], n[0] + 2, n[0] + 2, n[0]]
+    ax.axvspan(days[0], days[1])
+    ax.axline((days[0], 1), (days[1], 2))
+    ax.arrow(days[0], 1, 1, 1)
+    ax.set(xlim=(days[0], days[2]), xticks=days, xbreak=(days[0], days[1]))
+    assert ax.get_xlim() == (n[0], n[2])
+    assert list(ax.get_xticks()) == n
+
+
+def test_single_positions_take_the_categories_that_are_there():
+    _, ax = pp.subplots()
+    ax.bar(["a", "b", "c"], [1, 2, 3])
+    assert ax.text("b", 2, "here").x == 1.0
+    ax.set(xlim=("a", "b"), xticks=["a", "c"])
+    assert ax.get_xlim() == (0.0, 1.0)
+    for call in (lambda: ax.text("z", 1, "a"), lambda: ax.axvline("z"), lambda: ax.set(xticks="z")):
+        with pytest.raises(
+            ValueError, match="'z' is not a category on the x axis; it has 'a', 'b'"
+        ):
+            call()
+    with pytest.raises(
+        ValueError, match="'z' is not a category on the y axis; plot the data first"
+    ):
+        ax.axhline("z")
+    with pytest.raises(TypeError, match="must be a number, a date or a category"):
+        ax.axhline(None)

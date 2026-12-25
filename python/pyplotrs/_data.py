@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import itertools
 import math
 import operator
@@ -11,11 +12,31 @@ from array import array
 from collections.abc import Iterator, Mapping, Sequence, Sized
 from decimal import Decimal
 from numbers import Real
-from typing import Any, TypeGuard
+from typing import Any, Protocol, TypeGuard
 
 from . import _core
 
 Array = Any  # array("d") or a float64 NumPy array: anything with a float64 buffer
+
+
+class ArrayLike(Protocol):
+    """An array or a column of any library: NumPy, pandas, polars, torch, ..."""
+
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[Any]: ...
+    def __array__(self, *args: Any, **kwargs: Any) -> Any: ...
+
+
+class Scalar(Protocol):
+    """A NumPy number or date."""
+
+    def item(self) -> Any: ...
+
+
+#: A position on an axis: a number, a date, or the name of a category.
+Coord = float | str | dt.date | Scalar
+Coords = Sequence[Coord] | ArrayLike
+Floats = Sequence[float] | ArrayLike
 
 UNIT_TO_PT = {"pt": 1.0, "in": 72.0, "cm": 72.0 / 2.54, "mm": 72.0 / 25.4}
 MIN_PAGE = 40.0  # points; no page this small on both sides holds a plot
@@ -231,7 +252,7 @@ def rows(values: Array, w: int, h: int) -> list[list[float]]:
     return [list(values[r * w : (r + 1) * w]) for r in range(h)]
 
 
-def figsize_points(figsize: tuple[float, float], units: str) -> tuple[float, float]:
+def figsize_points(figsize: Sequence[float], units: str) -> tuple[float, float]:
     try:
         k = UNIT_TO_PT[units]
     except KeyError:
@@ -379,7 +400,7 @@ def _lattice(lo: float, hi: float, n: int) -> list[float]:
     return [round(origin + k * step, places) for k in range(k0, k1 + 1)]
 
 
-def levels(values: Array, spec: int | Sequence[float] | None, *, filled: bool) -> list[float]:
+def levels(values: Array, spec: int | Floats | None, *, filled: bool) -> list[float]:
     """Contour levels. An int is a hint for how many; levels land on round
     numbers. Lines get the levels inside the data range; filled bands get the
     whole bracketing lattice as edges."""

@@ -456,11 +456,11 @@ class Strict:
                 raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
             raise AttributeError(no_attribute(type(self), name, self._HINTS))
 
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name[:1] != "_" and name not in self._ATTRIBUTES:
-            text = f"{type(self).__name__} has no attribute {name!r}"
-            if name in _settings(type(self)):
-                raise AttributeError(f"{text}; use set({name}=...)")
-            meant = suggest(name, sorted(self._ATTRIBUTES))
-            raise AttributeError(f"{text}; did you mean {meant!r}?" if meant else text)
-        object.__setattr__(self, name, value)
+        def __setattr__(self, name: str, value: Any) -> None:
+            if name[:1] != "_" and name not in self._ATTRIBUTES:
+                text = f"{type(self).__name__} has no attribute {name!r}"
+                if name in _settings(type(self)):
+                    raise AttributeError(f"{text}; use set({name}=...)")
+                meant = suggest(name, sorted(self._ATTRIBUTES))
+                raise AttributeError(f"{text}; did you mean {meant!r}?" if meant else text)
+            object.__setattr__(self, name, value)

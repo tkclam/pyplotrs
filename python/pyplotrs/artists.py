@@ -247,23 +247,25 @@ class Artist:
                 own[name] = check(name, value)
         own["_axes"] = axes
 
-    def __setattr__(self, name: str, value: Any) -> None:
-        if (
-            self._axes is not None
-            and name[:1] != "_"
-            and not isinstance(getattr(type(self), name, None), Shared)  # checked by the parts
-        ):
-            value = self._resolve(name, value)
-            if name == "alpha":
-                table = _fading(self.alpha, value)
-                object.__setattr__(self, name, value)
-                self._fade(table)
-            elif name == "color":
-                self._unmap()
-                if self._edge_follows:
-                    object.__setattr__(self, "edgecolor", value)
-                value = None if value is None else with_alpha(value, self.alpha)
-        object.__setattr__(self, name, value)
+    if not TYPE_CHECKING:  # so that a type checker still finds a typo
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            if (
+                self._axes is not None
+                and name[:1] != "_"
+                and not isinstance(getattr(type(self), name, None), Shared)  # checked by the parts
+            ):
+                value = self._resolve(name, value)
+                if name == "alpha":
+                    table = _fading(self.alpha, value)
+                    object.__setattr__(self, name, value)
+                    self._fade(table)
+                elif name == "color":
+                    self._unmap()
+                    if self._edge_follows:
+                        object.__setattr__(self, "edgecolor", value)
+                    value = None if value is None else with_alpha(value, self.alpha)
+            object.__setattr__(self, name, value)
 
     def _resolve(self, name: str, value: Any) -> Any:
         """``value`` as the attribute ``name`` holds it."""

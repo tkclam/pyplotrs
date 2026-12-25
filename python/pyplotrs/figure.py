@@ -8,6 +8,9 @@ Sizes are in points by default, so a figure can be planned against its type
 size; the 250 x 200 pt default is one journal column wide.
 """
 
+# pyright: reportOverlappingOverload=false
+# (`subplots` returns one axes, a list or a grid, and an ``int`` may be 1)
+
 from __future__ import annotations
 
 import html
@@ -15,7 +18,7 @@ import math
 import os
 import textwrap
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload
 
 from . import _check, _data, _frame, _hints, _legend
 from ._canvas import Canvas
@@ -25,6 +28,7 @@ from .axes import Axes, AxesBase
 from .colors import to_hex
 from .text import Label, as_label, plain
 from .theme import Theme, resolve
+from .ticker import FormatterLike
 
 if TYPE_CHECKING:
     from .axes3d import Axes3D
@@ -43,6 +47,8 @@ SMALL_PLOT = 40.0  # the smallest plot worth suggesting
 INLINE_DPI = 150.0
 
 Projection = Literal["3d", "polar"] | None
+Units = Literal["pt", "in", "cm", "mm"]
+Size = tuple[float, float] | list[float]
 Share = bool | Literal["all", "row", "col", "none"]
 Span = tuple[int, int, int, int]  # row, col, rowspan, colspan
 
@@ -73,14 +79,14 @@ class Figure(_hints.Strict):
 
     def __init__(
         self,
-        figsize: tuple[float, float] = DEFAULT_FIGSIZE,
+        figsize: Size = DEFAULT_FIGSIZE,
         *,
-        units: str = "pt",
+        units: Units = "pt",
         theme: Theme | str | None = None,
         nrows: int = 1,
         ncols: int = 1,
-        width_ratios: Sequence[float] | None = None,
-        height_ratios: Sequence[float] | None = None,
+        width_ratios: _data.Floats | None = None,
+        height_ratios: _data.Floats | None = None,
         sharex: Share = False,
         sharey: Share = False,
     ) -> None:
@@ -198,8 +204,8 @@ class Figure(_hints.Strict):
         label: Label | None = None,
         orientation: Literal["vertical", "horizontal"] = "vertical",
         shrink: float = 1.0,
-        ticks: Sequence[float] | None = None,
-        formatter: Any = None,
+        ticks: _data.Floats | None = None,
+        formatter: FormatterLike | None = None,
     ) -> None:
         """A colorbar for a colormapped mark (from ``imshow``, ``scatter(c=...)``,
         ``contourf``, ...), beside or below the axes holding it."""
@@ -541,7 +547,7 @@ def _share(name: str, value: Share) -> bool | Literal["row", "col"]:
     return {"all": True, "none": False}.get(value, value)  # type: ignore[call-overload,return-value]
 
 
-def _ratios(ratios: Sequence[float] | None, n: int, name: str) -> list[float]:
+def _ratios(ratios: _data.Floats | None, n: int, name: str) -> list[float]:
     if ratios is None:
         return [1.0] * n
     out = [float(r) for r in ratios]
@@ -570,14 +576,14 @@ def _wrap(canvas: Canvas, s: Label, width: float, size: float, weight: str) -> l
 
 @_hints.explain
 def figure(
-    figsize: tuple[float, float] = DEFAULT_FIGSIZE,
+    figsize: Size = DEFAULT_FIGSIZE,
     *,
     nrows: int = 1,
     ncols: int = 1,
-    units: str = "pt",
+    units: Units = "pt",
     theme: Theme | str | None = None,
-    width_ratios: Sequence[float] | None = None,
-    height_ratios: Sequence[float] | None = None,
+    width_ratios: _data.Floats | None = None,
+    height_ratios: _data.Floats | None = None,
     sharex: Share = False,
     sharey: Share = False,
 ) -> Figure:
@@ -595,62 +601,86 @@ def figure(
     )
 
 
+class _Options(TypedDict, total=False):
+    """The options of `subplots` that do not change what it returns."""
+
+    figsize: Size
+    units: Units
+    theme: Theme | str | None
+    sharex: Share
+    sharey: Share
+    width_ratios: _data.Floats | None
+    height_ratios: _data.Floats | None
+
+
 @overload
 def subplots(
     nrows: Literal[1] = 1,
     ncols: Literal[1] = 1,
     *,
-    figsize: tuple[float, float] = ...,
-    units: str = ...,
-    theme: Theme | str | None = ...,
     projection: None = None,
-    sharex: Share = ...,
-    sharey: Share = ...,
-    width_ratios: Sequence[float] | None = ...,
-    height_ratios: Sequence[float] | None = ...,
+    **options: Unpack[_Options],
 ) -> tuple[Figure, Axes]: ...
 @overload
 def subplots(
+    nrows: Literal[1] = 1, ncols: int = 1, *, projection: None = None, **options: Unpack[_Options]
+) -> tuple[Figure, list[Axes]]: ...
+@overload
+def subplots(
+    nrows: int = 1, ncols: Literal[1] = 1, *, projection: None = None, **options: Unpack[_Options]
+) -> tuple[Figure, list[Axes]]: ...
+@overload
+def subplots(
+    nrows: int = 1, ncols: int = 1, *, projection: None = None, **options: Unpack[_Options]
+) -> tuple[Figure, list[list[Axes]]]: ...
+@overload
+def subplots(
     nrows: Literal[1] = 1,
     ncols: Literal[1] = 1,
     *,
-    figsize: tuple[float, float] = ...,
-    units: str = ...,
-    theme: Theme | str | None = ...,
     projection: Literal["3d"],
-    sharex: Share = ...,
-    sharey: Share = ...,
-    width_ratios: Sequence[float] | None = ...,
-    height_ratios: Sequence[float] | None = ...,
+    **options: Unpack[_Options],
 ) -> tuple[Figure, Axes3D]: ...
 @overload
 def subplots(
+    nrows: Literal[1] = 1, ncols: int = 1, *, projection: Literal["3d"], **options: Unpack[_Options]
+) -> tuple[Figure, list[Axes3D]]: ...
+@overload
+def subplots(
+    nrows: int = 1, ncols: Literal[1] = 1, *, projection: Literal["3d"], **options: Unpack[_Options]
+) -> tuple[Figure, list[Axes3D]]: ...
+@overload
+def subplots(
+    nrows: int = 1, ncols: int = 1, *, projection: Literal["3d"], **options: Unpack[_Options]
+) -> tuple[Figure, list[list[Axes3D]]]: ...
+@overload
+def subplots(
     nrows: Literal[1] = 1,
     ncols: Literal[1] = 1,
     *,
-    figsize: tuple[float, float] = ...,
-    units: str = ...,
-    theme: Theme | str | None = ...,
     projection: Literal["polar"],
-    sharex: Share = ...,
-    sharey: Share = ...,
-    width_ratios: Sequence[float] | None = ...,
-    height_ratios: Sequence[float] | None = ...,
+    **options: Unpack[_Options],
 ) -> tuple[Figure, PolarAxes]: ...
 @overload
 def subplots(
-    nrows: int = 1,
+    nrows: Literal[1] = 1,
     ncols: int = 1,
     *,
-    figsize: tuple[float, float] = ...,
-    units: str = ...,
-    theme: Theme | str | None = ...,
-    projection: Projection = None,
-    sharex: Share = ...,
-    sharey: Share = ...,
-    width_ratios: Sequence[float] | None = ...,
-    height_ratios: Sequence[float] | None = ...,
-) -> tuple[Figure, Any]: ...
+    projection: Literal["polar"],
+    **options: Unpack[_Options],
+) -> tuple[Figure, list[PolarAxes]]: ...
+@overload
+def subplots(
+    nrows: int = 1,
+    ncols: Literal[1] = 1,
+    *,
+    projection: Literal["polar"],
+    **options: Unpack[_Options],
+) -> tuple[Figure, list[PolarAxes]]: ...
+@overload
+def subplots(
+    nrows: int = 1, ncols: int = 1, *, projection: Literal["polar"], **options: Unpack[_Options]
+) -> tuple[Figure, list[list[PolarAxes]]]: ...
 
 
 @_hints.explain
@@ -658,14 +688,14 @@ def subplots(
     nrows: int = 1,
     ncols: int = 1,
     *,
-    figsize: tuple[float, float] = DEFAULT_FIGSIZE,
-    units: str = "pt",
+    figsize: Size = DEFAULT_FIGSIZE,
+    units: Units = "pt",
     theme: Theme | str | None = None,
     projection: Projection = None,
     sharex: Share = False,
     sharey: Share = False,
-    width_ratios: Sequence[float] | None = None,
-    height_ratios: Sequence[float] | None = None,
+    width_ratios: _data.Floats | None = None,
+    height_ratios: _data.Floats | None = None,
 ) -> tuple[Figure, Any]:
     """A figure with an ``nrows`` x ``ncols`` grid of axes.
 
@@ -693,15 +723,39 @@ def subplots(
     return fig, grid
 
 
+@overload
+def subplot_mosaic(
+    layout: str | Sequence[Sequence[str]],
+    *,
+    figsize: Size = ...,
+    units: Units = ...,
+    theme: Theme | str | None = ...,
+    width_ratios: _data.Floats | None = ...,
+    height_ratios: _data.Floats | None = ...,
+    projection: None = None,
+) -> tuple[Figure, dict[str, Axes]]: ...
+@overload
+def subplot_mosaic(
+    layout: str | Sequence[Sequence[str]],
+    *,
+    figsize: Size = ...,
+    units: Units = ...,
+    theme: Theme | str | None = ...,
+    width_ratios: _data.Floats | None = ...,
+    height_ratios: _data.Floats | None = ...,
+    projection: dict[str, Projection],
+) -> tuple[Figure, dict[str, Any]]: ...
+
+
 @_hints.explain
 def subplot_mosaic(
     layout: str | Sequence[Sequence[str]],
     *,
-    figsize: tuple[float, float] = DEFAULT_FIGSIZE,
-    units: str = "pt",
+    figsize: Size = DEFAULT_FIGSIZE,
+    units: Units = "pt",
     theme: Theme | str | None = None,
-    width_ratios: Sequence[float] | None = None,
-    height_ratios: Sequence[float] | None = None,
+    width_ratios: _data.Floats | None = None,
+    height_ratios: _data.Floats | None = None,
     projection: dict[str, Projection] | None = None,
 ) -> tuple[Figure, dict[str, Any]]:
     """Axes laid out by name. Each letter names an axes; repeat it to span

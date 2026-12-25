@@ -16,8 +16,7 @@ import math
 from array import array
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from numbers import Real
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack
 
 from . import _check, _core, _hints
 from . import _data as data
@@ -66,11 +65,63 @@ if TYPE_CHECKING:
 
 Color = ColorLike | None
 #: One color, or a list with one for each bar, row, level, ...
-Colors = Color | Sequence[ColorLike]
+Colors = Color | Sequence[ColorLike] | data.ArrayLike
 Cmap = str | _colormaps.Colormap
 NormLike = _norms.Norm | str | None
 
+Limits = (
+    tuple[data.Coord | None, data.Coord | None] | list[data.Coord | None] | data.ArrayLike | None
+)
+Breaks = tuple[data.Coord, data.Coord] | Sequence[tuple[data.Coord, data.Coord]] | None
+Point = tuple[data.Coord, data.Coord] | list[data.Coord] | data.ArrayLike
+ScaleLike = _scales.Scale | Literal["linear", "log", "symlog", "logit", "date"]
+LegendLoc = Literal[
+    "best",
+    "upper right",
+    "upper left",
+    "lower left",
+    "lower right",
+    "upper center",
+    "lower center",
+    "center left",
+    "center right",
+    "center",
+]
+Corner = Literal["lower right", "lower left", "upper right", "upper left"]
+
 _UNSET: Any = object()
+
+
+class LineOptions(TypedDict, total=False):
+    """The options `Axes.step` shares with `Axes.line`."""
+
+    c: Any
+    color: Color
+    linewidth: float | None
+    linestyle: str
+    marker: str | None
+    markersize: float | None
+    cmap: Cmap
+    norm: NormLike
+    vmin: float | None
+    vmax: float | None
+    alpha: float
+    simplify: bool
+    label: Label | None
+    zorder: float
+
+
+class ShapeOptions(TypedDict, total=False):
+    """The options rectangles, ellipses and circles share with `Axes.polygon`."""
+
+    color: Color
+    edgecolor: Color
+    edgewidth: float
+    linestyle: str
+    hatch: str | None
+    alpha: float
+    label: Label | None
+    zorder: float
 
 
 @_hints.explained
@@ -143,7 +194,7 @@ class AxesBase(_hints.Strict):
 
     def legend(
         self,
-        loc: str = "best",
+        loc: LegendLoc = "best",
         *,
         ncols: int = 1,
         title: Label | None = None,
@@ -228,6 +279,27 @@ class Axes(AxesBase):
             known = {v: math.nan if _is_missing(v) else cat.position(v) for v in dict.fromkeys(seq)}
             return array("d", [known[v] for v in seq])
         return data.column(seq, what)
+
+    def _at(self, which: str, name: str, value: Any) -> float:
+        """One position on an axis: a number, a date, or a category that is there."""
+        if data.is_number(value):
+            return float(value)
+        if isinstance(value, str):
+            scale = self.xaxis.scale if which == "x" else self.yaxis.scale
+            known = scale.categories if isinstance(scale, _scales.Categorical) else []
+            if value not in known:
+                there = f"it has {_check.one_of(known)}" if known else "plot the data first"
+                raise ValueError(
+                    f"{name}: {value!r} is not a category on the {which} axis; {there}"
+                )
+        elif not _scales.is_datetime(value):
+            raise TypeError(f"{name} must be a number, a date or a category, got {value!r}")
+        return self._coords([value], which, name)[0]
+
+    def _point(self, mark: str, xy: Any) -> tuple[float, float]:
+        if isinstance(xy, str) or not hasattr(xy, "__len__") or len(xy) != 2:
+            raise TypeError(f"{mark}() needs points as (x, y), got {xy!r}")
+        return self._at("x", f"{mark}(): x", xy[0]), self._at("y", f"{mark}(): y", xy[1])
 
     def _xy(self, mark: str, x: Any, y: Any) -> tuple[Any, Any]:
         if y is None:
@@ -352,7 +424,12 @@ class Axes(AxesBase):
         )
 
     def step(
-        self, x: Any, y: Any, *, where: Literal["pre", "post", "mid"] = "pre", **kwargs: Any
+        self,
+        x: Any,
+        y: Any,
+        *,
+        where: Literal["pre", "post", "mid"] = "pre",
+        **kwargs: Unpack[LineOptions],
     ) -> Line:
         """A staircase line; ``where`` says where the step happens between points."""
         xs, ys = self._xy("step", x, y)
@@ -590,7 +667,7 @@ class Axes(AxesBase):
     def hist(
         self,
         values: Any,
-        bins: int | Sequence[float] = 10,
+        bins: int | data.Floats = 10,
         *,
         range: Range | None = None,
         density: bool = False,
@@ -740,7 +817,7 @@ class Axes(AxesBase):
         self,
         values: Any,
         *,
-        positions: Sequence[float] | Sequence[str] | None = None,
+        positions: data.Coords | None = None,
         width: float = 0.5,
         color: Color = None,
         whis: float = 1.5,
@@ -772,7 +849,7 @@ class Axes(AxesBase):
         self,
         values: Any,
         *,
-        positions: Sequence[float] | Sequence[str] | None = None,
+        positions: data.Coords | None = None,
         width: float = 0.7,
         orientation: Literal["vertical", "horizontal"] = "vertical",
         color: Color = None,
@@ -814,7 +891,7 @@ class Axes(AxesBase):
 
     def pie(
         self,
-        sizes: Sequence[float],
+        sizes: data.Floats,
         *,
         labels: Sequence[Label] | None = None,
         color: Colors = None,
@@ -917,11 +994,12 @@ class Axes(AxesBase):
         aspect: Literal["equal", "auto"] = "equal",
         alpha: float = 1.0,
         zorder: float = 0.0,
-    ) -> Image | RGBImage:
+    ) -> Image:
         """An image of a 2D array, colormapped; or an RGB(A) image from an
         ``(h, w, 3|4)`` array of 0-255 integers or 0-1 floats.
 
         By default pixel centers sit on integer coordinates and row 0 is at the top.
+        The mark of an RGB image has no ``values``, ``cmap`` or ``norm``.
         """
         rgb = _rgb_image(z)
         if rgb is not None:
@@ -1004,7 +1082,7 @@ class Axes(AxesBase):
     def contour(
         self,
         *args: Any,
-        levels: int | Sequence[float] | None = None,
+        levels: int | data.Floats | None = None,
         color: Colors = None,
         cmap: Cmap | None = None,
         linewidth: float = 0.8,
@@ -1057,7 +1135,7 @@ class Axes(AxesBase):
     def contourf(
         self,
         *args: Any,
-        levels: int | Sequence[float] | None = None,
+        levels: int | data.Floats | None = None,
         cmap: Cmap = "viridis",
         alpha: float = 1.0,
         upsample: int = 8,
@@ -1292,7 +1370,7 @@ class Axes(AxesBase):
 
     def eventplot(
         self,
-        positions: Sequence[Any],
+        positions: Any,
         *,
         orientation: Literal["horizontal", "vertical"] = "horizontal",
         lineoffset: float = 1.0,
@@ -1329,7 +1407,7 @@ class Axes(AxesBase):
 
     def axhline(
         self,
-        y: float = 0.0,
+        y: data.Coord = 0.0,
         *,
         xmin: float = 0.0,
         xmax: float = 1.0,
@@ -1344,12 +1422,15 @@ class Axes(AxesBase):
         col = self._color(self.theme.spine_color if color is None else color, alpha)
         lw = self.theme.spine_width if linewidth is None else linewidth
         return self._add(
-            RefLine(float(y), False, xmin, xmax, col, lw, linestyle), label, zorder, alpha
+            RefLine(self._at("y", "axhline(): y", y), False, xmin, xmax, col, lw, linestyle),
+            label,
+            zorder,
+            alpha,
         )
 
     def axvline(
         self,
-        x: float = 0.0,
+        x: data.Coord = 0.0,
         *,
         ymin: float = 0.0,
         ymax: float = 1.0,
@@ -1364,13 +1445,16 @@ class Axes(AxesBase):
         col = self._color(self.theme.spine_color if color is None else color, alpha)
         lw = self.theme.spine_width if linewidth is None else linewidth
         return self._add(
-            RefLine(float(x), True, ymin, ymax, col, lw, linestyle), label, zorder, alpha
+            RefLine(self._at("x", "axvline(): x", x), True, ymin, ymax, col, lw, linestyle),
+            label,
+            zorder,
+            alpha,
         )
 
     def axhspan(
         self,
-        ymin: float,
-        ymax: float,
+        ymin: data.Coord,
+        ymax: data.Coord,
         *,
         color: Color = "gray",
         alpha: float = 0.2,
@@ -1378,8 +1462,9 @@ class Axes(AxesBase):
         zorder: float = -1.0,
     ) -> SpanBand:
         """Shade the horizontal band between ``ymin`` and ``ymax``."""
+        lo, hi = (self._at("y", "axhspan(): y", y) for y in (ymin, ymax))
         return self._add(
-            SpanBand(float(ymin), float(ymax), False, self._color(color, alpha)),
+            SpanBand(lo, hi, False, self._color(color, alpha)),
             label,
             zorder,
             alpha,
@@ -1387,8 +1472,8 @@ class Axes(AxesBase):
 
     def axvspan(
         self,
-        xmin: float,
-        xmax: float,
+        xmin: data.Coord,
+        xmax: data.Coord,
         *,
         color: Color = "gray",
         alpha: float = 0.2,
@@ -1396,8 +1481,9 @@ class Axes(AxesBase):
         zorder: float = -1.0,
     ) -> SpanBand:
         """Shade the vertical band between ``xmin`` and ``xmax``."""
+        lo, hi = (self._at("x", "axvspan(): x", x) for x in (xmin, xmax))
         return self._add(
-            SpanBand(float(xmin), float(xmax), True, self._color(color, alpha)),
+            SpanBand(lo, hi, True, self._color(color, alpha)),
             label,
             zorder,
             alpha,
@@ -1405,8 +1491,8 @@ class Axes(AxesBase):
 
     def axline(
         self,
-        xy1: tuple[float, float],
-        xy2: tuple[float, float] | None = None,
+        xy1: Point,
+        xy2: Point | None = None,
         *,
         slope: float | None = None,
         color: Color = None,
@@ -1419,13 +1505,14 @@ class Axes(AxesBase):
         """An infinite line through ``xy1`` and ``xy2``, or through ``xy1`` with ``slope``."""
         if (xy2 is None) == (slope is None):
             raise ValueError("axline() needs exactly one of xy2 or slope")
-        p2 = xy2 if xy2 is not None else (xy1[0] + 1.0, xy1[1] + float(slope))  # type: ignore[arg-type]
+        x, y = self._point("axline", xy1)
+        x2, y2 = (x + 1.0, y + float(slope or 0.0)) if xy2 is None else self._point("axline", xy2)
         col = self._color(self.theme.spine_color if color is None else color, alpha)
         lw = self.theme.spine_width if linewidth is None else linewidth
         return self._add(
             AxLine(
-                (float(xy1[0]), float(xy1[1])),
-                (float(p2[0]), float(p2[1])),
+                (x, y),
+                (x2, y2),
                 col,
                 lw,
                 linestyle,
@@ -1437,8 +1524,8 @@ class Axes(AxesBase):
 
     def _shape(
         self,
-        xs: list[float],
-        ys: list[float],
+        xs: Any,
+        ys: Any,
         color: Color,
         edgecolor: Color,
         edgewidth: float,
@@ -1452,8 +1539,8 @@ class Axes(AxesBase):
         edge = None if edgecolor in (None, "none") else self.theme.color(edgecolor)
         return self._add(
             Polygons(
-                data.f64(xs),
-                data.f64(ys),
+                xs,
+                ys,
                 [len(xs)],
                 fill,
                 edge,
@@ -1467,7 +1554,7 @@ class Axes(AxesBase):
 
     def polygon(
         self,
-        points: Sequence[tuple[float, float]],
+        points: Sequence[Point] | data.ArrayLike,
         *,
         color: Color = None,
         edgecolor: Color = None,
@@ -1480,8 +1567,8 @@ class Axes(AxesBase):
     ) -> Polygons:
         """A filled polygon through ``points``. Use ``color="none"`` for an outline."""
         return self._shape(
-            [p[0] for p in points],
-            [p[1] for p in points],
+            self._coords([x for x, _ in points], "x", "polygon(): x"),
+            self._coords([y for _, y in points], "y", "polygon(): y"),
             color,
             edgecolor,
             edgewidth,
@@ -1494,48 +1581,50 @@ class Axes(AxesBase):
 
     def rectangle(
         self,
-        xy: tuple[float, float],
+        xy: Point,
         width: float,
         height: float,
         *,
         angle: float = 0.0,
-        **kwargs: Any,
+        **kwargs: Unpack[ShapeOptions],
     ) -> Polygons:
         """A rectangle with corner ``xy``, rotated ``angle`` degrees about it."""
+        x, y = self._point("rectangle", xy)
         a = math.radians(angle)
         c, s = math.cos(a), math.sin(a)
         corners = [(0, 0), (width, 0), (width, height), (0, height)]
         return self.polygon(
-            [(xy[0] + px * c - py * s, xy[1] + px * s + py * c) for px, py in corners], **kwargs
+            [(x + px * c - py * s, y + px * s + py * c) for px, py in corners], **kwargs
         )
 
     def ellipse(
         self,
-        xy: tuple[float, float],
+        xy: Point,
         width: float,
         height: float,
         *,
         angle: float = 0.0,
-        **kwargs: Any,
+        **kwargs: Unpack[ShapeOptions],
     ) -> Polygons:
         """An ellipse centered on ``xy``."""
+        x, y = self._point("ellipse", xy)
         a = math.radians(angle)
         c, s = math.cos(a), math.sin(a)
         pts = []
         for k in range(96):
             t = 2 * math.pi * k / 96
             ex, ey = width / 2 * math.cos(t), height / 2 * math.sin(t)
-            pts.append((xy[0] + ex * c - ey * s, xy[1] + ex * s + ey * c))
+            pts.append((x + ex * c - ey * s, y + ex * s + ey * c))
         return self.polygon(pts, **kwargs)
 
-    def circle(self, xy: tuple[float, float], radius: float, **kwargs: Any) -> Polygons:
+    def circle(self, xy: Point, radius: float, **kwargs: Unpack[ShapeOptions]) -> Polygons:
         """A circle in data units (round on screen only with ``aspect="equal"``)."""
         return self.ellipse(xy, 2 * radius, 2 * radius, **kwargs)
 
     def arrow(
         self,
-        x: float,
-        y: float,
+        x: data.Coord,
+        y: data.Coord,
         dx: float,
         dy: float,
         *,
@@ -1547,6 +1636,7 @@ class Axes(AxesBase):
     ) -> Arrows:
         """An arrow from ``(x, y)`` to ``(x + dx, y + dy)``."""
         col = self._color(self.theme.text_color if color is None else color, alpha)
+        x, y = self._point("arrow", (x, y))
         return self._add(
             Arrows(_one(x), _one(y), _one(dx), _one(dy), col, linewidth, 7.0, 3.0),
             label,
@@ -1563,7 +1653,7 @@ class Axes(AxesBase):
         *,
         xlabel: Label | None = None,
         ylabel: Label | None = None,
-        loc: str | tuple[float, float] = "lower right",
+        loc: Corner | tuple[float, float] = "lower right",
         color: Color = None,
         linewidth: float = 1.5,
         fontsize: float | None = None,
@@ -1609,8 +1699,8 @@ class Axes(AxesBase):
 
     def bracket(
         self,
-        x0: Any,
-        x1: Any,
+        x0: data.Coord,
+        x1: data.Coord,
         text: Label | float = "*",
         *,
         y: float | None = None,
@@ -1634,13 +1724,7 @@ class Axes(AxesBase):
         after another stack without overlapping. Add it after the data.
         ``tip`` is the length of the end ticks in points.
         """
-        axis = self.xaxis.scale
-        for v in (x0, x1):
-            known = axis.categories if isinstance(axis, _scales.Categorical) else []
-            if isinstance(v, str) and v not in known:
-                there = f"it has {_check.one_of(known)}" if known else "add brackets after the data"
-                raise ValueError(f"bracket(): {v!r} is not a category on the x axis; {there}")
-        a, b = (float(self._coords([v], "x")[0]) for v in (x0, x1))
+        a, b = (self._at("x", "bracket()", v) for v in (x0, x1))
         label = stars(float(text)) if data.is_number(text) else as_label(text)  # type: ignore[arg-type]
         scale = self.yaxis.scale
         yr = None
@@ -1679,8 +1763,8 @@ class Axes(AxesBase):
 
     def text(
         self,
-        x: float,
-        y: float,
+        x: data.Coord,
+        y: data.Coord,
         text: Label,
         *,
         fontsize: float | None = None,
@@ -1695,10 +1779,10 @@ class Axes(AxesBase):
         zorder: float = 2.0,
     ) -> Text:
         """Text at ``(x, y)``: data coordinates, or plot-area fractions with ``coords="axes"``."""
+        at = self._point("text", (x, y)) if coords == "data" else (float(x), float(y))  # type: ignore[arg-type]
         return self._add(
             Text(
-                float(x),
-                float(y),
+                *at,
                 as_label(text),
                 fontsize,
                 self._ink(color, alpha),
@@ -1717,8 +1801,8 @@ class Axes(AxesBase):
     def annotate(
         self,
         text: Label,
-        xy: tuple[float, float],
-        xytext: tuple[float, float] | None = None,
+        xy: Point,
+        xytext: Point | None = None,
         *,
         arrow: bool = True,
         fontsize: float | None = None,
@@ -1729,16 +1813,15 @@ class Axes(AxesBase):
         zorder: float = 2.0,
     ) -> Annotation:
         """Text at ``xytext`` with an arrow pointing at ``xy`` (both data coordinates)."""
-        tx, ty = xytext if xytext is not None else xy
+        target = self._point("annotate", xy)
         art = Annotation(
-            float(tx),
-            float(ty),
+            *(target if xytext is None else self._point("annotate", xytext)),
             as_label(text),
             fontsize,
             self._ink(color, alpha),
             ha=ha,
             va=va,
-            target=(float(xy[0]), float(xy[1])),
+            target=target,
             arrow=arrow and xytext is not None,
         )
         return self._add(art, None, zorder, alpha)
@@ -1752,17 +1835,17 @@ class Axes(AxesBase):
         title_loc: Literal["left", "center", "right"] | None = None,
         xlabel: Label | None = None,
         ylabel: Label | None = None,
-        xlim: Any = _UNSET,
-        ylim: Any = _UNSET,
-        xscale: Any = None,
-        yscale: Any = None,
-        xticks: Sequence[float] | None = None,
-        yticks: Sequence[float] | None = None,
-        xticklabels: Sequence[Label] | None = None,
-        yticklabels: Sequence[Label] | None = None,
-        xformatter: Any = None,
-        yformatter: Any = None,
-        xtickrotation: float | str | None = None,
+        xlim: Limits = _UNSET,
+        ylim: Limits = _UNSET,
+        xscale: ScaleLike | None = None,
+        yscale: ScaleLike | None = None,
+        xticks: data.Coords | None = None,
+        yticks: data.Coords | None = None,
+        xticklabels: Sequence[Label] | data.ArrayLike | None = None,
+        yticklabels: Sequence[Label] | data.ArrayLike | None = None,
+        xformatter: _ticker.FormatterLike | None = None,
+        yformatter: _ticker.FormatterLike | None = None,
+        xtickrotation: float | Literal["auto"] | None = None,
         xminor: int | None = None,
         yminor: int | None = None,
         xmargin: float | None = None,
@@ -1771,8 +1854,8 @@ class Axes(AxesBase):
         xinverted: bool | None = None,
         yinverted: bool | None = None,
         grid: bool | None = None,
-        xbreak: Any = _UNSET,
-        ybreak: Any = _UNSET,
+        xbreak: Breaks = _UNSET,
+        ybreak: Breaks = _UNSET,
         aspect: Literal["auto", "equal"] | None = None,
         frame: bool | None = None,
     ) -> Axes:
@@ -1835,12 +1918,12 @@ class Axes(AxesBase):
         ):
             if lab is not None:
                 axis.label = as_label(lab)
-            if lim is not _UNSET:
-                axis.limits = None if lim is None else _limits(f"{k}lim", lim)
             if scale is not None:
                 axis.scale = _scales.get(scale)
+            if lim is not _UNSET:
+                axis.limits = None if lim is None else self._limits(k, lim)
             if ticks is not None:
-                axis.ticks = [float(v) for v in ticks]
+                axis.ticks = [self._at(k, f"{k}ticks", v) for v in ticks]
             if labels is not None:
                 axis.ticklabels = [as_label(s) for s in labels]
             placed = axis.ticks if axis.ticks is not None else axis.groups
@@ -1874,10 +1957,35 @@ class Axes(AxesBase):
             host._aspect = _check.choice("aspect", aspect, ("auto", "equal"))
         if frame is not None:
             host._frame_on = _check.flag("frame", frame)
-        for axis, cut in ((self.xaxis, xbreak), (self.yaxis, ybreak)):
+        for k, axis, cut in (("x", self.xaxis, xbreak), ("y", self.yaxis, ybreak)):
             if cut is not _UNSET:
-                axis.breaks = _breaks(cut)
+                axis.breaks = self._breaks(k, cut)
         return self
+
+    def _limits(self, which: str, value: Any) -> tuple[float | None, float | None]:
+        """``(lo, hi)``, where ``None`` leaves an end automatic."""
+        name = f"{which}lim"
+        if isinstance(value, str) or not hasattr(value, "__len__") or len(value) != 2:
+            raise TypeError(f"{name} must be a pair (lo, hi), got {value!r}")
+        lo, hi = (None if v is None else self._at(which, name, v) for v in value)
+        if lo == hi is not None or not all(v is None or math.isfinite(v) for v in (lo, hi)):
+            raise ValueError(f"{name} needs two different, finite ends, got {value!r}")
+        return lo, hi
+
+    def _breaks(self, which: str, value: Any) -> list[tuple[float, float]]:
+        """``(lo, hi)``, a list of them, or ``None``, as sorted ranges."""
+        if value is None:
+            return []
+        many = all(hasattr(v, "__len__") and not isinstance(v, str) for v in value)
+        out = []
+        for pair in value if many else [value]:
+            if len(pair) != 2:
+                raise ValueError(f"an axis break is a pair (lo, hi), got {pair!r}")
+            lo, hi = sorted(self._at(which, f"{which}break", v) for v in pair)
+            if not lo < hi:
+                raise ValueError(f"an axis break needs lo < hi, got {pair!r}")
+            out.append((lo, hi))
+        return sorted(out)
 
     def axis(self, mode: Literal["on", "off", "equal", "auto"]) -> None:
         """``"off"`` hides the frame, ``"equal"`` makes data units equal on both axes."""
@@ -2003,32 +2111,6 @@ def _is_missing(v: Any) -> bool:
 
 def _one(v: float) -> Any:
     return array("d", [float(v)])
-
-
-def _limits(name: str, value: Any) -> tuple[float | None, float | None]:
-    """``(lo, hi)``, where ``None`` leaves an end automatic."""
-    if isinstance(value, str) or not hasattr(value, "__len__") or len(value) != 2:
-        raise TypeError(f"{name} must be a pair (lo, hi), got {value!r}")
-    lo, hi = (None if v is None else _check.number(name, v) for v in value)
-    if lo == hi is not None or not all(v is None or math.isfinite(v) for v in (lo, hi)):
-        raise ValueError(f"{name} needs two different, finite ends, got {value!r}")
-    return lo, hi
-
-
-def _breaks(value: Any) -> list[tuple[float, float]]:
-    """``(lo, hi)``, a list of them, or ``None``, as sorted ranges."""
-    if value is None:
-        return []
-    pairs = [value] if len(value) == 2 and all(isinstance(v, Real) for v in value) else value
-    out = []
-    for pair in pairs:
-        if len(pair) != 2:
-            raise ValueError(f"an axis break is a pair (lo, hi), got {pair!r}")
-        lo, hi = sorted((float(pair[0]), float(pair[1])))
-        if not lo < hi:
-            raise ValueError(f"an axis break needs lo < hi, got {pair!r}")
-        out.append((lo, hi))
-    return sorted(out)
 
 
 def _vertical(orientation: str) -> bool:
