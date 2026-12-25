@@ -55,6 +55,8 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 - Plots align across rows and columns, and `width_ratios` sizes the plots rather
   than the cells around them. Axes that share an axis show its labels once, at the
   edge of the grid; `fig.set(inner_labels=True)` shows them on every axes.
+- PNG files have an alpha channel only where a pixel needs one, as with
+  `transparent=True`, and are up to half as large.
 - Shared axes are one axis, as in matplotlib: limits, a scale, ticks, their names or
   a direction set on one of them hold for all, categories are one list, and empty
   axes have no say. `xticklabels=[]` hides the labels of one axes alone.

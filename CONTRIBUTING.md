@@ -28,10 +28,10 @@ uv run ruff check
 uv run pyright
 uv run pytest
 uv run --group docs mkdocs build --strict
+uv run --group bench python benchmarks/benchmark.py --check
 ```
 
-`uv run --group bench python benchmarks/benchmark.py` compares speed with
-matplotlib.
+The last one compares speed with matplotlib and fails where pyplotrs is slower.
 
 ## Where things live
 

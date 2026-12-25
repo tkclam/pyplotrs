@@ -19,7 +19,7 @@ use crate::scene::{
     Color, FillRule as CoreFillRule, Group, ImageNode, LineCap as CoreLineCap,
     LineJoin as CoreLineJoin, MarkerNode, Node, PathNode, Scene, Stroke as CoreStroke, TextNode,
 };
-use kurbo::{Affine, PathEl, Point, Rect, Vec2};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Vec2};
 use skrifa::instance::Size as GlyphSize;
 use skrifa::outline::OutlinePen;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -157,10 +157,25 @@ fn dashed(path: tiny_skia::Path, stroke: &mut Stroke, ts: &Transform) -> tiny_sk
 }
 
 fn render_path(pixmap: &mut PixmapMut, p: &PathNode, transform: Affine, clip: Option<&Mask>) {
+    let ts = to_ts_transform(transform);
+    if let Some(stroke) = &p.stroke
+        && p.fill.is_none()
+        && let Some(near) = near_rows(&p.geometry, stroke, transform, pixmap.height())
+    {
+        if let Some(path) = to_tiny_skia_path(&near) {
+            pixmap.stroke_path(
+                &path,
+                &solid_paint(stroke.color),
+                &to_ts_stroke(stroke),
+                ts,
+                clip,
+            );
+        }
+        return;
+    }
     let Some(path) = to_tiny_skia_path(&p.geometry) else {
         return;
     };
-    let ts = to_ts_transform(transform);
     if let Some(fill) = p.fill {
         pixmap.fill_path(
             &path,
@@ -175,6 +190,37 @@ fn render_path(pixmap: &mut PixmapMut, p: &PathNode, transform: Affine, clip: Op
         let path = dashed(path, &mut style, &ts);
         pixmap.stroke_path(&path, &solid_paint(stroke.color), &style, ts, clip);
     }
+}
+
+/// The segments of a long line that can show in the pixel rows `0..rows`, so that
+/// each band strokes its own part. `None` if the line is short, dashed or curved.
+fn near_rows(path: &BezPath, stroke: &CoreStroke, transform: Affine, rows: u32) -> Option<BezPath> {
+    if path.elements().len() < 512 || stroke.dash.is_some() {
+        return None;
+    }
+    // A segment left out is out of sight with both of its ends, and so is
+    // whatever the stroke does there: a cap where there was a corner.
+    let reach = 5.0 * stroke.width * transform.determinant().abs().sqrt() + 2.0;
+    let (top, bottom) = (-reach, f64::from(rows) + reach);
+    let mut out = BezPath::new();
+    let (mut last, mut last_y, mut drawing) = (Point::ZERO, 0.0_f64, false);
+    for element in path.elements() {
+        let (p, line) = match *element {
+            PathEl::MoveTo(p) => (p, false),
+            PathEl::LineTo(p) => (p, true),
+            _ => return None,
+        };
+        let y = (transform * p).y;
+        let shows = line && last_y.max(y) >= top && last_y.min(y) <= bottom;
+        if shows {
+            if !drawing {
+                out.move_to(last);
+            }
+            out.line_to(p);
+        }
+        (last, last_y, drawing) = (p, y, shows);
+    }
+    Some(out)
 }
 
 fn render_text(pixmap: &mut PixmapMut, text: &TextNode, transform: Affine, clip: Option<&Mask>) {
@@ -1279,6 +1325,35 @@ mod tests {
                 "{bands} bands differ from a single band by {avg:.4}/255 on average"
             );
         }
+    }
+
+    /// A long line is cut to the rows of a band before it is stroked, which one with
+    /// a curve at its end is not. Both have to look the same.
+    #[test]
+    fn a_line_cut_to_a_band_looks_like_the_whole_line() {
+        let render = |curved: bool| {
+            let mut wave = BezPath::new();
+            wave.move_to((5.0, 60.0));
+            for i in 1..3000 {
+                let t = f64::from(i) * 0.05;
+                wave.line_to((5.0 + t, 60.0 + 55.0 * (t * 7.1).sin() * (t * 0.3).cos()));
+            }
+            if curved {
+                wave.quad_to((154.95, 300.0), (154.95, 300.0));
+            } else {
+                wave.line_to((154.95, 300.0));
+            }
+            let mut scene = Scene::new(Size::new(160.0, 120.0));
+            scene.push(PathNode {
+                stroke: Some(CoreStroke::new(Color::rgba(20, 60, 200, 128), 2.5)),
+                ..PathNode::new(wave)
+            });
+            render_pixmap_banded(&scene, 2.0, false, Some(8)).unwrap()
+        };
+        let (cut, whole) = (render(false), render(true));
+        let off = cut.data().iter().zip(whole.data());
+        let off = off.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(off <= 1, "off by {off}");
     }
 
     /// The band count must depend on the canvas alone. If it were derived from

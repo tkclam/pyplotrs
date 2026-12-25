@@ -40,6 +40,7 @@ jobs:
       - run: uv run pyright
       - run: uv run pytest
       - run: uv run --group docs mkdocs build --strict
+      - run: uv run --group bench python benchmarks/benchmark.py --check
 
   engine:
     name: Rust tests (${{ matrix.os }})
