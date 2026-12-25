@@ -426,6 +426,13 @@ impl Scene {
             .collect()
     }
 
+    /// Whether any family of `font_family` exists here; if not, text is drawn in
+    /// the bundled Liberation Sans.
+    #[getter]
+    fn font_found(&self) -> bool {
+        self.fonts.found
+    }
+
     /// `[(family, postscript name), ...]` for regular, italic, bold and bold
     /// italic body text, as resolved on this machine.
     fn font_faces(&self) -> Vec<(String, String)> {

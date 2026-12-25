@@ -8,17 +8,17 @@ from __future__ import annotations
 
 import math
 import re
-import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from difflib import get_close_matches
 from typing import Literal, NamedTuple
 from unicodedata import category
 
-from . import _core
+from . import _core, _data
 from .colors import RGBA
 from .text import Label, Span, flatten, visual_order
-from .theme import Theme
+from .theme import Theme, default
 
 HAlign = Literal["left", "center", "right"]
 VAlign = Literal["baseline", "top", "center", "bottom"]
@@ -70,13 +70,11 @@ class MathTextWarning(UserWarning):
     no available font can draw. The label still renders, but not as intended."""
 
 
-_warned: set[str] = set()
-
-
-def _warn_once(key: str, message: str) -> None:
-    if key not in _warned:
-        _warned.add(key)
-        warnings.warn(message, MathTextWarning, stacklevel=5)
+def _missing_font(families: tuple[str, ...]) -> str:
+    asked = " or ".join(repr(f) for f in families)
+    near = get_close_matches(families[0], _core.font_families(), n=1) if families else []
+    hint = f" Did you mean {near[0]!r}?" if near else ""
+    return f"no font named {asked} is installed; text is drawn in Liberation Sans.{hint}"
 
 
 class Extent(NamedTuple):
@@ -106,18 +104,29 @@ _PAD_X, _PAD_Y = 0.18, 0.10  # highlight panel padding, as a fraction of size
 
 
 class Canvas:
-    """A figure being drawn."""
+    """A figure being drawn. ``warned`` is what its figure has warned about."""
 
-    def __init__(self, width: float, height: float, theme: Theme) -> None:
+    def __init__(
+        self, width: float, height: float, theme: Theme, warned: set[str] | None = None
+    ) -> None:
         self.width, self.height, self.theme = width, height, theme
         self.scene = _core.Scene(width, height, list(theme.font_family), theme.math_fontset)
         self._extents: dict[tuple, Extent] = {}
         self._metrics: dict[tuple, tuple[float, ...]] = {}
+        self._warned = set() if warned is None else warned
+        if not self.scene.font_found and theme.font_family != default.font_family:
+            self._warn(_missing_font(theme.font_family), "font", UserWarning)
         s = self.scene
         self.path, self.segments, self.rects = s.path, s.segments, s.rects
         self.colored_line = s.colored_line
         self.polygons, self.band, self.markers = s.polygons, s.band, s.markers
         self.image, self.colormapped_image = s.image, s.colormapped_image
+
+    def _warn(self, message: str, key: str, category: type[Warning] = MathTextWarning) -> None:
+        """Warn at the user's line, once per figure and ``key``."""
+        if key not in self._warned:
+            self._warned.add(key)
+            _data.warn(message, category)
 
     # -- text --------------------------------------------------------------
 
@@ -142,7 +151,8 @@ class Canvas:
         def sub(m: re.Match) -> str:
             try:
                 r, g, b, a = self.theme.color(m.group(2))
-            except (ValueError, TypeError):
+            except (ValueError, TypeError) as e:
+                self._warn(f"{e} (in {s!r}); the text keeps its color", m.group(0))
                 return m.group(0)
             return f"\\{m.group(1)}{{#{r:02x}{g:02x}{b:02x}{a:02x}}}"
 
@@ -155,15 +165,20 @@ class Canvas:
             return hit
         if "$" in s and "\\" in s:
             for name in self.scene.unknown_commands(s, size):
-                _warn_once(name, f"unknown TeX command \\{name} in {s!r} is drawn as plain letters")
+                self._warn(
+                    f"unknown TeX command \\{name} in {s!r} is drawn as plain letters", f"\\{name}"
+                )
         if not s.isascii():
-            for ch in self.scene.missing_glyphs(s):
-                if category(ch) == "Cf":  # invisible, such as a direction mark
-                    continue
-                _warn_once(
-                    f"glyph:{ch}",
-                    f"no font can draw {ch!r} (U+{ord(ch):04X}) in {s!r}; "
-                    "it is drawn as a box. Add a font that covers it to the theme's font_family.",
+            # Characters of category Cf, such as direction marks, are invisible.
+            missing = [c for c in self.scene.missing_glyphs(s) if category(c) != "Cf"]
+            new = [c for c in missing if c not in self._warned]
+            if new:
+                self._warned.update(new)
+                names = ", ".join(f"{c!r} (U+{ord(c):04X})" for c in new)
+                _data.warn(
+                    f"no font can draw {names} in {s!r}; boxes are drawn instead. Add a font "
+                    "that has them to the theme's font_family.",
+                    MathTextWarning,
                 )
         ext = Extent(*self.scene.measure(s, size, bold=bold, italic=italic))
         self._extents[key] = ext

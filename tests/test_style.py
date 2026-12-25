@@ -82,7 +82,8 @@ def test_fonts_come_from_the_theme():
     canvas = fig._render()
     assert canvas.scene.font_faces()[0][0] == "Liberation Sans"
     fig, ax = pp.subplots(theme=pp.themes.default.replace(font_family=("No Such Font",)))
-    assert fig._render().scene.font_faces()[0][0] == "Liberation Sans"  # bundled fallback
+    with pytest.warns(UserWarning, match="No Such Font"):
+        assert fig._render().scene.font_faces()[0][0] == "Liberation Sans"  # bundled fallback
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         pp.subplots(theme=pp.themes.default.replace(math_fontset="stix"))[0].to_bytes("png", dpi=50)

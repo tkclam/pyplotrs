@@ -5,13 +5,15 @@
 mod convert;
 mod scene;
 
+use std::collections::BTreeSet;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use pyplotrs_engine::geometry::Scale;
 use pyplotrs_engine::render::raster;
-use pyplotrs_engine::{bidi, color, kernels, threed};
+use pyplotrs_engine::{bidi, color, fonts, kernels, threed};
 
 use convert::{Bytes, F64s, Transform, value_err};
 use scene::Scene;
@@ -283,6 +285,12 @@ fn render_apng<'py>(
     Ok(PyBytes::new(py, &bytes))
 }
 
+/// The names of the font families that `font_family` can find.
+#[pyfunction]
+fn font_families() -> BTreeSet<&'static str> {
+    fonts::families().collect()
+}
+
 /// Stretches of `text` in the order they are drawn, left to right, as
 /// `(start, end, right_to_left)` in characters.
 #[pyfunction]
@@ -315,6 +323,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(palette_names, m)?)?;
     m.add_function(wrap_pyfunction!(project3d, m)?)?;
     m.add_function(wrap_pyfunction!(cube_bounds, m)?)?;
+    m.add_function(wrap_pyfunction!(font_families, m)?)?;
     m.add_function(wrap_pyfunction!(visual_runs, m)?)?;
     m.add_function(wrap_pyfunction!(render_gif, m)?)?;
     m.add_function(wrap_pyfunction!(render_apng, m)?)?;

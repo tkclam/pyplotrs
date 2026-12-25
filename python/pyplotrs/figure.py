@@ -87,6 +87,7 @@ class Figure:
         self.suptitle: Label | None = None
         self._slots: list[tuple[Any, Span]] = []
         self._legend: _legend.LegendSpec | None = None
+        self._warned: set[str] = set()
 
     # -- building ------------------------------------------------------------------
 
@@ -280,7 +281,7 @@ class Figure:
     def _render(self, transparent: bool = False) -> Canvas:
         w, h = self.size
         th = self.theme
-        canvas = Canvas(w, h, th)
+        canvas = Canvas(w, h, th, self._warned)
         if th.figure_facecolor is not None and not transparent:
             canvas.rects([0.0], [0.0], [w], [h], fill=th.figure_facecolor)
         top, bottom, left, right = OUTER, h - OUTER, OUTER, w - OUTER

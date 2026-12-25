@@ -16,6 +16,7 @@ import dataclasses
 from dataclasses import dataclass
 from typing import Literal
 
+from . import _core
 from .colors import RGBA, ColorLike, to_rgba
 
 __all__ = ["Theme", "dark", "default", "get_theme", "grayscale", "set_theme"]
@@ -124,6 +125,12 @@ class Theme:
     def replace(self, **changes) -> Theme:
         """A copy of this theme with ``changes`` applied."""
         return dataclasses.replace(self, **changes)
+
+    @property
+    def resolved_font(self) -> str:
+        """The family text is drawn in on this machine: the first of
+        ``font_family`` that is installed, or the bundled Liberation Sans."""
+        return _core.Scene(1.0, 1.0, list(self.font_family)).font_faces()[0][0]
 
     @property
     def background(self) -> RGBA:
