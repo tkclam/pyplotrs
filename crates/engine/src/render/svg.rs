@@ -51,6 +51,8 @@ fn path_data(path: &kurbo::BezPath) -> String {
     d.trim_end().to_string()
 }
 
+/// Escape text for XML. A character no XML document may hold, such as most
+/// control characters, becomes U+FFFD, so that the count stays the same.
 fn escape_xml(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -59,6 +61,9 @@ fn escape_xml(s: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
+            '\0'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' | '\u{fffe}' | '\u{ffff}' => {
+                out.push('\u{fffd}')
+            }
             _ => out.push(c),
         }
     }
@@ -436,4 +441,21 @@ pub fn render_svg_at(scene: &Scene, ppi: f64) -> String {
 /// Render `scene` to an SVG document at the default image resolution.
 pub fn render_svg(scene: &Scene) -> String {
     render_svg_at(scene, resample::VECTOR_IMAGE_PPI)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_escapes_to_valid_xml_of_the_same_length() {
+        assert_eq!(
+            escape_xml("a<b&\"c\">\t\n"),
+            "a&lt;b&amp;&quot;c&quot;&gt;\t\n"
+        );
+        assert_eq!(
+            escape_xml("\0\u{b}\u{1b}\u{ffff}é"),
+            "\u{fffd}\u{fffd}\u{fffd}\u{fffd}é"
+        );
+    }
 }

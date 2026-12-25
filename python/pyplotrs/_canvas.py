@@ -162,7 +162,7 @@ class Canvas:
         if "$" in s and "\\" in s:
             for name in self.scene.unknown_commands(s, size):
                 _warn_once(name, f"unknown TeX command \\{name} in {s!r} is drawn as plain letters")
-        if not s.isascii():
+        if not (s.isascii() and s.isprintable()):
             for ch in self.scene.missing_glyphs(s):
                 _warn_once(
                     f"glyph:{ch}",

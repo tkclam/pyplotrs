@@ -16,28 +16,18 @@ pub fn load_font_file(path: &Path) -> std::io::Result<FontData> {
 /// Characters in `text` that `font` has no glyph for (they would draw as
 /// `.notdef` boxes).
 pub fn missing_glyphs(font: &FontData, text: &str) -> Vec<char> {
-    let visible = || -> Vec<char> {
-        let mut v: Vec<char> = Vec::new();
-        for ch in text.chars() {
-            if !ch.is_whitespace() && !ch.is_control() && !v.contains(&ch) {
-                v.push(ch);
-            }
-        }
-        v
-    };
-    // A face that will not parse covers *nothing*. Reporting "nothing missing"
-    // here would make every caller believe an unusable font could draw the
-    // text, which is the opposite of what the answer means.
-    let Some(face) = Face::from_slice(&font.data, font.index) else {
-        return visible();
-    };
+    // A face that will not parse covers nothing.
+    let face = Face::from_slice(&font.data, font.index);
+    let has = |ch| face.as_ref().is_some_and(|f| f.glyph_index(ch).is_some());
     let mut out = Vec::new();
     for ch in text.chars() {
-        // Whitespace and control characters legitimately have no outline.
-        if ch.is_whitespace() || ch.is_control() {
-            continue;
-        }
-        if face.glyph_index(ch).is_none() && !out.contains(&ch) {
+        // Whitespace legitimately has no outline. Other control characters have
+        // no meaning in a label.
+        let drawn = match ch {
+            '\t' | '\n' | '\r' => true,
+            _ => !ch.is_control() && (ch.is_whitespace() || has(ch)),
+        };
+        if !drawn && !out.contains(&ch) {
             out.push(ch);
         }
     }
