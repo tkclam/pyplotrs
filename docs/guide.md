@@ -61,7 +61,8 @@ value run to the edge of the plot.
 Colors are names (`"steelblue"`, `"k"`), hex (`"#1f77b4"`), RGB tuples of
 0-1 floats or 0-255 ints, or palette entries `"C0"`, `"C1"`, ... from the
 theme. Line styles are `"solid"`, `"dashed"`, `"dotted"`, `"dashdot"` (or
-`-`, `--`, `:`, `-.`), with dashes in proportion to the width; markers are `o s ^ v D + x | _`.
+`-`, `--`, `:`, `-.`), with dashes in proportion to the width; markers are
+`o s ^ v D + x | _`.
 
 ## Configuring an axes
 
