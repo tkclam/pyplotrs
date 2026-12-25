@@ -117,26 +117,6 @@ pub fn project_batch(
     (dx, dy, dz)
 }
 
-/// Project vertices that are **already normalized** into the unit cube (the
-/// axis chrome: panes, gridlines, tick anchors).
-pub fn project_normalized(
-    pts: &[Vec3],
-    cam: &Camera3D,
-    frame: &Frame,
-) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-    let mut dx = Vec::with_capacity(pts.len());
-    let mut dy = Vec::with_capacity(pts.len());
-    let mut dz = Vec::with_capacity(pts.len());
-    for p in pts {
-        let (sx, sy, depth) = cam.view(*p);
-        let (px, py) = frame.to_device(sx, sy);
-        dx.push(px);
-        dy.push(py);
-        dz.push(depth);
-    }
-    (dx, dy, dz)
-}
-
 /// The 8 corners of the normalized unit cube, used to fit the projection into
 /// the plot rect before anything is drawn.
 pub const CUBE_CORNERS: [Vec3; 8] = [

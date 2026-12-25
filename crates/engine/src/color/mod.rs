@@ -1,12 +1,11 @@
 //! Built-in colormaps and palettes, and colormap construction from stops.
 
-pub mod colorspace;
+mod colorspace;
 mod data;
-pub mod interp;
-pub mod registry;
+mod interp;
+mod registry;
 
 pub use interp::InterpSpace;
-pub use registry::{Category, Source};
 
 /// A 256-entry RGB colormap table.
 pub type Table = [[u8; 3]; 256];
@@ -39,20 +38,6 @@ pub fn list_colormaps(category: Option<&str>) -> Vec<&'static str> {
 /// Names of built-in categorical/qualitative palettes.
 pub fn list_palettes() -> Vec<&'static str> {
     registry::list_categorical()
-}
-
-/// A table as a 256x4 RGBA lookup buffer with uniform `alpha`.
-pub fn rgba_lut(table: &Table, alpha: f64) -> [u8; 1024] {
-    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let mut out = [0u8; 1024];
-    for (i, [r, g, b]) in table.iter().enumerate() {
-        let o = i * 4;
-        out[o] = *r;
-        out[o + 1] = *g;
-        out[o + 2] = *b;
-        out[o + 3] = a;
-    }
-    out
 }
 
 #[cfg(test)]
@@ -109,16 +94,6 @@ mod tests {
         let tab10 = categorical_palette("tab10").expect("tab10 registered");
         assert_eq!(tab10.len(), 10);
         assert_eq!(tab10[0], [31, 119, 180]); // matplotlib's tab:blue
-    }
-
-    #[test]
-    fn rgba_lut_scales_alpha() {
-        let table = colormap_table("viridis").unwrap();
-        let full = rgba_lut(&table, 1.0);
-        let half = rgba_lut(&table, 0.5);
-        assert_eq!(full[3], 255);
-        assert_eq!(half[3], 128);
-        assert_eq!(full[0], table[0][0]);
     }
 
     #[test]

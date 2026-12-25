@@ -1,8 +1,8 @@
-//! sRGB <-> linear <-> XYZ <-> Lab <-> Oklab/Oklch conversions on `[u8; 3]` /
+//! sRGB <-> linear, Lab and Oklab conversions on `[u8; 3]` /
 //! `[f64; 3]` triples, built on the `palette` crate.
 
 use palette::white_point::D65;
-use palette::{FromColor, IntoColor, Lab, LinSrgb, Oklab, Oklch, Srgb, Xyz};
+use palette::{FromColor, IntoColor, Lab, LinSrgb, Oklab, Srgb};
 
 fn clamp01(x: f64) -> f64 {
     x.clamp(0.0, 1.0)
@@ -45,18 +45,6 @@ pub fn linear_to_srgb(rgb: [f64; 3]) -> [u8; 3] {
     from_srgb(Srgb::from_color(lin))
 }
 
-/// sRGB -> CIE 1931 XYZ (D65 white point).
-pub fn srgb_to_xyz(rgb: [u8; 3]) -> [f64; 3] {
-    let xyz: Xyz<D65, f64> = to_srgb(rgb).into_color();
-    [xyz.x, xyz.y, xyz.z]
-}
-
-/// CIE 1931 XYZ (D65) -> sRGB.
-pub fn xyz_to_srgb(xyz: [f64; 3]) -> [u8; 3] {
-    let xyz = Xyz::<D65, f64>::new(xyz[0], xyz[1], xyz[2]);
-    from_srgb(Srgb::from_color(xyz))
-}
-
 /// sRGB -> CIELAB (D65 white point), `L*` in `[0, 100]`.
 pub fn srgb_to_lab(rgb: [u8; 3]) -> [f64; 3] {
     let lab: Lab<D65, f64> = to_srgb(rgb).into_color();
@@ -80,19 +68,6 @@ pub fn srgb_to_oklab(rgb: [u8; 3]) -> [f64; 3] {
 pub fn oklab_to_srgb(lab: [f64; 3]) -> [u8; 3] {
     let lab = Oklab::new(lab[0], lab[1], lab[2]);
     from_srgb(Srgb::from_color(lab))
-}
-
-/// sRGB -> Oklch (Oklab in cylindrical lightness/chroma/hue form).
-/// `hue` is degrees.
-pub fn srgb_to_oklch(rgb: [u8; 3]) -> [f64; 3] {
-    let lch: Oklch<f64> = to_srgb(rgb).into_color();
-    [lch.l, lch.chroma, lch.hue.into_positive_degrees()]
-}
-
-/// Oklch -> sRGB.
-pub fn oklch_to_srgb(lch: [f64; 3]) -> [u8; 3] {
-    let lch = Oklch::new(lch[0], lch[1], lch[2]);
-    from_srgb(Srgb::from_color(lch))
 }
 
 #[cfg(test)]
@@ -126,14 +101,5 @@ mod tests {
     fn black_is_zero_lightness_everywhere() {
         assert_relative_eq!(srgb_to_oklab([0, 0, 0])[0], 0.0, epsilon = 1e-6);
         assert_relative_eq!(srgb_to_lab([0, 0, 0])[0], 0.0, epsilon = 1e-6);
-    }
-
-    #[test]
-    fn white_xyz_matches_d65_reference() {
-        // CIE D65 reference white, Y normalized to 1.0.
-        let [x, y, z] = srgb_to_xyz([255, 255, 255]);
-        assert_relative_eq!(x, 0.9505, epsilon = 2e-3);
-        assert_relative_eq!(y, 1.0000, epsilon = 2e-3);
-        assert_relative_eq!(z, 1.0890, epsilon = 2e-3);
     }
 }
