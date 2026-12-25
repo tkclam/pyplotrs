@@ -71,7 +71,7 @@ def test_labels_that_cannot_fit_warn():
 
 
 def test_the_viewer_draws_the_legend_in_the_colors_of_the_theme():
-    fig, ax = pp.subplots(projection="3d", theme="dark")
+    _, ax = pp.subplots(projection="3d", theme="dark")
     ax.line([0, 1], [0, 1], [0, 1], label="line")
     ax.legend()
     theme = ax._payload()["theme"]

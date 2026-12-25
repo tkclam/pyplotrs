@@ -1560,7 +1560,7 @@ class Axes(AxesBase):
             t_top = t_hi if top is None else scale.transform(top)
             y = scale.inverse(t_top + 0.05 * span)
         y = float(y)
-        room = 0.02 + 0.07 * len(plain(label).splitlines())
+        room = 0.02 + 0.07 * max(len(plain(label).splitlines()), 1)
         headroom = scale.inverse(scale.transform(y) + room * span) - y
         return self._add(
             Bracket(

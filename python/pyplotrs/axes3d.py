@@ -93,11 +93,9 @@ class Camera:
         return (-0.5 if x > 0 else 0.5, -0.5 if y > 0 else 0.5, -0.5 if z > 0 else 0.5)
 
     def view(self, p: Vec3) -> Vec3:
-        return (
-            sum(a * b for a, b in zip(p, self.right, strict=True)),
-            sum(a * b for a, b in zip(p, self.up, strict=True)),
-            sum(a * b for a, b in zip(p, self.dir, strict=True)),
-        )
+        x, y, z = p
+        (rx, ry, rz), (ux, uy, uz), (dx, dy, dz) = self.right, self.up, self.dir
+        return x * rx + y * ry + z * rz, x * ux + y * uy + z * uz, x * dx + y * dy + z * dz
 
 
 @dataclass(eq=False)
