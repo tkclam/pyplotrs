@@ -16,6 +16,7 @@ license-files = [
     "crates/engine/fonts/*.txt",
     "crates/engine/fonts/NOTICE.md",
     "vendor/krilla-0.8.2/LICENSE-*",
+    "vendor/krilla-0.8.2/icc/LICENSE",
     "vendor/krilla-0.8.2/PYPLOTRS_PATCH.md",
 ]
 authors = [{ name = "tkclam" }]

@@ -127,3 +127,15 @@ def test_repository_files_name_things_that_exist(name):
 @needs_repository
 def test_citation_has_the_current_version():
     assert f"\nversion: {pp.__version__}\n" in read("CITATION.cff")
+
+
+def test_every_linked_crate_has_its_license_text():
+    notices = read("THIRD-PARTY-NOTICES.md").split("\n## License texts\n")[1]
+    sections = re.findall(r"^### ([^\n]*)\n\n```text\n(.*?)\n```$", notices, flags=re.M | re.S)
+    covered = {crate for names, text in sections if len(text) > 200 for crate in names.split(", ")}
+    lock = tomllib.loads(read("Cargo.lock"))["package"]
+    crates = {f"{p['name']} {p['version']}" for p in lock if not p["name"].startswith("pyplotrs")}
+    assert crates - covered == set()
+    files = project()["project"]["license-files"]
+    assert "THIRD-PARTY-NOTICES.md" in files
+    assert [f for f in files if not list(ROOT.glob(f))] == []

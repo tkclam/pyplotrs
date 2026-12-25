@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Regenerate ``THIRD-PARTY-NOTICES.md`` from the resolved Cargo graph.
 
-Every crate in ``Cargo.lock`` is compiled into the extension module that ships
-in each wheel, so each wheel is a binary redistribution of all of them. Several
-of those licenses require the notice to travel with the binary - BSD-3-Clause
-(tiny-skia) says so in clause 2, Apache-2.0 in section 4(d) - and a
-redistributor packaging pyplotrs downstream needs one file to point at rather
-than a dependency tree to walk.
+Each wheel is a binary redistribution of the crates in ``Cargo.lock``, and their
+licenses (MIT, BSD-3-Clause, Apache-2.0, Unicode-3.0) require the copyright
+notice and license text to travel with the binary. So the file carries the texts,
+read from the crates' own sources in the local Cargo registry.
 
 Run from the repository root::
 
@@ -15,13 +13,13 @@ Run from the repository root::
 and commit the result. A test fails if the committed file is out of date.
 
 Assets that are not Cargo dependencies - the fonts and the colormap tables -
-have their own notice files and are summarized here with a
-pointer rather than duplicated.
+have their own notice files and are only pointed to here.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -76,24 +74,43 @@ that it is current.
 ## Rust dependencies
 
 Statically linked into `pyplotrs._core`, the extension module in every
-wheel. Dual- and multi-licensed crates are listed with the upstream expression;
-pyplotrs takes them under a permissive option compatible with MIT distribution.
+wheel, or run while building it. Dual- and multi-licensed crates are listed with
+the upstream expression; pyplotrs takes each under the option whose text is
+reproduced below. The Rust standard library, also linked, is under MIT OR
+Apache-2.0, copyright The Rust Project Contributors.
 """
+
+#: The options of a multi-licensed crate, best first. Its files for the others are left out.
+OPTIONS = ("MIT", "ZLIB", "BOOST", "APACHE", "0BSD", "UNLICENSE")
+LICENSE_FILE = re.compile(r"(LICEN[SC]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)", re.IGNORECASE)
+
+
+def license_text(pkg: dict) -> str:
+    """The license files in a crate's sources, for one of the options it offers."""
+    folder = Path(pkg["manifest_path"]).parent
+    files = sorted(f for f in folder.iterdir() if f.is_file() and LICENSE_FILE.match(f.name))
+    if not files:
+        raise SystemExit(f"error: {pkg['name']} {pkg['version']} ships no license file")
+    offered = [o for o in OPTIONS if any(o in f.name.upper() for f in files)]
+    files = [f for f in files if not any(o in f.name.upper() for o in offered[1:])]
+    texts = [f.read_text(encoding="utf-8").strip("\n") for f in files]
+    return "\n\n".join("\n".join(line.rstrip() for line in t.splitlines()) for t in texts)
 
 
 def main() -> int:
     meta = json.loads(
         subprocess.run(
-            ["cargo", "metadata", "--format-version", "1", "--all-features"],
+            ["cargo", "metadata", "--format-version", "1", "--all-features", "--locked"],
             cwd=ROOT,
-            capture_output=True,
-            text=True,
+            stdout=subprocess.PIPE,
+            encoding="utf-8",
             check=True,
         ).stdout
     )
 
     workspace = set(meta["workspace_members"])
     by_license: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    by_text: dict[str, list[str]] = defaultdict(list)
     unknown: list[tuple[str, str]] = []
 
     for pkg in meta["packages"]:
@@ -101,6 +118,7 @@ def main() -> int:
             continue  # pyplotrs' own crates
         expr = pkg.get("license") or "NOT DECLARED"
         by_license[expr].append((pkg["name"], pkg["version"]))
+        by_text[license_text(pkg)].append(f"{pkg['name']} {pkg['version']}")
         terms = {
             t.strip()
             for part in expr.replace("/", " OR ").split(" OR ")
@@ -122,15 +140,10 @@ def main() -> int:
         lines.append(f"\n### {expr}\n")
         lines.append(", ".join(f"`{n} {v}`" for n, v in crates) + "\n")
 
-    lines.append(
-        "\n## Full license texts\n\n"
-        "The MIT, Apache-2.0, BSD, ISC, Zlib and Unicode license texts are\n"
-        "reproduced by their respective crates in the Cargo registry, and the\n"
-        "Apache-2.0 text is included verbatim at\n"
-        "[`vendor/krilla-0.8.2/LICENSE-APACHE`](vendor/krilla-0.8.2/LICENSE-APACHE).\n"
-        "Run `cargo license` or `cargo about generate` for per-crate texts.\n"
-    )
-    OUT.write_text("".join(lines), encoding="utf-8")
+    lines.append("\n## License texts\n")
+    for text, crates in sorted(by_text.items(), key=lambda item: min(item[1])):
+        lines.append(f"\n### {', '.join(sorted(crates))}\n\n```text\n{text}\n```\n")
+    OUT.write_text("".join(lines), encoding="utf-8", newline="\n")
     print(f"wrote {OUT.relative_to(ROOT)}: {total} crates, {len(by_license)} license expressions")
     return 0
 
