@@ -145,8 +145,7 @@ def test_old_addresses_lead_to_existing_pages(tmp_path):
 def test_images_in_the_docs_exist():
     for page in PAGES[1:]:
         for image in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", page.read_text(encoding="utf-8")):
-            if (ROOT / "docs/gallery").exists():  # not in the sdist
-                assert (page.parent / image).exists(), f"{page.name}: {image}"
+            assert (page.parent / image).exists(), f"{page.name}: {image}"
 
 
 def test_the_reference_covers_every_public_name():

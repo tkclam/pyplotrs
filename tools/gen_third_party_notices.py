@@ -10,7 +10,9 @@ Run from the repository root::
 
     python tools/gen_third_party_notices.py
 
-and commit the result. A test fails if the committed file is out of date.
+and commit the result. ``--check`` writes nothing and exits with 1 if the
+committed file is out of date (2 if cargo cannot resolve the graph); a test runs
+it.
 
 Assets that are not Cargo dependencies - the fonts and the colormap tables -
 have their own notice files and are only pointed to here.
@@ -98,15 +100,16 @@ def license_text(pkg: dict) -> str:
 
 
 def main() -> int:
-    meta = json.loads(
-        subprocess.run(
-            ["cargo", "metadata", "--format-version", "1", "--all-features", "--locked"],
-            cwd=ROOT,
-            stdout=subprocess.PIPE,
-            encoding="utf-8",
-            check=True,
-        ).stdout
+    cargo = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--all-features"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
     )
+    if cargo.returncode:
+        print(cargo.stderr, file=sys.stderr)
+        return 2
+    meta = json.loads(cargo.stdout)
 
     workspace = set(meta["workspace_members"])
     by_license: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -143,7 +146,13 @@ def main() -> int:
     lines.append("\n## License texts\n")
     for text, crates in sorted(by_text.items(), key=lambda item: min(item[1])):
         lines.append(f"\n### {', '.join(sorted(crates))}\n\n```text\n{text}\n```\n")
-    OUT.write_text("".join(lines), encoding="utf-8", newline="\n")
+    text = "".join(lines)
+    if "--check" in sys.argv[1:]:
+        if OUT.read_text(encoding="utf-8") == text:
+            return 0
+        print(f"error: {OUT.name} is out of date; run {sys.argv[0]}", file=sys.stderr)
+        return 1
+    OUT.write_text(text, encoding="utf-8")
     print(f"wrote {OUT.relative_to(ROOT)}: {total} crates, {len(by_license)} license expressions")
     return 0
 

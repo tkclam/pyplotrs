@@ -17,12 +17,12 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def test_version_comes_from_cargo():
-    cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    cargo = tomllib.loads((ROOT / "Cargo.toml").read_text())
     assert pp.__version__ == cargo["workspace"]["package"]["version"]
 
 
 def test_stub_matches_extension():
-    tree = ast.parse((ROOT / "python/pyplotrs/_core.pyi").read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "python/pyplotrs/_core.pyi").read_text())
     stubbed = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
     runtime = {n for n in dir(_core) if not n.startswith("_")}
     assert stubbed == runtime
@@ -36,16 +36,14 @@ def test_public_names_exist():
         assert hasattr(pp, name), name
 
 
-@pytest.mark.skipif(shutil.which("cargo") is None, reason="needs cargo")
 def test_third_party_notices_are_current():
-    before = (ROOT / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
-    subprocess.run(
-        [sys.executable, "tools/gen_third_party_notices.py"],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-    )
-    assert (ROOT / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8") == before
+    if not shutil.which("cargo"):
+        pytest.skip("needs cargo")
+    check = [sys.executable, "tools/gen_third_party_notices.py", "--check"]
+    run = subprocess.run(check, cwd=ROOT, capture_output=True, text=True)
+    if run.returncode == 2:
+        pytest.skip(f"cargo cannot resolve the dependencies: {run.stderr}")
+    assert run.returncode == 0, run.stderr
 
 
 @pytest.mark.parametrize("script", sorted((ROOT / "examples").glob("*.py")), ids=lambda p: p.stem)

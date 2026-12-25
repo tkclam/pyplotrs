@@ -64,8 +64,9 @@ include = [
     { path = "tests/*.py", format = "sdist" },
     { path = "examples/*.py", format = "sdist" },
     { path = "tools/*", format = "sdist" },
-    { path = "docs/*.md", format = "sdist" },
+    { path = "docs/**/*", format = "sdist" },
     { path = "mkdocs.yml", format = "sdist" },
+    { path = ".gitattributes", format = "sdist" },
 ]
 
 [tool.pytest.ini_options]

@@ -62,7 +62,7 @@ def test_every_wheel_is_tested_on_the_oldest_and_newest_python():
 
 def test_sdist_carries_the_tests():
     include = {i["path"] for i in project()["tool"]["maturin"]["include"]}
-    assert {"tests/*.py", "examples/*.py", "tools/*", "docs/*.md"} <= include
+    assert {"tests/*.py", "examples/*.py", "tools/*", "docs/**/*"} <= include
 
 
 @needs_repository
