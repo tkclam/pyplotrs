@@ -18,7 +18,6 @@ tiny-skia = "0.12"
 # Must match the skrifa krilla uses, so only one font stack is compiled in.
 skrifa = "0.42"
 gif = "0.14"
-rayon = "1.10"
 flate2 = "1.0"
 base64 = "0.22"
 png = "0.18"

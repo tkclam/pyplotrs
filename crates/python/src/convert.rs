@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use pyplotrs_engine::fields::Page;
-use pyplotrs_engine::geometry::{self, Scale};
+use pyplotrs_engine::geometry::{self, MARGIN, Scale};
 use pyplotrs_engine::kernels::{ColorMapper, Norm};
 use pyplotrs_engine::kurbo::Rect;
 use pyplotrs_engine::scene::{Color, LineCap, LineJoin, Stroke};
@@ -77,6 +77,18 @@ pub fn join(name: &str) -> PyResult<LineJoin> {
     })
 }
 
+/// Check a line width, marker size or font size. The upper limit (35 m) only
+/// keeps arithmetic on them safe.
+pub fn size(what: &str, v: f64) -> PyResult<f64> {
+    if (0.0..=1e5).contains(&v) {
+        Ok(v)
+    } else {
+        Err(PyValueError::new_err(format!(
+            "{what} must be between 0 and 100000 points, got {v}"
+        )))
+    }
+}
+
 pub fn stroke(
     c: Option<Rgba>,
     width: f64,
@@ -85,12 +97,23 @@ pub fn stroke(
     join_name: &str,
 ) -> PyResult<Option<Stroke>> {
     let (cap, join) = (cap(cap_name)?, join(join_name)?);
-    Ok(c.map(|c| Stroke {
+    let width = size("line width", width)?;
+    if let Some(d) = &dash
+        && !(d.len().is_multiple_of(2)
+            && d.iter().all(|v| (0.0..=1e5).contains(v))
+            && d.iter().sum::<f32>() > 0.0)
+    {
+        return Err(PyValueError::new_err(format!(
+            "dash must be pairs of on and off lengths in points, got {d:?}"
+        )));
+    }
+    // Width 0 means no line. PDF would draw its thinnest one instead.
+    Ok(c.filter(|_| width > 0.0).map(|c| Stroke {
         color: color(c),
         width,
         cap,
         join,
-        dash: dash.filter(|d| d.len() >= 2),
+        dash,
     }))
 }
 
@@ -105,6 +128,20 @@ pub fn marker(name: &str) -> PyResult<&str> {
     }
 }
 
+/// A rectangle given as `(x, y, w, h)`.
+pub type Xywh = (f64, f64, f64, f64);
+
+pub fn rect(what: &str, (x, y, w, h): Xywh) -> PyResult<Rect> {
+    if [x, y, w, h].iter().all(|v| v.abs() <= 1e9) {
+        Ok(Rect::new(x, y, x + w, y + h).abs())
+    } else {
+        Err(PyValueError::new_err(format!(
+            "{what} must be numbers up to 1e9, got {:?}",
+            (x, y, w, h)
+        )))
+    }
+}
+
 /// Maps data coordinates to device points: `device = a * scale(v) + b` per
 /// axis. The default is the identity, for drawing directly in points.
 #[pyclass(frozen, skip_from_py_object, module = "pyplotrs._core")]
@@ -113,27 +150,59 @@ pub struct Transform(pub geometry::Transform);
 
 #[pymethods]
 impl Transform {
+    /// `view` is the plot rectangle `(x, y, w, h)` in device points. Marks are
+    /// taken to be clipped to it; see `within` for one that is not.
     #[new]
-    #[pyo3(signature = (ax=1.0, bx=0.0, ay=1.0, by=0.0, xscale="linear", yscale="linear"))]
-    fn new(ax: f64, bx: f64, ay: f64, by: f64, xscale: &str, yscale: &str) -> Self {
-        Transform(geometry::Transform {
+    #[pyo3(signature = (ax=1.0, bx=0.0, ay=1.0, by=0.0, xscale="linear", yscale="linear", view=None))]
+    fn new(
+        ax: f64,
+        bx: f64,
+        ay: f64,
+        by: f64,
+        xscale: &str,
+        yscale: &str,
+        view: Option<Xywh>,
+    ) -> PyResult<Self> {
+        let view = match view {
+            Some(r) => rect("view", r)?,
+            None => geometry::Transform::IDENTITY.view,
+        };
+        Ok(Transform(geometry::Transform {
             ax,
             bx,
             ay,
             by,
-            xscale: Scale::parse(xscale),
-            yscale: Scale::parse(yscale),
-        })
+            xscale: Scale::parse(xscale).map_err(value_err)?,
+            yscale: Scale::parse(yscale).map_err(value_err)?,
+            view,
+            bounds: view,
+        }))
     }
 
-    /// Device x for data `x`.
+    /// The same mapping for a mark that is not clipped to the view but can be
+    /// seen anywhere in the rectangle `(x, y, w, h)`.
+    fn within(&self, x: f64, y: f64, w: f64, h: f64) -> PyResult<Self> {
+        Ok(Transform(geometry::Transform {
+            bounds: rect("bounds", (x, y, w, h))?,
+            ..self.0
+        }))
+    }
+
+    /// Device x for data `x`; NaN outside the scale's domain.
     fn x(&self, x: f64) -> f64 {
         self.0.x(x)
     }
 
-    /// Device y for data `y`.
+    /// Device y for data `y`; NaN outside the scale's domain.
     fn y(&self, y: f64) -> f64 {
         self.0.y(y)
+    }
+
+    /// Device `(x, y)` for a corner of an extended shape: a value outside its
+    /// scale's domain is put past the edge of the view. `None` if either is NaN.
+    fn corner(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let p = geometry::settle(self.0.corner(x, y)?, self.0.edge(MARGIN));
+        Some((p.x, p.y))
     }
 }
 

@@ -14,11 +14,11 @@ use pyplotrs_engine::kurbo::Affine;
 use pyplotrs_engine::math::{self, FaceStyle, FontSet};
 use pyplotrs_engine::render::{pdf, raster, svg};
 use pyplotrs_engine::resample::VECTOR_IMAGE_PPI;
-use pyplotrs_engine::scene::{self as ir, FillRule, Node, PathNode};
+use pyplotrs_engine::scene::{self as ir, PathNode};
 use pyplotrs_engine::text;
 
 use crate::convert::{
-    Bytes, F64s, Rgba, Transform, color, mapper, page, stroke, transform, value_err,
+    Bytes, F64s, Rgba, Transform, Xywh, color, mapper, page, rect, stroke, transform, value_err,
 };
 
 /// A figure being drawn: device coordinates are points, y down.
@@ -71,9 +71,9 @@ impl Scene {
 
     // -- vector marks ----------------------------------------------------
 
-    /// A polyline through the points; NaN breaks it. With `fill` and `close`
-    /// it is a filled polygon. `simplify` drops vertices within that many
-    /// points of a straight run.
+    /// A polyline through the points; NaN breaks it. With `close` it is a
+    /// polygon, which may have a `fill`. `simplify` drops the vertices a line
+    /// does not need to stay within that many points of the original.
     #[pyo3(signature = (xs, ys, tf=None, *, stroke=None, width=1.0, fill=None, close=false,
                         dash=None, cap="butt", join="round", simplify=None))]
     #[allow(clippy::too_many_arguments)]
@@ -91,14 +91,22 @@ impl Scene {
         join: &str,
         simplify: Option<f64>,
     ) -> PyResult<()> {
-        let stroke = crate::convert::stroke(stroke, width, dash, cap, join)?;
-        let geometry = draw::polyline_path(&xs, &ys, &transform(tf), close, simplify);
-        self.builder.push(Node::Path(PathNode {
-            geometry,
+        if fill.is_some() && !close {
+            return Err(PyValueError::new_err("a filled path needs close=True"));
+        }
+        let paint = Paint {
             fill: fill.map(color),
-            fill_rule: FillRule::NonZero,
-            stroke,
-        }));
+            stroke: crate::convert::stroke(stroke, width, dash, cap, join)?,
+        };
+        draw::path(
+            &mut self.builder,
+            &xs,
+            &ys,
+            &transform(tf),
+            &paint,
+            close,
+            simplify,
+        );
         Ok(())
     }
 
@@ -131,20 +139,23 @@ impl Scene {
             ));
         }
         let mapper = mapper(&lut, vmin, vmax, norm)?;
-        let stroke = stroke(Some((0, 0, 0, 255)), width, dash, "round", "round")?
-            .expect("a stroke color was given");
+        let Some(stroke) = stroke(Some((0, 0, 0, 255)), width, dash, "round", "round")? else {
+            return Ok(());
+        };
         let tf = transform(tf);
-        let nodes = py.detach(|| {
-            draw::colored_line(&xs, &ys, &values, &tf, &mapper, nearest, &stroke, simplify)
+        let out = &mut self.builder;
+        py.detach(|| {
+            draw::colored_line(
+                out, &xs, &ys, &values, &tf, &mapper, nearest, &stroke, simplify,
+            );
         });
-        for node in nodes {
-            self.builder.push(node);
-        }
         Ok(())
     }
 
-    /// Independent segments `(x0[i], y0[i]) -> (x1[i], y1[i])`.
-    #[pyo3(signature = (x0, y0, x1, y1, tf=None, *, color, width=1.0, dash=None, cap="butt"))]
+    /// Independent segments `(x0[i], y0[i]) -> (x1[i], y1[i])`. `phase` gives
+    /// how far into the dash pattern each one starts.
+    #[pyo3(signature = (x0, y0, x1, y1, tf=None, *, color, width=1.0, dash=None, phase=None,
+                        cap="butt"))]
     #[allow(clippy::too_many_arguments)]
     fn segments(
         &mut self,
@@ -156,21 +167,29 @@ impl Scene {
         color: Rgba,
         width: f64,
         dash: Option<Vec<f32>>,
+        phase: Option<F64s>,
         cap: &str,
     ) -> PyResult<()> {
-        let stroke = stroke(Some(color), width, dash, cap, "miter")?;
-        let geometry = draw::segments_path(&x0, &y0, &x1, &y1, &transform(tf));
-        self.builder.push(Node::Path(PathNode {
-            geometry,
-            fill: None,
-            fill_rule: FillRule::NonZero,
-            stroke,
-        }));
+        let Some(stroke) = stroke(Some(color), width, dash, cap, "miter")? else {
+            return Ok(());
+        };
+        draw::segments(
+            &mut self.builder,
+            &x0,
+            &y0,
+            &x1,
+            &y1,
+            &transform(tf),
+            &stroke,
+            &phase.map(|p| p.0).unwrap_or_default(),
+        );
         Ok(())
     }
 
-    /// Axis-aligned rectangles; `fills` (flat RGBA bytes) colors each one.
-    #[pyo3(signature = (x0, y0, x1, y1, tf=None, *, fill=None, fills=None, stroke=None, width=1.0))]
+    /// Axis-aligned rectangles; `fills` (flat RGBA bytes) colors each one and
+    /// `sealed` closes the seams between cells that share edges.
+    #[pyo3(signature = (x0, y0, x1, y1, tf=None, *, fill=None, fills=None, stroke=None, width=1.0,
+                        sealed=false))]
     #[allow(clippy::too_many_arguments)]
     fn rects(
         &mut self,
@@ -183,6 +202,7 @@ impl Scene {
         fills: Option<Bytes>,
         stroke: Option<Rgba>,
         width: f64,
+        sealed: bool,
     ) -> PyResult<()> {
         let paint = Paint {
             fill: fill.map(color),
@@ -198,12 +218,15 @@ impl Scene {
             &transform(tf),
             &paint,
             &fills,
+            sealed,
         );
         Ok(())
     }
 
     /// Closed polygons; polygon `k` takes the next `counts[k]` vertices.
-    #[pyo3(signature = (xs, ys, counts, tf=None, *, fill=None, fills=None, stroke=None, width=1.0))]
+    /// `fills` and `sealed` are as for `rects`.
+    #[pyo3(signature = (xs, ys, counts, tf=None, *, fill=None, fills=None, stroke=None, width=1.0,
+                        dash=None, sealed=false))]
     #[allow(clippy::too_many_arguments)]
     fn polygons(
         &mut self,
@@ -215,10 +238,12 @@ impl Scene {
         fills: Option<Bytes>,
         stroke: Option<Rgba>,
         width: f64,
+        dash: Option<Vec<f32>>,
+        sealed: bool,
     ) -> PyResult<()> {
         let paint = Paint {
             fill: fill.map(color),
-            stroke: crate::convert::stroke(stroke, width, None, "butt", "round")?,
+            stroke: crate::convert::stroke(stroke, width, dash, "butt", "round")?,
         };
         let fills = fills.map(|b| b.0).unwrap_or_default();
         draw::polygons(
@@ -229,12 +254,13 @@ impl Scene {
             &transform(tf),
             &paint,
             &fills,
+            sealed,
         );
         Ok(())
     }
 
-    /// The filled region between `lo` and `hi` along `seq`; with `swap`,
-    /// `seq` runs along y.
+    /// The filled region between `lo` and `hi` along `seq`, split where one of
+    /// them is NaN; with `swap`, `seq` runs along y.
     #[pyo3(signature = (seq, lo, hi, tf=None, *, fill, swap=false))]
     fn band(
         &mut self,
@@ -245,15 +271,15 @@ impl Scene {
         fill: Rgba,
         swap: bool,
     ) {
-        let geometry = draw::band_path(&seq, &lo, &hi, &transform(tf), swap);
-        if !geometry.elements().is_empty() {
-            self.builder.push(Node::Path(PathNode {
-                geometry,
-                fill: Some(color(fill)),
-                fill_rule: FillRule::NonZero,
-                stroke: None,
-            }));
-        }
+        draw::band(
+            &mut self.builder,
+            &seq,
+            &lo,
+            &hi,
+            &transform(tf),
+            color(fill),
+            swap,
+        );
     }
 
     /// A marker of diameter `size` points at every point. `fills` (flat RGBA
@@ -281,12 +307,12 @@ impl Scene {
             &ys,
             &transform(tf),
             marker,
-            size,
+            crate::convert::size("marker size", size)?,
             fill.map(color),
             &fills,
             edge,
         );
-        self.builder.push(Node::Markers(node));
+        self.builder.push(node);
         Ok(())
     }
 
@@ -447,7 +473,18 @@ impl Scene {
     /// its baseline at `y`.
     #[pyo3(signature = (x, y, s, size, color, *, bold=false, italic=false))]
     #[allow(clippy::too_many_arguments)]
-    fn text(&mut self, x: f64, y: f64, s: &str, size: f64, color: Rgba, bold: bool, italic: bool) {
+    fn text(
+        &mut self,
+        x: f64,
+        y: f64,
+        s: &str,
+        size: f64,
+        color: Rgba,
+        bold: bool,
+        italic: bool,
+    ) -> PyResult<()> {
+        let size = crate::convert::size("font size", size)?;
+        rect("text position", (x, y, 0.0, 0.0))?;
         let fonts = self.fonts.math(face(bold, italic));
         let (nodes, _) = math::render(
             &fonts,
@@ -456,17 +493,21 @@ impl Scene {
             x as f32,
             y as f32,
             crate::convert::color(color),
-        );
+        )
+        .map_err(value_err)?;
         for node in nodes {
             self.builder.push(node);
         }
+        Ok(())
     }
 
     /// `(width, ascent, depth)` of `s` in points.
     #[pyo3(signature = (s, size, *, bold=false, italic=false))]
-    fn measure(&self, s: &str, size: f64, bold: bool, italic: bool) -> (f64, f64, f64) {
-        let (w, a, d) = math::measure(&self.fonts.math(face(bold, italic)), s, size as f32);
-        (w as f64, a as f64, d as f64)
+    fn measure(&self, s: &str, size: f64, bold: bool, italic: bool) -> PyResult<(f64, f64, f64)> {
+        let size = crate::convert::size("font size", size)?;
+        let (w, a, d) = math::measure(&self.fonts.math(face(bold, italic)), s, size as f32)
+            .map_err(value_err)?;
+        Ok((w as f64, a as f64, d as f64))
     }
 
     /// The body font's `(ascent, descent, underline_offset, underline_width,
@@ -537,20 +578,29 @@ impl Scene {
     fn begin_group(
         &mut self,
         transform: (f64, f64, f64, f64, f64, f64),
-        clip: Option<(f64, f64, f64, f64)>,
+        clip: Option<Xywh>,
         clip_circle: Option<(f64, f64, f64)>,
         clip_path: Option<(F64s, F64s)>,
         opacity: f32,
-    ) {
+    ) -> PyResult<()> {
         let (a, b, c, d, e, f) = transform;
+        let transform = Affine::new([a, b, c, d, e, f]);
+        if !transform.is_finite() {
+            return Err(PyValueError::new_err(format!(
+                "a group's transform must be finite, got {transform:?}"
+            )));
+        }
         let clip = match (clip_path, clip_circle, clip) {
-            (Some((xs, ys)), _, _) => Some(draw::clip_polygon(&xs, &ys)),
-            (None, Some((cx, cy, r)), _) => Some(draw::clip_circle(cx, cy, r)),
-            (None, None, Some((x, y, w, h))) => Some(draw::clip_rect(x, y, w, h)),
+            (Some((xs, ys)), _, _) => Some(draw::clip_path(&xs, &ys)),
+            (None, Some((cx, cy, r)), _) => {
+                rect("clip_circle", (cx, cy, r, r))?;
+                Some(draw::clip_circle(cx, cy, r))
+            }
+            (None, None, Some(r)) => Some(ir::ClipPath::rect(rect("clip", r)?)),
             (None, None, None) => None,
         };
-        self.builder
-            .begin_group(Affine::new([a, b, c, d, e, f]), clip, opacity);
+        self.builder.begin_group(transform, clip, opacity);
+        Ok(())
     }
 
     fn end_group(&mut self) {

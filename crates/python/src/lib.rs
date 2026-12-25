@@ -21,8 +21,9 @@ use scene::Scene;
 /// for `"log"`), or `None` if there are none.
 #[pyfunction]
 #[pyo3(signature = (values, scale="linear"))]
-fn finite_range(values: F64s, scale: &str) -> Option<(f64, f64)> {
-    kernels::scaled_range(&values, Scale::parse(scale))
+fn finite_range(values: F64s, scale: &str) -> PyResult<Option<(f64, f64)>> {
+    let scale = Scale::parse(scale).map_err(value_err)?;
+    Ok(kernels::scaled_range(&values, scale))
 }
 
 /// `(min, max)` of `values + offsets` (and `values - offsets` if `two_sided`).
@@ -144,8 +145,9 @@ fn grid_axes<'py>(
 /// The range covered by mesh cells around `centers`, `width` to a row, on a
 /// `scale`, in that scale's units.
 #[pyfunction]
-fn cell_span(centers: F64s, width: usize, scale: &str) -> Option<(f64, f64)> {
-    fields::cell_span(&centers, width, Scale::parse(scale))
+fn cell_span(centers: F64s, width: usize, scale: &str) -> PyResult<Option<(f64, f64)>> {
+    let scale = Scale::parse(scale).map_err(value_err)?;
+    Ok(fields::cell_span(&centers, width, scale))
 }
 
 /// The contour lines of each level of a row-major `w x h` grid, as `(xs, ys)`

@@ -21,9 +21,12 @@ class Transform:
         by: float = 0.0,
         xscale: str = "linear",
         yscale: str = "linear",
+        view: tuple[float, float, float, float] | None = None,
     ) -> None: ...
+    def within(self, x: float, y: float, w: float, h: float) -> Transform: ...
     def x(self, x: float) -> float: ...
     def y(self, y: float) -> float: ...
+    def corner(self, x: float, y: float) -> tuple[float, float] | None: ...
 
 class Scene:
     def __init__(
@@ -75,6 +78,7 @@ class Scene:
         color: _RGBA,
         width: float = 1.0,
         dash: Sequence[float] | None = None,
+        phase: _Floats | None = None,
         cap: _Cap = "butt",
     ) -> None: ...
     def rects(
@@ -89,6 +93,7 @@ class Scene:
         fills: _Bytes | None = None,
         stroke: _RGBA | None = None,
         width: float = 1.0,
+        sealed: bool = False,
     ) -> None: ...
     def polygons(
         self,
@@ -101,6 +106,8 @@ class Scene:
         fills: _Bytes | None = None,
         stroke: _RGBA | None = None,
         width: float = 1.0,
+        dash: Sequence[float] | None = None,
+        sealed: bool = False,
     ) -> None: ...
     def band(
         self,

@@ -11,7 +11,6 @@ SVG output stays editable.
 
 from __future__ import annotations
 
-import itertools
 import math
 from array import array
 from collections.abc import Sequence
@@ -293,13 +292,15 @@ class _Batcher:
             xs = [v for item in buf for v in item[0]]
             ys = [v for item in buf for v in item[1]]
             fills = b"".join(bytes(item[2]) for item in buf)
-            c.polygons(
-                xs, ys, [len(item[0]) for item in buf], fills=fills, stroke=edge, width=width
-            )
+            counts = [len(item[0]) for item in buf]
+            c.polygons(xs, ys, counts, fills=fills, stroke=edge, width=width, sealed=edge is None)
         elif kind == "seg":
-            color, width = style
-            x0, y0, x1, y1 = (list(col) for col in zip(*buf, strict=True))
-            c.segments(x0, y0, x1, y1, color=color, width=width, cap="round")
+            color, width, ls = style
+            x0, y0, x1, y1, along = (list(col) for col in zip(*buf, strict=True))
+            pattern = dash(ls, width)
+            c.segments(
+                x0, y0, x1, y1, color=color, width=width, dash=pattern, phase=along, cap="round"
+            )
         else:
             marker, size, fill, edge = style
             c.markers(
@@ -311,25 +312,6 @@ class _Batcher:
                 edge=edge,
             )
         self.buf = []
-
-
-def _dashed(segments: list[tuple[Vec3, Vec3]], pattern: list[float] | None) -> Any:
-    """The segments of a line cut into dashes on the page. The pattern runs on
-    from one segment to the next, because each is drawn on its own."""
-    if pattern is None:
-        yield from segments
-        return
-    ends = list(itertools.accumulate(pattern))
-    at = 0.0  # position in the pattern
-    for a, b in segments:
-        length, done = math.hypot(b[0] - a[0], b[1] - a[1]), 0.0
-        while done < length:
-            k = next(k for k, e in enumerate(ends) if at < e)
-            step = min(ends[k] - at, length - done)
-            if k % 2 == 0:
-                yield _between(a, b, done / length), _between(a, b, (done + step) / length)
-            done += step
-            at = 0.0 if at + step >= ends[-1] - 1e-9 else at + step
 
 
 def _place(v: float, lo: float, span: float) -> float:
@@ -709,12 +691,12 @@ class Axes3D(AxesBase):
                     key = ("pt", part.marker, part.size, part.color, part.edge)
                     prims += [(pts[i][2], key, pts[i]) for (i,) in part.items]
                 elif part.kind == "seg":
-                    key = ("seg", part.color, part.width)
-                    ends = [(pts[i], pts[j]) for i, j in part.items]
-                    prims += [
-                        ((a[2] + b[2]) / 2, key, (a[0], a[1], b[0], b[1]))
-                        for a, b in _dashed(ends, dash(part.linestyle))
-                    ]
+                    key = ("seg", part.color, part.width, part.linestyle)
+                    along = 0.0  # the segments are drawn out of order, so each knows its place
+                    for i, j in part.items:
+                        a, b = pts[i], pts[j]
+                        prims.append(((a[2] + b[2]) / 2, key, (*a[:2], *b[:2], along)))
+                        along += math.dist(a[:2], b[:2])
                 else:
                     key = ("poly", part.edge, part.width)
                     for k, item in enumerate(part.items):
@@ -813,7 +795,7 @@ class Axes3D(AxesBase):
                 "colors": part.colors,
                 "edge": part.edge,
                 "width": part.width,
-                "dash": dash(part.linestyle),
+                "dash": dash(part.linestyle, part.width),
                 "marker": part.marker,
                 "size": part.size,
             }
@@ -832,7 +814,9 @@ class Axes3D(AxesBase):
                         "label": str(lbl),
                         "color": list(k.color),
                         "marker": k.marker,
-                        "dash": dash(k.linestyle) if k.linestyle not in ("none",) else None,
+                        "dash": dash(k.linestyle, k.linewidth)
+                        if k.linestyle not in ("none",)
+                        else None,
                     }
                     for lbl, k in items
                 ],

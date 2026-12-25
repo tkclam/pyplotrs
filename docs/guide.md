@@ -53,15 +53,20 @@ passed on (for example to `fig.colorbar`).
 
 Data can be lists, `array.array`, NumPy arrays, or columns from pandas, polars,
 xarray or PyTorch. They are copied, so changing your data later does not change
-the figure. NaN and `None` leave a gap in a line. Strings make a categorical
-axis and datetimes a date axis. `boxplot` and `violinplot` also take a dict or a
-data frame, and name the groups on the axis.
+the figure. Strings make a categorical axis and datetimes a date axis. `boxplot`
+and `violinplot` also take a dict or a data frame, and name the groups on the
+axis.
+
+NaN and `None` leave a gap in a line or band, and so does a value the axis cannot
+show, such as 0 on a log axis, in a line. Bars, bands and error bars that reach
+such a value run to the edge of the plot.
 
 Colors are names (`"steelblue"`, `"k"`), hex (`"#1f77b4"`), RGB tuples, or
 palette entries `"C0"`, `"C1"`, ... from the theme. A tuple of integers is 0-255
 bytes, and any other tuple is 0-1 fractions: write red as `(1.0, 0.0, 0.0)` or
 `(255, 0, 0)`. Line styles are `"solid"`, `"dashed"`, `"dotted"`, `"dashdot"` (or
-`-`, `--`, `:`, `-.`); markers are `o s ^ v D + x | _`.
+`-`, `--`, `:`, `-.`), with dashes in proportion to the width; markers are
+`o s ^ v D + x | _`.
 
 ## Configuring an axes
 

@@ -37,21 +37,28 @@ DASHES: dict[str, list[float] | None] = {
 }
 NO_LINE = ("none", "None", "", " ")
 
+#: Text anchored further than this from the page, in points, is not drawn.
+FAR = 1e6
 
-def dash(linestyle: str) -> list[float] | None:
-    """The dash pattern for a line style name."""
+
+def dash(linestyle: str, width: float) -> list[float] | None:
+    """The dash pattern for a line style name, for a line ``width`` points wide."""
     try:
-        return DASHES[linestyle]
+        pattern = DASHES[linestyle]
     except KeyError:
         names = ", ".join(repr(k) for k in DASHES)
         raise ValueError(
             f"unknown linestyle {linestyle!r}; expected one of {names} or 'none'"
         ) from None
+    # The patterns suit lines up to 1.2 pt, the default. For wider ones they
+    # grow with the width, or the round caps would fill the gaps.
+    k = max(1.0, width / 1.2)
+    return pattern and [k * v for v in pattern]
 
 
 def check_linestyle(linestyle: str) -> str:
     if linestyle not in NO_LINE:
-        dash(linestyle)
+        dash(linestyle, 1.0)
     return linestyle
 
 
@@ -156,7 +163,7 @@ class Canvas:
         if "$" in s and "\\" in s:
             for name in self.scene.unknown_commands(s, size):
                 _warn_once(name, f"unknown TeX command \\{name} in {s!r} is drawn as plain letters")
-        if not s.isascii():
+        if not (s.isascii() and s.isprintable()):
             for ch in self.scene.missing_glyphs(s):
                 _warn_once(
                     f"glyph:{ch}",
@@ -225,6 +232,8 @@ class Canvas:
         counter-clockwise about the anchor. Returns its extent."""
         color = self.theme.text_color if color is None else color
         ext = self.measure(s, size, weight, style)
+        if not (abs(x) <= FAR and abs(y) <= FAR):
+            return ext
         dx = {"left": 0.0, "center": -ext.width / 2, "right": -ext.width}[ha]
         dy = {
             "baseline": 0.0,
@@ -344,8 +353,9 @@ class Canvas:
     ) -> None:
         """Fill a device rectangle (or the polygon ``outline`` inside it) with
         hatch lines: any of ``/ \\ | - + x``."""
-        x0, x1 = sorted((x0, x1))
-        y0, y1 = sorted((y0, y1))
+        # A shape can reach far off the page; hatch no more than what shows.
+        x0, x1 = (min(max(v, -spacing), self.width + spacing) for v in sorted((x0, x1)))
+        y0, y1 = (min(max(v, -spacing), self.height + spacing) for v in sorted((y0, y1)))
         a, b, c, d = [], [], [], []
 
         def seg(p: float, q: float, r: float, s: float) -> None:

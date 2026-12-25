@@ -696,3 +696,9 @@ def test_a_mesh_fills_its_axes():
     ax.pcolormesh(UNEVEN, ROWS, grid())
     (image,) = [s for s in marks(fig) if s.kind == "image"]
     assert box(ax, image) == pytest.approx((1, 0.5, 100, 10), rel=1e-2)
+
+
+def test_a_first_point_without_a_value_does_not_hide_the_others():
+    fig, ax = pp.subplots()
+    ax.scatter([0, 1, 2], [0, 0, 0], c=[math.nan, 5, 8])
+    assert [s.fill[3] for s in marks(fig) if s.kind == "marker"][-2:] == [255, 255]

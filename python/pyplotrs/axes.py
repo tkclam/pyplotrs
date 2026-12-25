@@ -1023,9 +1023,9 @@ class Axes(AxesBase):
                 (cy - sy / 3, cy - sy / 6, cy + sy / 6, cy + sy / 3, cy + sy / 6, cy - sy / 6)
             )
         nrm = _norms.get(norm, vmin, vmax).autoscale(counts)
-        tiles = Hexagons(
-            hx, hy, [6] * len(cells), None, values=counts, cmap=_colormaps.get(cmap), norm=nrm
-        )
+        cm = _colormaps.get(cmap)
+        n = [6] * len(cells)
+        tiles = Hexagons(hx, hy, n, None, sealed=True, values=counts, cmap=cm, norm=nrm)
         return self._add(tiles, None, zorder)
 
     def quiver(

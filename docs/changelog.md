@@ -66,6 +66,30 @@
 - A limit on one side no longer turns the axis around when the data lie beyond it.
 - `get_xticks()` and `get_xticklabels()` return the ticks that are drawn.
 
+**Changed**
+
+- Dash patterns grow with the line above 1.2 pt, so thick dashed lines keep
+  their gaps.
+- SVG text names the real font with its weight and style, which Inkscape and
+  Illustrator need to show it. Ids are different in every file, so several
+  figures can be inlined in one web page.
+- `linewidth=0` draws no line; a width that is negative or not finite is an error.
+
+**Fixed**
+
+- Lines keep every peak. Simplification dropped spikes, and could move a line
+  by many points where it doubled back.
+- Bars, histograms, bands, spans, stems and error bars that reach 0 on a log
+  axis end at the edge of the plot. They were missing or had the wrong shape.
+- `fill_between` and `stackplot` leave a gap at NaN.
+- Values far outside the limits no longer hide a line or end the process.
+- `axline` shows up however far the view is from its points.
+- Dashed `c=` and 3D lines have gaps, and translucent `c=` lines no stripes.
+- Bars given a color each are as large as bars given one.
+- A `multiprocessing` pool works after its parent has saved a figure.
+- Labels with control characters give valid SVG files, and math that nests too
+  deeply is an error instead of a crash.
+
 ## 0.2.0
 
 A rewrite for a smaller, clearer codebase. Output and speed are equal or

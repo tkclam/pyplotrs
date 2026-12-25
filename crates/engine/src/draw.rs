@@ -2,13 +2,18 @@
 //! pass, so a mark with a million points costs one call, not a million.
 //!
 //! Every function takes a [`Transform`]; pass [`Transform::IDENTITY`] to draw
-//! in device points. Non-finite coordinates are skipped (or, for polylines,
-//! break the line).
+//! in device points. A value outside a scale's domain is a gap for points and
+//! lines; for the end of an extended shape (a bar's base at 0 on a log axis) it
+//! lies past the edge of the plot. A NaN end means the shape is missing.
+//!
+//! Geometry is cut to the transform's bounds before it is stored, so no
+//! coordinate, however large, reaches a renderer.
 
 use kurbo::{Affine, BezPath, Circle, Point, Rect, Shape};
 
 use crate::geometry::{
-    Transform, decimate_columns, marker_is_stroked, marker_path, polyline, simplify_polyline,
+    MARGIN, Transform, clip_polygon, clip_polyline, clip_segment, dashes, marker_is_stroked,
+    marker_path, polyline, settle, simplify_polyline,
 };
 use crate::kernels::ColorMapper;
 use crate::scene::{
@@ -73,15 +78,17 @@ impl SceneBuilder {
     }
 }
 
-/// A clip region: a rectangle or a circle.
-pub fn clip_rect(x: f64, y: f64, w: f64, h: f64) -> ClipPath {
-    ClipPath::rect(Rect::new(x, y, x + w, y + h))
-}
-
-pub fn clip_polygon(xs: &[f64], ys: &[f64]) -> ClipPath {
-    let pts = xs.iter().zip(ys).map(|(&x, &y)| Point::new(x, y));
+/// A polygonal clip region. One without an area hides everything.
+pub fn clip_path(xs: &[f64], ys: &[f64]) -> ClipPath {
+    let everywhere = Transform::IDENTITY;
+    let pts = outline(xs, ys, &everywhere, everywhere.view)
+        .map(|pts| clip_polygon(pts, everywhere.view))
+        .filter(|pts| pts.len() >= 3);
     ClipPath {
-        geometry: polyline(pts, true),
+        geometry: match pts {
+            Some(pts) => polyline(pts, true),
+            None => Rect::ZERO.to_path(0.1),
+        },
         rule: FillRule::NonZero,
     }
 }
@@ -101,6 +108,25 @@ pub struct Paint {
 }
 
 impl Paint {
+    fn stroke(stroke: Stroke) -> Paint {
+        Paint {
+            fill: None,
+            stroke: Some(stroke),
+        }
+    }
+
+    /// The paint of the `i`-th of many shapes, `fills` giving each its color.
+    fn for_item(&self, fills: &[u8], i: usize, sealed: bool) -> Paint {
+        let mut paint = self.clone();
+        if !fills.is_empty() {
+            paint.fill = color_at(fills, i);
+        }
+        if sealed {
+            seal(&mut paint);
+        }
+        paint
+    }
+
     fn node(&self, geometry: BezPath) -> Node {
         Node::Path(PathNode {
             geometry,
@@ -111,8 +137,8 @@ impl Paint {
     }
 }
 
-/// Give an opaque, unstroked cell a hairline in its own color, so abutting
-/// cells (a mesh, hexbin) show no background seam between them.
+/// Give an opaque, unstroked cell a hairline in its own color, so that no
+/// background shows between it and its neighbors.
 fn seal(p: &mut Paint) {
     if p.stroke.is_none() && p.fill.is_some_and(|c| c.a == 255) {
         p.stroke = p.fill.map(|c| Stroke {
@@ -129,54 +155,105 @@ fn color_at(colors: &[u8], i: usize) -> Option<Color> {
         .map(|c| Color::rgba(c[0], c[1], c[2], c[3]))
 }
 
-/// Column width, in points, for decimating dense lines: a quarter point is
-/// finer than a pixel at 288 dpi.
-const COLUMN: f64 = 0.25;
+/// How far from its geometry a stroke can draw. A mitered corner reaches the
+/// furthest: ten half-widths, at PDF's miter limit.
+fn reach(stroke: Option<&Stroke>) -> f64 {
+    MARGIN + stroke.map_or(0.0, |s| 5.0 * s.width)
+}
 
-/// A polyline through `(xs[i], ys[i])`. Non-finite points split it into
-/// separate runs. With `simplify`, vertices within that many device points of
-/// a straight run are dropped.
-pub fn polyline_path(
+/// Stroke `runs` as one path, so a translucent line does not darken where it
+/// crosses itself.
+fn stroke_runs(
+    out: &mut SceneBuilder,
+    runs: impl IntoIterator<Item = Vec<Point>>,
+    tf: &Transform,
+    stroke: &Stroke,
+) {
+    let cut = tf.cut(reach(Some(stroke)));
+    let mut geometry = BezPath::new();
+    for run in runs {
+        for piece in clip_polyline(run, cut, stroke.dash_length()) {
+            if piece.len() >= 2 {
+                geometry.extend(polyline(piece, false));
+            }
+        }
+    }
+    if !geometry.elements().is_empty() {
+        out.push(Paint::stroke(stroke.clone()).node(geometry));
+    }
+}
+
+/// Draw one closed polygon.
+fn closed(out: &mut SceneBuilder, pts: Vec<Point>, tf: &Transform, mut paint: Paint) {
+    let cut = tf.cut(reach(paint.stroke.as_ref()));
+    // A dashed outline that is cut becomes a line, which keeps its dashes in place.
+    let dashed = paint
+        .stroke
+        .take_if(|s| s.dash.is_some() && pts.iter().any(|&p| !cut.contains(p)));
+    let ring = dashed.map(|stroke| (pts.iter().chain(pts.first()).copied().collect(), stroke));
+    let area = clip_polygon(pts, cut);
+    if area.len() >= 3 {
+        out.push(paint.node(polyline(area, true)));
+    }
+    if let Some((ring, stroke)) = ring {
+        stroke_runs(out, [ring], tf, &stroke);
+    }
+}
+
+/// A line through `(xs[i], ys[i])`, or with `close` a polygon. Points that
+/// cannot be placed split it into separate runs. With `simplify`, vertices a
+/// line does not need to stay within that many device points are dropped.
+pub fn path(
+    out: &mut SceneBuilder,
     xs: &[f64],
     ys: &[f64],
     tf: &Transform,
+    paint: &Paint,
     close: bool,
     simplify: Option<f64>,
-) -> BezPath {
-    let mut geometry = BezPath::new();
-    let mut run: Vec<Point> = Vec::new();
-    let flush = |run: &mut Vec<Point>, geometry: &mut BezPath| {
-        let pts = thin(run, simplify);
-        run.clear();
-        if pts.is_empty() {
-            return;
+) {
+    let mut runs = Vec::new();
+    let mut run = Vec::new();
+    // The vertices before `rough` are simplified. Going block by block keeps a
+    // long recording in the processor's cache.
+    let mut rough = 0;
+    let simplify = |run: &mut Vec<Point>, rough: usize| -> usize {
+        if let Some(tol) = simplify {
+            let kept = simplify_polyline(&run[rough..], tol);
+            run.truncate(rough);
+            run.extend(kept);
         }
-        geometry.extend(polyline(pts, close).elements().iter().copied());
+        run.len().saturating_sub(1)
     };
     for (&x, &y) in xs.iter().zip(ys) {
         match tf.point(x, y) {
-            Some(p) => run.push(p),
-            None => flush(&mut run, &mut geometry),
+            Some(p) => {
+                run.push(p);
+                if run.len() - rough > 4096 {
+                    rough = simplify(&mut run, rough);
+                }
+            }
+            None if run.is_empty() => {}
+            None => {
+                simplify(&mut run, rough);
+                runs.push(std::mem::take(&mut run));
+                rough = 0;
+            }
         }
     }
-    flush(&mut run, &mut geometry);
-    geometry
-}
-
-/// The vertices of `run` worth drawing: dense columns decimated and straight
-/// stretches simplified to within `simplify` points.
-fn thin(run: &[Point], simplify: Option<f64>) -> Vec<Point> {
-    match simplify {
-        Some(tol) if run.len() >= 3 => {
-            let dense = decimate_columns(run, COLUMN);
-            simplify_polyline(dense.as_deref().unwrap_or(run), tol)
+    simplify(&mut run, rough);
+    runs.push(run);
+    if close {
+        for run in runs {
+            closed(out, run, tf, paint.clone());
         }
-        _ => run.to_vec(),
+    } else if let Some(stroke) = &paint.stroke {
+        stroke_runs(out, runs, tf, stroke);
     }
 }
 
-/// A polyline whose color follows `values` through `mapper`. `values` belong
-/// to the points: each segment takes the color of the mean of its ends or, with
+/// A line whose color follows `values` through `mapper`. `values` belong to the
+/// points: each segment takes the color of the mean of its ends or, with
 /// `nearest`, each half the color of its own end. With one value less than there
 /// are points, they belong to the segments. Consecutive pieces that land on
 /// the same colormap entry are joined into one path, so a slowly varying
@@ -184,6 +261,7 @@ fn thin(run: &[Point], simplify: Option<f64>) -> Vec<Point> {
 /// leave gaps.
 #[allow(clippy::too_many_arguments)]
 pub fn colored_line(
+    out: &mut SceneBuilder,
     xs: &[f64],
     ys: &[f64],
     values: &[f64],
@@ -192,30 +270,18 @@ pub fn colored_line(
     nearest: bool,
     stroke: &Stroke,
     simplify: Option<f64>,
-) -> Vec<Node> {
-    let mut nodes = Vec::new();
-    let mut run: Vec<Point> = Vec::new();
-    let mut color = [0u8; 4];
-    let mut flush = |run: &mut Vec<Point>, [r, g, b, a]: [u8; 4]| {
-        if run.len() >= 2 {
-            nodes.push(Node::Path(PathNode {
-                stroke: Some(Stroke {
-                    color: Color::rgba(r, g, b, a),
-                    ..stroke.clone()
-                }),
-                ..PathNode::new(polyline(thin(run, simplify), false))
-            }));
-        }
-        run.clear();
-    };
-    let per_segment = values.len() < xs.len();
+) {
+    // The runs of one color: (color, distance since the last gap, vertices).
+    let mut runs: Vec<([u8; 4], f64, Vec<Point>)> = Vec::new();
+    let mut along: Option<f64> = None;
     let mut last: Option<Point> = None;
+    let per_segment = values.len() < xs.len();
     for (i, (&x, &y)) in xs.iter().zip(ys).enumerate() {
         let here = tf.point(x, y);
         let ends = last.zip(here);
         last = here;
         let Some((a, b)) = ends else {
-            flush(&mut run, color);
+            along = None;
             continue;
         };
         let middle = a.midpoint(b);
@@ -228,38 +294,126 @@ pub fn colored_line(
         };
         for &(a, b, value) in pieces {
             let position = mapper.position(value);
-            let own = mapper.color(position);
-            if position.is_none() || own != color {
-                flush(&mut run, color);
-            }
-            if position.is_some() {
-                if run.is_empty() {
-                    run.push(a);
+            along = position.map(|_| {
+                let color = mapper.color(position);
+                match runs.last_mut() {
+                    Some((own, _, run)) if along.is_some() && *own == color => run.push(b),
+                    _ => runs.push((color, along.unwrap_or(0.0), vec![a, b])),
                 }
-                run.push(b);
-                color = own;
-            }
+                along.unwrap_or(0.0) + (b - a).hypot()
+            });
         }
     }
-    flush(&mut run, color);
-    nodes
+
+    let cut = tf.cut(reach(Some(stroke)));
+    let mut parts: Vec<(Color, BezPath)> = Vec::new();
+    for ([r, g, b, a], start, run) in runs {
+        let mut geometry = BezPath::new();
+        for piece in clip_polyline(run, cut, stroke.dash_length()) {
+            // Dashes are cut here, as the pattern runs on from color to color.
+            let lines = match &stroke.dash {
+                Some(pattern) => dashes(&piece, pattern, start),
+                None => vec![piece],
+            };
+            for mut line in lines {
+                if let Some(tol) = simplify {
+                    line = simplify_polyline(&line, tol);
+                }
+                geometry.extend(polyline(line, false));
+            }
+        }
+        if a > 0 && !geometry.elements().is_empty() {
+            parts.push((Color::rgba(r, g, b, a), geometry));
+        }
+    }
+    // The parts overlap at their round caps, so they are made translucent together.
+    let alpha = parts.iter().map(|(c, _)| c.a).max().unwrap_or(0);
+    let grouped = parts.len() > 1 && (1..255).contains(&alpha);
+    if grouped {
+        out.begin_group(Affine::IDENTITY, None, f32::from(alpha) / 255.0);
+    }
+    for (mut color, geometry) in parts {
+        if grouped {
+            color.a = (u32::from(color.a) * 255 / u32::from(alpha)) as u8;
+        }
+        let solid = Stroke {
+            color,
+            dash: None,
+            ..stroke.clone()
+        };
+        out.push(Paint::stroke(solid).node(geometry));
+    }
+    if grouped {
+        out.end_group();
+    }
+}
+
+/// The device corners of a shape reaching from data point `a` to `b`, or `None`
+/// if one is missing or the shape lies wholly past one end of an axis.
+fn extent(tf: &Transform, a: (f64, f64), b: (f64, f64), edge: Rect) -> Option<(Point, Point)> {
+    let (p, q) = (tf.corner(a.0, a.1)?, tf.corner(b.0, b.1)?);
+    let gone = |u: f64, v: f64| u.is_infinite() && u == v;
+    (!gone(p.x, q.x) && !gone(p.y, q.y)).then(|| (settle(p, edge), settle(q, edge)))
 }
 
 /// Independent straight segments from `(x0, y0)` to `(x1, y1)`, as one path.
-pub fn segments_path(x0: &[f64], y0: &[f64], x1: &[f64], y1: &[f64], tf: &Transform) -> BezPath {
+/// `phase` (optional) is how far into the dash pattern each one starts, for the
+/// segments of a dashed line drawn out of order.
+#[allow(clippy::too_many_arguments)]
+pub fn segments(
+    out: &mut SceneBuilder,
+    x0: &[f64],
+    y0: &[f64],
+    x1: &[f64],
+    y1: &[f64],
+    tf: &Transform,
+    stroke: &Stroke,
+    phase: &[f64],
+) {
+    let margin = reach(Some(stroke));
+    let (cut, edge) = (tf.cut(margin), tf.edge(margin));
+    let mut stroke = stroke.clone();
     let mut geometry = BezPath::new();
     for i in 0..x0.len().min(y0.len()).min(x1.len()).min(y1.len()) {
-        if let (Some(a), Some(b)) = (tf.point(x0[i], y0[i]), tf.point(x1[i], y1[i])) {
-            geometry.move_to(a);
-            geometry.line_to(b);
+        // Only a segment along an axis has a direction to go on in.
+        let ends = if x0[i] == x1[i] || y0[i] == y1[i] {
+            extent(tf, (x0[i], y0[i]), (x1[i], y1[i]), edge)
+        } else {
+            tf.point(x0[i], y0[i]).zip(tf.point(x1[i], y1[i]))
+        };
+        let Some((a, b)) = ends else { continue };
+        match &stroke.dash {
+            None => {
+                if let Some((a, b)) = clip_segment(a, b, cut) {
+                    geometry.move_to(a);
+                    geometry.line_to(b);
+                }
+            }
+            Some(pattern) => {
+                for piece in clip_polyline(vec![a, b], cut, stroke.dash_length()) {
+                    let lines = match phase.get(i) {
+                        Some(&start) => dashes(&piece, pattern, start),
+                        None => vec![piece],
+                    };
+                    for line in lines {
+                        geometry.extend(polyline(line, false));
+                    }
+                }
+            }
         }
     }
-    geometry
+    if !phase.is_empty() {
+        stroke.dash = None;
+    }
+    if !geometry.elements().is_empty() {
+        out.push(Paint::stroke(stroke).node(geometry));
+    }
 }
 
 /// Axis-aligned rectangles spanning `x0..x1` by `y0..y1`, one node each so
 /// overlapping translucent rectangles blend like separate shapes. `fills`
-/// (flat RGBA, optional) overrides the paint's fill per rectangle.
+/// (flat RGBA, optional) overrides the paint's fill per rectangle; `sealed`
+/// closes the seams between cells that share edges.
 #[allow(clippy::too_many_arguments)]
 pub fn rects(
     out: &mut SceneBuilder,
@@ -270,22 +424,36 @@ pub fn rects(
     tf: &Transform,
     paint: &Paint,
     fills: &[u8],
+    sealed: bool,
 ) {
-    let n = x0.len().min(y0.len()).min(x1.len()).min(y1.len());
-    for i in 0..n {
-        let (Some(a), Some(b)) = (tf.point(x0[i], y0[i]), tf.point(x1[i], y1[i])) else {
+    let margin = reach(paint.stroke.as_ref());
+    let (cut, edge) = (tf.cut(margin), tf.edge(margin));
+    for i in 0..x0.len().min(y0.len()).min(x1.len()).min(y1.len()) {
+        let Some((a, b)) = extent(tf, (x0[i], y0[i]), (x1[i], y1[i]), edge) else {
             continue;
         };
-        let mut p = paint.clone();
-        if !fills.is_empty() {
-            p.fill = color_at(fills, i);
-            seal(&mut p);
+        let r = Rect::from_points(a, b);
+        if r.overlaps(cut) {
+            let paint = paint.for_item(fills, i, sealed);
+            out.push(paint.node(r.intersect(cut).to_path(0.1)));
         }
-        out.push(p.node(Rect::from_points(a, b).to_path(0.1)));
     }
 }
 
-/// Closed polygons, the `k`-th taking the next `counts[k]` vertices.
+/// The device vertices of a polygon, or `None` if it is missing (a vertex is
+/// NaN) or lies wholly past one end of an axis.
+fn outline(xs: &[f64], ys: &[f64], tf: &Transform, edge: Rect) -> Option<Vec<Point>> {
+    let corners = xs.iter().zip(ys).map(|(&x, &y)| tf.corner(x, y));
+    let pts = corners.collect::<Option<Vec<Point>>>()?;
+    let first = *pts.first()?;
+    let gone = first.x.is_infinite() && pts.iter().all(|p| p.x == first.x)
+        || first.y.is_infinite() && pts.iter().all(|p| p.y == first.y);
+    (!gone).then(|| pts.into_iter().map(|p| settle(p, edge)).collect())
+}
+
+/// Closed polygons, the `k`-th taking the next `counts[k]` vertices. `fills`
+/// and `sealed` are as for [`rects`].
+#[allow(clippy::too_many_arguments)]
 pub fn polygons(
     out: &mut SceneBuilder,
     xs: &[f64],
@@ -294,42 +462,67 @@ pub fn polygons(
     tf: &Transform,
     paint: &Paint,
     fills: &[u8],
+    sealed: bool,
 ) {
+    let edge = tf.edge(reach(paint.stroke.as_ref()));
     let mut start = 0usize;
     for (k, &count) in counts.iter().enumerate() {
         let end = (start + count as usize).min(xs.len()).min(ys.len());
-        let pts: Vec<Point> = (start..end)
-            .filter_map(|i| tf.point(xs[i], ys[i]))
-            .collect();
+        if let Some(pts) = outline(&xs[start..end], &ys[start..end], tf, edge) {
+            closed(out, pts, tf, paint.for_item(fills, k, sealed));
+        }
         start = end;
-        if pts.len() < 3 {
+    }
+}
+
+/// The region between `lo` and `hi` along `seq` (filled band), split wherever
+/// one of the three is missing. With `swap`, `seq` runs along y and the band
+/// extends in x.
+pub fn band(
+    out: &mut SceneBuilder,
+    seq: &[f64],
+    lo: &[f64],
+    hi: &[f64],
+    tf: &Transform,
+    fill: Color,
+    swap: bool,
+) {
+    let (cut, edge) = (tf.cut(MARGIN), tf.edge(MARGIN));
+    let at = |s: f64, v: f64| {
+        let p = if swap {
+            tf.corner(v, s)
+        } else {
+            tf.corner(s, v)
+        }?;
+        let along = if swap { p.y } else { p.x };
+        along.is_finite().then(|| settle(p, edge))
+    };
+    let mut geometry = BezPath::new();
+    let (mut front, mut back) = (Vec::new(), Vec::new());
+    let n = seq.len().min(lo.len()).min(hi.len());
+    for i in 0..=n {
+        let ends = (i < n).then(|| at(seq[i], lo[i]).zip(at(seq[i], hi[i])));
+        if let Some(Some((a, b))) = ends {
+            front.push(a);
+            back.push(b);
             continue;
         }
-        let mut p = paint.clone();
-        if !fills.is_empty() {
-            p.fill = color_at(fills, k);
-            seal(&mut p);
+        front.extend(back.drain(..).rev());
+        let area = clip_polygon(std::mem::take(&mut front), cut);
+        if area.len() >= 3 {
+            geometry.extend(polyline(area, true));
         }
-        out.push(p.node(polyline(pts, true)));
+    }
+    if !geometry.elements().is_empty() {
+        let paint = Paint {
+            fill: Some(fill),
+            stroke: None,
+        };
+        out.push(paint.node(geometry));
     }
 }
 
-/// The region between `lo` and `hi` along `seq` (filled band). With `swap`,
-/// `seq` runs along y and the band extends in x.
-pub fn band_path(seq: &[f64], lo: &[f64], hi: &[f64], tf: &Transform, swap: bool) -> BezPath {
-    let n = seq.len().min(lo.len()).min(hi.len());
-    let at = |s: f64, v: f64| if swap { tf.point(v, s) } else { tf.point(s, v) };
-    let front = (0..n).filter_map(|i| at(seq[i], lo[i]));
-    let back = (0..n).rev().filter_map(|i| at(seq[i], hi[i]));
-    let pts: Vec<Point> = front.chain(back).collect();
-    if pts.len() < 3 {
-        BezPath::new()
-    } else {
-        polyline(pts, true)
-    }
-}
-
-/// A marker stamped at every point. `colors` (flat RGBA, optional) gives each
+/// A marker stamped at every point in sight. `colors` (flat RGBA, optional) gives each
 /// point its own fill.
 #[allow(clippy::too_many_arguments)]
 pub fn markers(
@@ -343,12 +536,13 @@ pub fn markers(
     edge: Option<Stroke>,
 ) -> MarkerNode {
     let n = xs.len().min(ys.len());
+    let cut = tf.cut(diameter + reach(edge.as_ref()));
     let shape = marker_path(marker, diameter / 2.0);
     let per_point = !colors.is_empty();
     let mut positions = Vec::with_capacity(n);
     let mut point_colors = Vec::with_capacity(if per_point { n } else { 0 });
     for i in 0..n {
-        if let Some(p) = tf.point(xs[i], ys[i]) {
+        if let Some(p) = tf.point(xs[i], ys[i]).filter(|&p| cut.contains(p)) {
             if per_point {
                 let Some(c) = color_at(colors, i) else { break };
                 point_colors.push(c);
@@ -393,57 +587,248 @@ pub fn markers(
 mod tests {
     use super::*;
 
+    use crate::geometry::Scale;
+
+    const NAN: f64 = f64::NAN;
+
+    /// What `f` draws, on a 100 x 50 plot showing 0.1 to 1000 on a log y axis
+    /// and 0 to 10 on a linear x axis.
+    fn on_log(f: impl FnOnce(&mut SceneBuilder, &Transform)) -> Vec<PathNode> {
+        let view = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let tf = Transform {
+            ax: 10.0,
+            bx: 0.0,
+            ay: -12.5,
+            by: 37.5,
+            xscale: Scale::Linear,
+            yscale: Scale::Log,
+            view,
+            bounds: view,
+        };
+        drawn(|out| f(out, &tf))
+    }
+
+    fn drawn(f: impl FnOnce(&mut SceneBuilder)) -> Vec<PathNode> {
+        let mut out = SceneBuilder::new(100.0, 50.0);
+        f(&mut out);
+        let mut nodes = out.scene().nodes;
+        if let [Node::Group(g)] = &nodes[..] {
+            nodes = g.children.clone();
+        }
+        nodes
+            .into_iter()
+            .map(|n| match n {
+                Node::Path(p) => p,
+                other => panic!("expected a path, got {other:?}"),
+            })
+            .collect()
+    }
+
+    fn subpaths(p: &PathNode) -> usize {
+        let starts = |e: &&kurbo::PathEl| matches!(e, kurbo::PathEl::MoveTo(_));
+        p.geometry.elements().iter().filter(starts).count()
+    }
+
     #[test]
-    fn nan_breaks_a_polyline_into_runs() {
-        let xs = [0.0, 1.0, f64::NAN, 3.0, 4.0];
+    fn nan_breaks_a_line_into_runs() {
+        let xs = [0.0, 1.0, NAN, 3.0, 4.0];
         let ys = [0.0, 1.0, 2.0, 3.0, 4.0];
-        let path = polyline_path(&xs, &ys, &Transform::IDENTITY, false, None);
-        let moves = path
-            .elements()
-            .iter()
-            .filter(|e| matches!(e, kurbo::PathEl::MoveTo(_)))
-            .count();
-        assert_eq!(moves, 2);
+        let paint = Paint::stroke(Stroke::default());
+        let nodes = drawn(|out| path(out, &xs, &ys, &Transform::IDENTITY, &paint, false, None));
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(subpaths(&nodes[0]), 2);
+    }
+
+    fn red_ramp(alpha: u8) -> Vec<u8> {
+        (0..=255u8).flat_map(|i| [i, 0, 0, alpha]).collect()
+    }
+
+    fn colored(
+        xs: &[f64],
+        vs: &[f64],
+        alpha: u8,
+        dash: Option<Vec<f32>>,
+        nearest: bool,
+    ) -> Vec<PathNode> {
+        let lut = red_ramp(alpha);
+        let mapper = ColorMapper::new(&lut, crate::kernels::Norm::Linear, 0.0, 1.0);
+        let stroke = Stroke {
+            dash,
+            ..Stroke::default()
+        };
+        let ys = vec![0.0; xs.len()];
+        let tf = Transform::IDENTITY;
+        drawn(|out| colored_line(out, xs, &ys, vs, &tf, &mapper, nearest, &stroke, None))
     }
 
     #[test]
     fn colored_line_joins_runs_of_one_color() {
-        let lut: Vec<u8> = (0..=255u8).flat_map(|i| [i, 0, 0, 255]).collect();
-        let mapper = ColorMapper::new(&lut, crate::kernels::Norm::Linear, 0.0, 1.0);
         let xs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
-        // Each path's shade and where it starts and ends.
         let drawn = |values: &[f64], nearest: bool| -> Vec<(u8, f64, f64)> {
-            let n = xs.len();
-            let stroke = Stroke::new(Color::BLACK, 1.0);
-            let tf = Transform::IDENTITY;
-            colored_line(
-                &xs,
-                &[0.0; 6][..n],
-                values,
-                &tf,
-                &mapper,
-                nearest,
-                &stroke,
-                None,
-            )
-            .iter()
-            .map(|node| match node {
-                Node::Path(p) => {
-                    let ends = p.geometry.bounding_box();
-                    (p.stroke.as_ref().unwrap().color.r, ends.x0, ends.x1)
-                }
-                _ => panic!("expected a path"),
-            })
-            .collect()
+            colored(&xs, values, 255, None, nearest)
+                .iter()
+                .map(|n| {
+                    let ends = n.geometry.bounding_box();
+                    (n.stroke.as_ref().unwrap().color.r, ends.x0, ends.x1)
+                })
+                .collect()
         };
         // Two segments at 0, a NaN gap, then a segment at 1.
-        let vs = [0.0, 0.0, 0.0, f64::NAN, 1.0, 1.0];
-        assert_eq!(drawn(&vs, false), [(0, 0.0, 2.0), (255, 4.0, 5.0)]);
+        assert_eq!(
+            drawn(&[0.0, 0.0, 0.0, NAN, 1.0, 1.0], false),
+            [(0, 0.0, 2.0), (255, 4.0, 5.0)]
+        );
         // Between two classes the color changes halfway; there is no average.
         let vs = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         assert_eq!(drawn(&vs, true), [(0, 0.0, 2.5), (255, 2.5, 5.0)]);
         // One value per segment.
         assert_eq!(drawn(&vs[1..], false), [(0, 0.0, 2.0), (255, 2.0, 5.0)]);
+    }
+
+    #[test]
+    fn colored_line_keeps_its_dashes_and_its_opacity() {
+        let xs: Vec<f64> = (0..=70).map(f64::from).collect();
+        let vs: Vec<f64> = xs.iter().map(|x| x / 70.0).collect();
+        let nodes = colored(&xs, &vs, 102, Some(vec![4.0, 3.0]), false);
+        let length: f64 = nodes.iter().map(|n| n.geometry.perimeter(1e-3)).sum();
+        assert!((length - 40.0).abs() < 1e-9, "{length} of 70 pt drawn");
+        // Opaque inside the group that carries the opacity.
+        assert!(
+            nodes
+                .iter()
+                .all(|n| n.stroke.as_ref().unwrap().color.a == 255)
+        );
+        let lone = colored(&[0.0, 1.0], &[0.5, 0.5], 102, None, false);
+        assert_eq!(lone[0].stroke.as_ref().unwrap().color.a, 102);
+    }
+
+    /// A base of 0 on a log axis is below everything; a bar reaches past the
+    /// plot's lower edge instead of vanishing. One with a NaN end is missing.
+    #[test]
+    fn shapes_reach_past_the_edge_of_a_log_axis() {
+        let bars = on_log(|out, tf| {
+            let (x0, x1) = ([1.0, 3.0, 5.0], [2.0, 4.0, 6.0]);
+            let (base, top) = ([0.0, -5.0, NAN], [10.0, 100.0, 10.0]);
+            let paint = Paint::default();
+            rects(out, &x0, &base, &x1, &top, tf, &paint, &[], false);
+        });
+        let tops: Vec<Rect> = bars.iter().map(|b| b.geometry.bounding_box()).collect();
+        assert_eq!(tops.len(), 2);
+        assert_eq!((tops[0].y0, tops[1].y0), (25.0, 12.5));
+        assert!(tops.iter().all(|r| r.y1 > 50.0));
+
+        let bars = on_log(|out, tf| {
+            let stroke = Stroke::default();
+            let (x, lo, hi) = ([1.0, 2.0, 3.0], [-1.0, 1.0, NAN], [3.0, 5.0, 3.0]);
+            segments(out, &x, &lo, &x, &hi, tf, &stroke, &[]);
+            // A sloping one has no direction to go on in.
+            segments(out, &[1.0], &[10.0], &[2.0], &[0.0], tf, &stroke, &[]);
+        });
+        assert_eq!(bars.len(), 1);
+        assert_eq!(subpaths(&bars[0]), 2);
+
+        // Wholly out of the domain: nothing, not a sliver on the edge.
+        let none = on_log(|out, tf| {
+            let paint = Paint::stroke(Stroke::default());
+            rects(out, &[1.0], &[-2.0], &[2.0], &[0.0], tf, &paint, &[], false);
+            let free = Transform {
+                bounds: Rect::new(-50.0, -50.0, 150.0, 100.0),
+                ..*tf
+            };
+            segments(
+                out,
+                &[1.0],
+                &[0.0],
+                &[2.0],
+                &[0.0],
+                &free,
+                &Stroke::default(),
+                &[],
+            );
+        });
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn bands_split_where_a_value_is_missing() {
+        let seq = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let hi = [10.0, 10.0, NAN, 10.0, 10.0, 10.0, 10.0];
+        let lo = [1.0, 1.0, 1.0, 1.0, 1.0, NAN, 1.0];
+        let bands = on_log(|out, tf| band(out, &seq, &lo, &hi, tf, Color::BLACK, false));
+        assert_eq!(bands.len(), 1);
+        assert_eq!(subpaths(&bands[0]), 2);
+        assert_eq!(bands[0].geometry.area().abs(), 2.0 * 10.0 * 12.5);
+    }
+
+    /// Whatever the data, what is stored stays near the plot.
+    #[test]
+    fn huge_coordinates_are_cut_off() {
+        let far = [1e9, 1e36, 1e300, f64::MAX, f64::INFINITY, -1e300];
+        for v in far {
+            let nodes = on_log(|out, tf| {
+                let tf = &Transform {
+                    yscale: Scale::Linear,
+                    ..*tf
+                };
+                let (xs, ys) = ([0.0, 1.0, v, 3.0], [0.0, v, 1.0, 2.0]);
+                let stroke = Stroke {
+                    dash: Some(vec![4.0, 3.0]),
+                    ..Stroke::default()
+                };
+                let paint = Paint {
+                    fill: Some(Color::BLACK),
+                    stroke: Some(stroke.clone()),
+                };
+                path(out, &xs, &ys, tf, &paint, false, Some(0.1));
+                path(out, &xs, &ys, tf, &paint, true, None);
+                polygons(out, &xs, &ys, &[4], tf, &paint, &[], false);
+                segments(out, &xs, &xs, &xs, &ys, tf, &stroke, &[]);
+                rects(out, &xs, &xs, &ys, &ys, tf, &paint, &[], false);
+                band(out, &[0.0, 1.0, 2.0, 3.0], &xs, &ys, tf, Color::BLACK, true);
+            });
+            assert!(!nodes.is_empty());
+            for n in nodes {
+                let r = n.geometry.bounding_box();
+                assert!(
+                    Rect::new(-50.0, -50.0, 150.0, 100.0).contains_rect(r),
+                    "{v}: {r:?}"
+                );
+            }
+            let m = markers(
+                &[1.0, v],
+                &[2.0, 2.0],
+                &Transform::IDENTITY,
+                "o",
+                4.0,
+                None,
+                &[],
+                None,
+            );
+            assert_eq!(m.positions.len(), 1);
+        }
+    }
+
+    #[test]
+    fn only_sealed_cells_grow() {
+        let cells = |sealed| {
+            drawn(|out| {
+                let tf = Transform::IDENTITY;
+                let fills = [9, 9, 9, 255];
+                rects(
+                    out,
+                    &[0.0],
+                    &[0.0],
+                    &[1.0],
+                    &[1.0],
+                    &tf,
+                    &Paint::default(),
+                    &fills,
+                    sealed,
+                );
+            })
+        };
+        assert!(cells(false)[0].stroke.is_none());
+        assert!(cells(true)[0].stroke.is_some());
     }
 
     #[test]
@@ -463,25 +848,5 @@ mod tests {
         );
         let got: Vec<u8> = m.colors.unwrap().iter().map(|c| c.r).collect();
         assert_eq!(got, vec![1, 3]);
-    }
-
-    #[test]
-    fn rects_skip_points_outside_log_domain() {
-        let mut b = SceneBuilder::new(10.0, 10.0);
-        let tf = Transform {
-            yscale: crate::geometry::Scale::Log,
-            ..Transform::IDENTITY
-        };
-        rects(
-            &mut b,
-            &[0.0, 1.0],
-            &[0.0, 1.0],
-            &[1.0, 2.0],
-            &[1.0, 10.0],
-            &tf,
-            &Paint::default(),
-            &[],
-        );
-        assert_eq!(b.finished().unwrap().nodes.len(), 1);
     }
 }

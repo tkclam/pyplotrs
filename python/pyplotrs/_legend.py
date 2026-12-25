@@ -121,7 +121,7 @@ def draw_key(canvas: Canvas, key: Key, x0: float, x1: float, cy: float, size: fl
             [cy, cy],
             stroke=key.color,
             width=key.linewidth,
-            dash=dash(key.linestyle),
+            dash=dash(key.linestyle, key.linewidth),
             cap="round",
         )
     if key.kind == "errorbar":
