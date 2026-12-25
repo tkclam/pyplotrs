@@ -206,7 +206,7 @@ class ColorbarSpec:
         if isinstance(n, BoundaryNorm):
             b = n.boundaries
             return [_piecewise(b, v) for v in values]
-        return [n(v) for v in values]
+        return [min(1.0, max(0.0, n(v))) for v in values]
 
     def located(self, minus: bool) -> Ticks:
         n = self.norm()

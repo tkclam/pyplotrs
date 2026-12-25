@@ -37,6 +37,7 @@ from .artists import (
     ContourSet,
     ErrorBars,
     Group,
+    Hexagons,
     Image,
     Key,
     Line,
@@ -863,8 +864,7 @@ class Axes(AxesBase):
                 None,
                 zorder,
             )
-        lut, code = nrm.lut(cm, alpha)
-        fills = _core.map_colors(values, lut, *nrm.limits, code)
+        fills = nrm.colors(values, cm, alpha)
         x0 = data.f64([xe[c] for _ in range(h) for c in range(w)])
         x1 = data.f64([xe[c + 1] for _ in range(h) for c in range(w)])
         y0 = data.f64([ye[r] for r in range(h) for _ in range(w)])
@@ -1000,7 +1000,7 @@ class Axes(AxesBase):
         vmax: float | None = None,
         mincount: int = 1,
         zorder: float = 0.0,
-    ) -> Polygons:
+    ) -> Hexagons:
         """Hexagonal binning of points, colored by count."""
         xs, ys = self._xy("hexbin", x, y)
         cells, sx, sy = _core.hexbin(xs, ys, data.count("gridsize", gridsize), mincount)
@@ -1011,13 +1011,11 @@ class Axes(AxesBase):
             hy.extend(
                 (cy - sy / 3, cy - sy / 6, cy + sy / 6, cy + sy / 3, cy + sy / 6, cy - sy / 6)
             )
-        cm = _colormaps.get(cmap)
         nrm = _norms.get(norm, vmin, vmax).autoscale(counts)
-        lut, code = nrm.lut(cm)
-        fills = _core.map_colors(counts, lut, *nrm.limits, code)
-        poly = Polygons(hx, hy, [6] * len(cells), None, fills=fills)
-        _as_mappable(poly, cm, nrm, 1.0)
-        return self._add(poly, None, zorder)
+        tiles = Hexagons(
+            hx, hy, [6] * len(cells), None, values=counts, cmap=_colormaps.get(cmap), norm=nrm
+        )
+        return self._add(tiles, None, zorder)
 
     def quiver(
         self,

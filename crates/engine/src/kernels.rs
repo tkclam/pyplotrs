@@ -83,56 +83,106 @@ pub fn peak(xs: &[f64], ys: &[f64], lo: f64, hi: f64) -> Option<f64> {
         .reduce(f64::max)
 }
 
+/// How a value between two color limits becomes a position on the colormap.
+///
+/// Must stay numerically identical to the norms in `norms.py`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Norm {
+    Linear,
+    Log,
+    /// Linear on either side of a center that sits in the middle of the map.
+    TwoSlope(f64),
+    /// One position per bin between the boundaries.
+    Boundary(Vec<f64>),
+}
+
+impl Norm {
+    /// Parse a norm code: `linear`, `log`, `twoslope:<center>` or
+    /// `boundary:<b0>,<b1>,...`.
+    pub fn parse(code: &str) -> Result<Norm> {
+        let numbers = |s: &str| {
+            s.split(',')
+                .map(|v| v.parse().ok())
+                .collect::<Option<Vec<f64>>>()
+        };
+        match code.split_once(':') {
+            None if code == "linear" => Some(Norm::Linear),
+            None if code == "log" => Some(Norm::Log),
+            Some(("twoslope", c)) => c.parse().ok().map(Norm::TwoSlope),
+            Some(("boundary", b)) => numbers(b).filter(|b| b.len() > 1).map(Norm::Boundary),
+            _ => None,
+        }
+        .ok_or_else(|| format!("unknown norm {code:?}"))
+    }
+}
+
+/// The entry of a 256-entry color table for a position in `0..=1`.
+#[inline]
+pub fn color_index(t: f32) -> usize {
+    ((t * 255.0).round() as usize).min(255)
+}
+
 /// Maps values to positions on a 256-entry lookup table through a norm.
 pub struct ColorMapper<'a> {
     lut: &'a [u8],
-    norm: Scale,
-    tmin: f64,
-    span: f64,
+    norm: Norm,
+    lo: f64,
+    hi: f64,
 }
 
 impl<'a> ColorMapper<'a> {
-    pub fn new(lut: &'a [u8], norm: Scale, vmin: f64, vmax: f64) -> Self {
-        let (tmin, tmax) = (norm.apply(vmin), norm.apply(vmax));
-        let span = if tmax > tmin { tmax - tmin } else { 1.0 };
-        Self {
-            lut,
-            norm,
-            tmin,
-            span,
-        }
+    pub fn new(lut: &'a [u8], norm: Norm, vmin: f64, vmax: f64) -> Self {
+        let (lo, hi) = match norm {
+            Norm::Log => (vmin.log10(), vmax.log10()),
+            _ => (vmin, vmax),
+        };
+        Self { lut, norm, lo, hi }
     }
 
-    /// Normalized position in `0..=1`, or `None` for non-finite input.
+    /// Normalized position in `0..=1`, or `None` for a value that is not
+    /// finite or has no place on the norm (0 or less on a log norm).
     #[inline]
     pub fn position(&self, v: f64) -> Option<f32> {
-        let t = self.norm.apply(v);
-        t.is_finite()
-            .then(|| ((t - self.tmin) / self.span).clamp(0.0, 1.0) as f32)
+        let along = |v: f64, lo: f64, hi: f64| if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
+        let t = match &self.norm {
+            Norm::Linear => along(v, self.lo, self.hi),
+            Norm::Log if v > 0.0 => along(v.log10(), self.lo, self.hi),
+            Norm::Log => f64::NAN,
+            Norm::TwoSlope(c) if v < *c => 0.5 * along(v, self.lo, *c),
+            Norm::TwoSlope(c) => 0.5 + 0.5 * along(v, *c, self.hi),
+            Norm::Boundary(b) => {
+                let bins = b.len() - 1;
+                (b[1..bins].partition_point(|&x| x <= v) as f64 + 0.5) / bins as f64
+            }
+        };
+        (v.is_finite() && !t.is_nan()).then(|| t.clamp(0.0, 1.0) as f32)
     }
 
-    /// RGBA for `v`; transparent for non-finite input.
+    /// RGBA at a position from [`Self::position`]; transparent for `None`.
     #[inline]
-    pub fn rgba(&self, v: f64) -> [u8; 4] {
-        match self.position(v) {
-            Some(t) => {
-                let i = ((t * 255.0).round() as usize).min(255) * 4;
-                [
-                    self.lut[i],
-                    self.lut[i + 1],
-                    self.lut[i + 2],
-                    self.lut[i + 3],
-                ]
-            }
-            None => [0; 4],
-        }
+    pub fn color(&self, position: Option<f32>) -> [u8; 4] {
+        position.map_or([0; 4], |t| {
+            let i = color_index(t) * 4;
+            [
+                self.lut[i],
+                self.lut[i + 1],
+                self.lut[i + 2],
+                self.lut[i + 3],
+            ]
+        })
+    }
+
+    pub fn lut(&self) -> &'a [u8] {
+        self.lut
     }
 }
 
 /// One RGBA quadruple per value, as a flat byte buffer.
-pub fn map_colors(values: &[f64], lut: &[u8], norm: Scale, vmin: f64, vmax: f64) -> Vec<u8> {
-    let m = ColorMapper::new(lut, norm, vmin, vmax);
-    values.iter().flat_map(|&v| m.rgba(v)).collect()
+pub fn map_colors(values: &[f64], mapper: &ColorMapper) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|&v| mapper.color(mapper.position(v)))
+        .collect()
 }
 
 /// What one histogram bin costs by the time it is drawn, in bytes.
@@ -580,9 +630,28 @@ mod tests {
     fn peak_looks_only_inside_the_range() {
         let xs = [0.0, 1.0, 2.0, 3.0];
         let ys = [5.0, 1.0, f64::NAN, 9.0];
-        assert_eq!(peak(&xs, &ys, 0.5, 2.5), Some(1.0));
-        assert_eq!(peak(&xs, &ys, 0.0, 3.0), Some(9.0));
-        assert_eq!(peak(&xs, &ys, 10.0, 11.0), None);
+        assert_eq!(super::peak(&xs, &ys, 0.5, 2.5), Some(1.0));
+        assert_eq!(super::peak(&xs, &ys, 0.0, 3.0), Some(9.0));
+        assert_eq!(super::peak(&xs, &ys, 10.0, 11.0), None);
+    }
+
+    #[test]
+    fn norm_codes_parse_or_fail() {
+        assert_eq!(Norm::parse("twoslope:-1.5"), Ok(Norm::TwoSlope(-1.5)));
+        assert_eq!(
+            Norm::parse("boundary:0,1e3"),
+            Ok(Norm::Boundary(vec![0.0, 1000.0]))
+        );
+        for code in [
+            "",
+            "gamma",
+            "boundary:1",
+            "boundary:1,x",
+            "twoslope:",
+            "log:2",
+        ] {
+            assert!(Norm::parse(code).is_err(), "{code:?} was accepted");
+        }
     }
 
     /// Every multiple of a tenth, as rounded data has them, goes into the bin

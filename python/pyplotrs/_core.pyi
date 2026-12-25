@@ -58,6 +58,7 @@ class Scene:
         tf: Transform | None = None,
         *,
         norm: str = "linear",
+        nearest: bool = False,
         width: float = 1.0,
         dash: Sequence[float] | None = None,
         simplify: float | None = None,
@@ -233,6 +234,7 @@ def contourf_image(
 def map_colors(
     values: _Floats, lut: _Bytes, vmin: float, vmax: float, norm: str = "linear"
 ) -> bytes: ...
+def color_index(t: float) -> int: ...
 def colormap_table(name: str) -> bytes | None: ...
 def colormap_from_stops(
     stops: Sequence[tuple[float, tuple[int, int, int]]], space: str

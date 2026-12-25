@@ -179,18 +179,18 @@ class Line(Artist, Mappable):
     def _draw_mapped(
         self, canvas: Canvas, view: View, cmap: Colormap, norm: Norm, values: Array
     ) -> None:
-        lut, code = norm.lut(cmap, self.alpha)
-        lo, hi = norm.limits
         if self.linestyle not in NO_LINE and len(self.xs) >= 2:
+            at, lo, hi, code = norm.encode(values, line=True)
             canvas.colored_line(
                 self.xs,
                 self.ys,
-                values,
-                lut,
+                at,
+                cmap.lut(self.alpha),
                 lo,
                 hi,
                 view.tf,
                 norm=code,
+                nearest=norm.discrete,
                 width=self.linewidth,
                 dash=dash(self.linestyle),
                 simplify=0.1 if self.simplify else None,
@@ -203,7 +203,7 @@ class Line(Artist, Mappable):
                 marker=self.marker,
                 size=self.markersize,
                 fill=self.color,
-                fills=_core.map_colors(values, lut, lo, hi, code),
+                fills=norm.colors(values, cmap, self.alpha),
             )
 
     def legend_key(self) -> Key:
@@ -238,8 +238,7 @@ class Scatter(Artist, Mappable):
     def draw(self, canvas: Canvas, view: View) -> None:
         fills = None
         if self.values is not None and self.cmap is not None and self.norm is not None:
-            lut, code = self.norm.lut(self.cmap, self.alpha)
-            fills = _core.map_colors(self.values, lut, *self.norm.limits, code)
+            fills = self.norm.colors(self.values, self.cmap, self.alpha)
         canvas.markers(
             self.xs,
             self.ys,
@@ -489,6 +488,20 @@ class Polygons(Artist):
         return xs, ys
 
 
+@dataclass(eq=False)
+class Hexagons(Polygons, Mappable):
+    """Hexagonal bins, colored by the count in ``values``."""
+
+    values: Array = field(default_factory=lambda: f64([]), repr=False)
+    cmap: Colormap = None  # type: ignore[assignment]
+    norm: Norm = None  # type: ignore[assignment]
+    alpha: float = 1.0
+
+    def draw(self, canvas: Canvas, view: View) -> None:
+        self.fills = self.norm.colors(self.values, self.cmap, self.alpha)
+        super().draw(canvas, view)
+
+
 # -- images ------------------------------------------------------------------------
 
 
@@ -538,13 +551,14 @@ class Image(Artist, Mappable):
         if not (self.width and self.height):
             return
         x, y, w, h, col0_left, row0_top = _image_rect(view, self.extent, self.origin)
-        lut, code = self.norm.lut(self.cmap, self.alpha)
+        values, lo, hi, code = self.norm.encode(self.values)
         canvas.colormapped_image(
-            self.values,
+            values,
             self.width,
             self.height,
-            lut,
-            *self.norm.limits,
+            self.cmap.lut(self.alpha),
+            lo,
+            hi,
             x,
             y,
             w,

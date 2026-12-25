@@ -14,7 +14,7 @@ use pyplotrs_engine::kernels::Bins;
 use pyplotrs_engine::render::raster;
 use pyplotrs_engine::{color, kernels, threed};
 
-use convert::{Bytes, F64s, Transform, value_err};
+use convert::{Bytes, F64s, Transform, mapper, value_err};
 use scene::Scene;
 
 /// `(min, max)` of the finite values that `scale` can place (positive values
@@ -170,14 +170,15 @@ fn map_colors<'py>(
     vmax: f64,
     norm: &str,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    if lut.0.len() != 1024 {
-        return Err(PyValueError::new_err(
-            "lut must be 256 RGBA entries (1024 bytes)",
-        ));
-    }
-    let norm = Scale::parse(norm);
-    let out = py.detach(|| kernels::map_colors(&values, &lut.0, norm, vmin, vmax));
+    let mapper = mapper(&lut, vmin, vmax, norm)?;
+    let out = py.detach(|| kernels::map_colors(&values, &mapper));
     Ok(PyBytes::new(py, &out))
+}
+
+/// The entry of a 256-entry color table at the position `t` in `0..=1`.
+#[pyfunction]
+fn color_index(t: f64) -> usize {
+    kernels::color_index(t as f32)
 }
 
 fn table_bytes(table: color::Table) -> Vec<u8> {
@@ -334,6 +335,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(hexbin, m)?)?;
     m.add_function(wrap_pyfunction!(contour_lines, m)?)?;
     m.add_function(wrap_pyfunction!(point_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(color_index, m)?)?;
     m.add_function(wrap_pyfunction!(contourf_image, m)?)?;
     m.add_function(wrap_pyfunction!(map_colors, m)?)?;
     m.add_function(wrap_pyfunction!(colormap_table, m)?)?;

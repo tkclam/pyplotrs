@@ -8,8 +8,6 @@ use pyo3::types::PyBytes;
 
 use pyplotrs_engine::draw::{self, Paint, SceneBuilder};
 use pyplotrs_engine::fonts::Fonts;
-use pyplotrs_engine::geometry::Scale;
-use pyplotrs_engine::kernels::ColorMapper;
 use pyplotrs_engine::kurbo::{Affine, Rect};
 use pyplotrs_engine::math::{self, FaceStyle, FontSet};
 use pyplotrs_engine::render::{pdf, raster, svg};
@@ -17,7 +15,7 @@ use pyplotrs_engine::resample::VECTOR_IMAGE_PPI;
 use pyplotrs_engine::scene::{self as ir, FillRule, Node, PathNode};
 use pyplotrs_engine::text;
 
-use crate::convert::{Bytes, F64s, Rgba, Transform, color, stroke, transform, value_err};
+use crate::convert::{Bytes, F64s, Rgba, Transform, color, mapper, stroke, transform, value_err};
 
 /// A figure being drawn: device coordinates are points, y down.
 #[pyclass(module = "pyplotrs._core")]
@@ -100,10 +98,11 @@ impl Scene {
         Ok(())
     }
 
-    /// A polyline colored segment by segment: `values` go through `norm` and
-    /// the 256-entry RGBA `lut`.
-    #[pyo3(signature = (xs, ys, values, lut, vmin, vmax, tf=None, *, norm="linear", width=1.0,
-                        dash=None, simplify=None))]
+    /// A polyline colored by `values` through `norm` and the 256-entry RGBA
+    /// `lut`. There is a value per point (each segment shows their mean or, with
+    /// `nearest`, each half that of its own end) or per segment.
+    #[pyo3(signature = (xs, ys, values, lut, vmin, vmax, tf=None, *, norm="linear", nearest=false,
+                        width=1.0, dash=None, simplify=None))]
     #[allow(clippy::too_many_arguments)]
     fn colored_line(
         &mut self,
@@ -116,21 +115,23 @@ impl Scene {
         vmax: f64,
         tf: Option<&Transform>,
         norm: &str,
+        nearest: bool,
         width: f64,
         dash: Option<Vec<f32>>,
         simplify: Option<f64>,
     ) -> PyResult<()> {
-        if lut.0.len() != 1024 {
+        let n = xs.len();
+        if ys.len() != n || (values.len() != n && values.len() + 1 != n) {
             return Err(PyValueError::new_err(
-                "lut must be 256 RGBA entries (1024 bytes)",
+                "a colored line needs a value per point or per segment",
             ));
         }
+        let mapper = mapper(&lut, vmin, vmax, norm)?;
         let stroke = stroke(Some((0, 0, 0, 255)), width, dash, "round", "round")?
             .expect("a stroke color was given");
         let tf = transform(tf);
         let nodes = py.detach(|| {
-            let mapper = ColorMapper::new(&lut.0, Scale::parse(norm), vmin, vmax);
-            draw::colored_line(&xs, &ys, &values, &tf, &mapper, &lut.0, &stroke, simplify)
+            draw::colored_line(&xs, &ys, &values, &tf, &mapper, nearest, &stroke, simplify)
         });
         for node in nodes {
             self.builder.push(node);
@@ -341,18 +342,12 @@ impl Scene {
         origin_upper: bool,
         flip_x: bool,
     ) -> PyResult<()> {
-        if lut.0.len() != 1024 {
-            return Err(PyValueError::new_err(
-                "lut must be 256 RGBA entries (1024 bytes)",
-            ));
-        }
-        let mapper = ColorMapper::new(&lut.0, Scale::parse(norm), vmin, vmax);
+        let mapper = mapper(&lut, vmin, vmax, norm)?;
         let node = draw::colormapped_image(
             &values,
             width,
             height,
             &mapper,
-            &lut.0,
             origin_upper,
             flip_x,
             Rect::new(x, y, x + w, y + h),

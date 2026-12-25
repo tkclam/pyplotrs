@@ -176,8 +176,10 @@ fn thin(run: &[Point], simplify: Option<f64>) -> Vec<Point> {
     }
 }
 
-/// A polyline whose color follows `values` through `mapper`: each segment
-/// takes the color of its midpoint value. Consecutive segments that land on
+/// A polyline whose color follows `values` through `mapper`. `values` belong
+/// to the points: each segment takes the color of the mean of its ends or, with
+/// `nearest`, each half the color of its own end. With one value less than there
+/// are points, they belong to the segments. Consecutive pieces that land on
 /// the same colormap entry are joined into one path, so a slowly varying
 /// value costs a few paths, not one per segment. Non-finite points or values
 /// leave gaps.
@@ -188,49 +190,59 @@ pub fn colored_line(
     values: &[f64],
     tf: &Transform,
     mapper: &ColorMapper,
-    lut: &[u8],
+    nearest: bool,
     stroke: &Stroke,
     simplify: Option<f64>,
 ) -> Vec<Node> {
     let mut nodes = Vec::new();
     let mut run: Vec<Point> = Vec::new();
-    let mut entry = 0usize;
-    let mut flush = |run: &mut Vec<Point>, entry: usize| {
+    let mut color = [0u8; 4];
+    let mut flush = |run: &mut Vec<Point>, [r, g, b, a]: [u8; 4]| {
         if run.len() >= 2 {
-            let c = &lut[entry * 4..entry * 4 + 4];
             nodes.push(Node::Path(PathNode {
-                geometry: polyline(thin(run, simplify), false),
-                fill: None,
-                fill_rule: FillRule::NonZero,
                 stroke: Some(Stroke {
-                    color: Color::rgba(c[0], c[1], c[2], c[3]),
+                    color: Color::rgba(r, g, b, a),
                     ..stroke.clone()
                 }),
+                ..PathNode::new(polyline(thin(run, simplify), false))
             }));
         }
         run.clear();
     };
-    let mut prev: Option<(Point, f64)> = None;
-    for i in 0..xs.len().min(ys.len()).min(values.len()) {
-        let here = tf.point(xs[i], ys[i]).map(|p| (p, values[i]));
-        let segment = prev.zip(here).and_then(|((a, va), (b, vb))| {
-            let t = mapper.position((va + vb) / 2.0)?;
-            Some((a, b, ((t * 255.0).round() as usize).min(255)))
-        });
-        match segment {
-            Some((a, b, k)) => {
-                if run.is_empty() || k != entry {
-                    flush(&mut run, entry);
+    let per_segment = values.len() < xs.len();
+    let mut last: Option<Point> = None;
+    for (i, (&x, &y)) in xs.iter().zip(ys).enumerate() {
+        let here = tf.point(x, y);
+        let ends = last.zip(here);
+        last = here;
+        let Some((a, b)) = ends else {
+            flush(&mut run, color);
+            continue;
+        };
+        let middle = a.midpoint(b);
+        let pieces: &[(Point, Point, f64)] = if per_segment {
+            &[(a, b, values[i - 1])]
+        } else if nearest {
+            &[(a, middle, values[i - 1]), (middle, b, values[i])]
+        } else {
+            &[(a, b, f64::midpoint(values[i - 1], values[i]))]
+        };
+        for &(a, b, value) in pieces {
+            let position = mapper.position(value);
+            let own = mapper.color(position);
+            if position.is_none() || own != color {
+                flush(&mut run, color);
+            }
+            if position.is_some() {
+                if run.is_empty() {
                     run.push(a);
-                    entry = k;
                 }
                 run.push(b);
+                color = own;
             }
-            None => flush(&mut run, entry),
         }
-        prev = here;
     }
-    flush(&mut run, entry);
+    flush(&mut run, color);
     nodes
 }
 
@@ -387,7 +399,6 @@ pub fn colormapped_image(
     width: usize,
     height: usize,
     mapper: &ColorMapper,
-    lut: &[u8],
     origin_upper: bool,
     flip_x: bool,
     rect: Rect,
@@ -404,13 +415,13 @@ pub fn colormapped_image(
             if let Some(t) = mapper.position(v) {
                 let o = row * width + col;
                 plane[o] = t;
-                let i = ((t * 255.0).round() as usize).min(255) * 4;
-                rgba[o * 4..o * 4 + 4].copy_from_slice(&lut[i..i + 4]);
+                rgba[o * 4..o * 4 + 4].copy_from_slice(&mapper.color(Some(t)));
             }
         }
     }
     ImageNode::new(
-        ImageData::from_rgba8(rgba, width as u32, height as u32).with_field(plane, lut.to_vec()),
+        ImageData::from_rgba8(rgba, width as u32, height as u32)
+            .with_field(plane, mapper.lut().to_vec()),
         rect,
     )
 }
@@ -461,30 +472,41 @@ mod tests {
     #[test]
     fn colored_line_joins_runs_of_one_color() {
         let lut: Vec<u8> = (0..=255u8).flat_map(|i| [i, 0, 0, 255]).collect();
-        let mapper = ColorMapper::new(&lut, crate::geometry::Scale::Linear, 0.0, 1.0);
+        let mapper = ColorMapper::new(&lut, crate::kernels::Norm::Linear, 0.0, 1.0);
         let xs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
-        let ys = [0.0; 6];
-        // Two segments at 0, a NaN gap, then two segments at 1.
-        let vs = [0.0, 0.0, 0.0, f64::NAN, 1.0, 1.0];
-        let stroke = Stroke::new(Color::BLACK, 1.0);
-        let nodes = colored_line(
-            &xs,
-            &ys,
-            &vs,
-            &Transform::IDENTITY,
-            &mapper,
-            &lut,
-            &stroke,
-            None,
-        );
-        let reds: Vec<u8> = nodes
+        // Each path's shade and where it starts and ends.
+        let drawn = |values: &[f64], nearest: bool| -> Vec<(u8, f64, f64)> {
+            let n = xs.len();
+            let stroke = Stroke::new(Color::BLACK, 1.0);
+            let tf = Transform::IDENTITY;
+            colored_line(
+                &xs,
+                &[0.0; 6][..n],
+                values,
+                &tf,
+                &mapper,
+                nearest,
+                &stroke,
+                None,
+            )
             .iter()
-            .map(|n| match n {
-                Node::Path(p) => p.stroke.as_ref().unwrap().color.r,
+            .map(|node| match node {
+                Node::Path(p) => {
+                    let ends = p.geometry.bounding_box();
+                    (p.stroke.as_ref().unwrap().color.r, ends.x0, ends.x1)
+                }
                 _ => panic!("expected a path"),
             })
-            .collect();
-        assert_eq!(reds, vec![0, 255]);
+            .collect()
+        };
+        // Two segments at 0, a NaN gap, then a segment at 1.
+        let vs = [0.0, 0.0, 0.0, f64::NAN, 1.0, 1.0];
+        assert_eq!(drawn(&vs, false), [(0, 0.0, 2.0), (255, 4.0, 5.0)]);
+        // Between two classes the color changes halfway; there is no average.
+        let vs = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        assert_eq!(drawn(&vs, true), [(0, 0.0, 2.5), (255, 2.5, 5.0)]);
+        // One value per segment.
+        assert_eq!(drawn(&vs[1..], false), [(0, 0.0, 2.0), (255, 2.0, 5.0)]);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use pyplotrs_engine::geometry::{self, Scale};
+use pyplotrs_engine::kernels::{ColorMapper, Norm};
 use pyplotrs_engine::scene::{Color, LineCap, LineJoin, Stroke};
 
 /// A column of floats. Anything exporting a 1-D contiguous float64 buffer
@@ -139,4 +140,16 @@ pub fn transform(tf: Option<&Transform>) -> geometry::Transform {
 
 pub fn value_err(e: String) -> PyErr {
     PyValueError::new_err(e)
+}
+
+/// A color table and the norm that leads to it: the arguments `lut`, `vmin`,
+/// `vmax` and `norm` of every colormapped mark.
+pub fn mapper<'a>(lut: &'a Bytes, vmin: f64, vmax: f64, norm: &str) -> PyResult<ColorMapper<'a>> {
+    if lut.0.len() != 1024 {
+        return Err(PyValueError::new_err(
+            "lut must be 256 RGBA entries (1024 bytes)",
+        ));
+    }
+    let norm = Norm::parse(norm).map_err(value_err)?;
+    Ok(ColorMapper::new(&lut.0, norm, vmin, vmax))
 }

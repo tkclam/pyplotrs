@@ -54,7 +54,7 @@ class Colormap:
         return cls(name, _core.colormap_from_stops(stops, space))
 
     def __call__(self, t: float) -> RGBA:
-        i = 3 * min(255, max(0, round(t * 255.0))) if t == t else 0
+        i = 3 * _core.color_index(t)
         return (self.table[i], self.table[i + 1], self.table[i + 2], 255)
 
     def reversed(self) -> Colormap:
