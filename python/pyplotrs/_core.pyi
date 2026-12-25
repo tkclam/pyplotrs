@@ -200,11 +200,22 @@ def peak(xs: _Floats, ys: _Floats, lo: float, hi: float) -> float | None: ...
 def offset_range(
     values: _Floats, offsets: _Floats, two_sided: bool = True
 ) -> tuple[float, float] | None: ...
+def bin_edges(bins: int | _Floats, lo: float, hi: float) -> list[float]: ...
 def histogram(
-    values: _Floats, bins: int, range: tuple[float, float] | None = None, density: bool = False
+    values: _Floats,
+    bins: int | _Floats,
+    range: tuple[float, float] | None = None,
+    density: bool = False,
 ) -> tuple[list[float], list[float]]: ...
 def hist2d(
-    xs: _Floats, ys: _Floats, nx: int, ny: int, xlo: float, xhi: float, ylo: float, yhi: float
+    xs: _Floats,
+    ys: _Floats,
+    xbins: int | _Floats,
+    ybins: int | _Floats,
+    xlo: float,
+    xhi: float,
+    ylo: float,
+    yhi: float,
 ) -> list[float]: ...
 def gaussian_kde(samples: _Floats, grid: _Floats, bandwidth: float) -> list[float]: ...
 def hexbin(

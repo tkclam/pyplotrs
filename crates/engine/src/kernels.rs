@@ -135,83 +135,107 @@ pub fn map_colors(values: &[f64], lut: &[u8], norm: Scale, vmin: f64, vmax: f64)
     values.iter().flat_map(|&v| m.rgba(v)).collect()
 }
 
-/// `(edges, counts)` of a fixed-width histogram.
-pub fn histogram(
-    values: &[f64],
-    bins: usize,
-    range: Option<(f64, f64)>,
-    density: bool,
-) -> (Vec<f64>, Vec<f64>) {
-    let vals = values;
-    let bins = bins.max(1);
-    let (mut lo, mut hi) = range.or_else(|| finite_range(vals)).unwrap_or((0.0, 1.0));
-    if !(lo.is_finite() && hi.is_finite()) {
-        lo = 0.0;
-        hi = 1.0;
-    }
-    if lo == hi {
-        hi = lo + 1.0;
-    }
-    let width = (hi - lo) / bins as f64;
-    let edges: Vec<f64> = (0..=bins).map(|i| lo + width * i as f64).collect();
+/// What one histogram bin costs by the time it is drawn, in bytes.
+const BIN_BYTES: f64 = 400.0;
 
-    let mut counts = vec![0.0f64; bins];
-    let mut binned = 0.0f64;
-    for &v in vals {
-        if !v.is_finite() || v < lo || v > hi {
-            continue;
-        }
-        let idx = (((v - lo) / width) as usize).min(bins - 1);
-        counts[idx] += 1.0;
-        binned += 1.0;
-    }
-    if density {
-        let total = binned * width;
-        if total != 0.0 {
-            for c in counts.iter_mut() {
-                *c /= total;
-            }
-        }
-    }
-    (edges, counts)
+/// How to bin one axis.
+#[derive(Debug, Clone)]
+pub enum Bins {
+    /// This many equal bins.
+    Even(usize),
+    /// Bins between these edges.
+    Edges(Vec<f64>),
 }
 
-/// Row-major `ny x nx` bin counts.
-#[allow(clippy::too_many_arguments)]
-pub fn hist2d(
-    xs: &[f64],
-    ys: &[f64],
-    nx: usize,
-    ny: usize,
-    xlo: f64,
-    xhi: f64,
-    ylo: f64,
-    yhi: f64,
-) -> Result<Vec<f64>> {
-    if nx == 0 || ny == 0 {
-        return Err("hist2d needs at least one bin on each axis".into());
+impl Bins {
+    /// The bin edges, exactly those of `numpy.histogram`. `range` places even
+    /// bins.
+    pub fn edges(&self, range: (f64, f64)) -> Result<Vec<f64>> {
+        let n = match self {
+            Bins::Even(n) => *n,
+            Bins::Edges(e) => {
+                if e.len() < 2 || !e.is_sorted() || !e.iter().all(|v| v.is_finite()) {
+                    return Err("bin edges must be at least two finite increasing numbers".into());
+                }
+                return Ok(e.clone());
+            }
+        };
+        let (mut lo, mut hi) = range;
+        if !(lo <= hi && (hi - lo).is_finite()) {
+            return Err(format!(
+                "the histogram range must be two finite numbers, the smaller first; got {lo:?}, {hi:?}"
+            ));
+        }
+        if n == 0 {
+            return Err("a histogram needs at least one bin".into());
+        }
+        check_alloc(n as f64 * BIN_BYTES, "histogram", &format!("{n} bins"))?;
+        if lo == hi {
+            (lo, hi) = (lo - 0.5, hi + 0.5);
+        }
+        let step = (hi - lo) / n as f64;
+        let edge = |i: usize| if i == n { hi } else { i as f64 * step + lo };
+        Ok((0..=n).map(edge).collect())
     }
+}
+
+/// The bin of `v` judged by the edges themselves: `edges[i] <= v < edges[i + 1]`,
+/// the last bin including its upper edge.
+fn bin_index(edges: &[f64], v: f64) -> Option<usize> {
+    let last = edges.len() - 1;
+    if !(edges[0] <= v && v <= edges[last]) {
+        return None;
+    }
+    // Right at once for even bins, up to rounding.
+    let guess = ((v - edges[0]) / (edges[last] - edges[0]) * last as f64) as usize;
+    if guess < last && edges[guess] <= v && v < edges[guess + 1] {
+        return Some(guess);
+    }
+    Some((edges.partition_point(|&e| e <= v) - 1).min(last - 1))
+}
+
+/// `(edges, counts)` of a histogram, as `numpy.histogram` gives them; values
+/// that are not finite are left out.
+pub fn histogram(
+    values: &[f64],
+    bins: &Bins,
+    range: Option<(f64, f64)>,
+    density: bool,
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let range = range.or_else(|| finite_range(values)).unwrap_or((0.0, 1.0));
+    let edges = bins.edges(range)?;
+    let mut counts = vec![0.0f64; edges.len() - 1];
+    for &v in values {
+        if let Some(i) = bin_index(&edges, v) {
+            counts[i] += 1.0;
+        }
+    }
+    let total: f64 = counts.iter().sum();
+    if density && total > 0.0 {
+        for (c, e) in counts.iter_mut().zip(edges.windows(2)) {
+            *c = if *c > 0.0 {
+                *c / (e[1] - e[0]) / total
+            } else {
+                0.0
+            };
+        }
+    }
+    Ok((edges, counts))
+}
+
+/// Row-major counts of points in the bins between `xedges` and `yedges`.
+pub fn hist2d(xs: &[f64], ys: &[f64], xedges: &[f64], yedges: &[f64]) -> Result<Vec<f64>> {
+    let (nx, ny) = (xedges.len() - 1, yedges.len() - 1);
     check_alloc(
-        nx as f64 * ny as f64 * 8.0,
+        nx as f64 * ny as f64 * 40.0,
         "hist2d",
         &format!("{nx} x {ny} bins"),
     )?;
     let mut counts = vec![0.0f64; nx * ny];
-    let xspan = if xhi > xlo { xhi - xlo } else { 1.0 };
-    let yspan = if yhi > ylo { yhi - ylo } else { 1.0 };
-    for (&x, &y) in xs.iter().zip(ys.iter()) {
-        if !(x.is_finite() && y.is_finite()) || x < xlo || x > xhi || y < ylo || y > yhi {
-            continue;
+    for (&x, &y) in xs.iter().zip(ys) {
+        if let (Some(c), Some(r)) = (bin_index(xedges, x), bin_index(yedges, y)) {
+            counts[r * nx + c] += 1.0;
         }
-        let mut ix = ((x - xlo) / xspan * nx as f64) as usize;
-        let mut iy = ((y - ylo) / yspan * ny as f64) as usize;
-        if ix >= nx {
-            ix = nx - 1;
-        }
-        if iy >= ny {
-            iy = ny - 1;
-        }
-        counts[iy * nx + ix] += 1.0;
     }
     Ok(counts)
 }
@@ -547,12 +571,32 @@ pub fn contourf_image(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn peak_looks_only_inside_the_range() {
         let xs = [0.0, 1.0, 2.0, 3.0];
         let ys = [5.0, 1.0, f64::NAN, 9.0];
-        assert_eq!(super::peak(&xs, &ys, 0.5, 2.5), Some(1.0));
-        assert_eq!(super::peak(&xs, &ys, 0.0, 3.0), Some(9.0));
-        assert_eq!(super::peak(&xs, &ys, 10.0, 11.0), None);
+        assert_eq!(peak(&xs, &ys, 0.5, 2.5), Some(1.0));
+        assert_eq!(peak(&xs, &ys, 0.0, 3.0), Some(9.0));
+        assert_eq!(peak(&xs, &ys, 10.0, 11.0), None);
+    }
+
+    /// Every multiple of a tenth, as rounded data has them, goes into the bin
+    /// that starts there, though dividing by the bin width misses many.
+    #[test]
+    fn values_on_an_edge_open_the_bin_above() {
+        let values: Vec<f64> = (0..=60).map(|i| f64::from(i) / 10.0).collect();
+        let (edges, counts) = histogram(&values, &Bins::Even(60), None, false).unwrap();
+        for (i, count) in counts.iter().enumerate() {
+            let inside = |v: &&f64| edges[i] <= **v && (**v < edges[i + 1] || i == 59);
+            assert_eq!(*count, values.iter().filter(inside).count() as f64);
+        }
+        assert_eq!(counts.iter().sum::<f64>(), 61.0);
+    }
+
+    #[test]
+    fn oversized_requests_are_refused() {
+        assert!(histogram(&[1.0], &Bins::Even(1 << 40), None, false).is_err());
     }
 }

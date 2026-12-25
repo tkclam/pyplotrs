@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from array import array
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Sequence, Sized
 from numbers import Real
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -567,24 +567,10 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Rects | Line:
-        """A histogram. ``bins`` is a count or the bin edges."""
-        vals = data.f64(values)
-        if isinstance(bins, int):
-            edges, counts = _core.histogram(vals, bins, range, density)
-        else:
-            edges = sorted(float(b) for b in bins)
-            counts = [0.0] * (len(edges) - 1)
-            import bisect
-
-            for v in vals:
-                if edges[0] <= v <= edges[-1]:
-                    counts[min(bisect.bisect_right(edges, v) - 1, len(counts) - 1)] += 1
-            if density:
-                total = sum(counts)
-                counts = [
-                    c / (total * (edges[i + 1] - edges[i])) if total else 0.0
-                    for i, c in enumerate(counts)
-                ]
+        """A histogram. ``bins`` is a number of equal bins, which span ``range``
+        or else the data, or the bin edges. A value on an edge belongs to the bin
+        above it, except on the last one, as in ``numpy.histogram``."""
+        edges, counts = _core.histogram(data.f64(values), _bins(bins), range, density)
         if cumulative:
             acc = 0.0
             for i, c in enumerate(counts):
@@ -987,7 +973,8 @@ class Axes(AxesBase):
     ) -> Image:
         """A 2D histogram shown as an image."""
         xs, ys = self._xy("hist2d", x, y)
-        nx, ny = (bins, bins) if isinstance(bins, int) else bins
+        pair = bins if isinstance(bins, tuple) else (bins, bins)
+        nx, ny = (data.count("bins", n) for n in pair)
         (xlo, xhi), (ylo, yhi) = range or (
             _core.finite_range(xs) or (0, 1),
             _core.finite_range(ys) or (0, 1),
@@ -1862,6 +1849,13 @@ def _flat(a: Any) -> Any:
         values, _, _ = data.grid(a)
         return values
     return a
+
+
+def _bins(bins: Any) -> Any:
+    """A number of bins, or bin edges in order."""
+    if isinstance(bins, Sized):
+        return data.f64(sorted(data.f64(bins)))
+    return data.count("bins", bins)
 
 
 def _mesh_args(args: tuple[Any, ...]) -> tuple[list[float], list[float], Any, int, int]:

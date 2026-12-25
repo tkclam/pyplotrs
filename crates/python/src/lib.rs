@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use pyplotrs_engine::geometry::Scale;
+use pyplotrs_engine::kernels::Bins;
 use pyplotrs_engine::render::raster;
 use pyplotrs_engine::{color, kernels, threed};
 
@@ -37,35 +38,65 @@ fn peak(xs: F64s, ys: F64s, lo: f64, hi: f64) -> Option<f64> {
     kernels::peak(&xs, &ys, lo, hi)
 }
 
-/// `(edges, counts)` of a fixed-width histogram.
+/// A number of equal bins, or the edges between bins.
+#[derive(FromPyObject)]
+enum BinArg {
+    Even(usize),
+    Edges(F64s),
+}
+
+impl From<BinArg> for Bins {
+    fn from(bins: BinArg) -> Bins {
+        match bins {
+            BinArg::Even(n) => Bins::Even(n),
+            BinArg::Edges(e) => Bins::Edges(e.0),
+        }
+    }
+}
+
+/// The edges of `bins`, a number of equal bins from `lo` to `hi` or edges.
+#[pyfunction]
+fn bin_edges(bins: BinArg, lo: f64, hi: f64) -> PyResult<Vec<f64>> {
+    Bins::from(bins).edges((lo, hi)).map_err(value_err)
+}
+
+/// `(edges, counts)` as `numpy.histogram` gives them. `range` places a number
+/// of equal bins; without it they span the finite values.
 #[pyfunction]
 #[pyo3(signature = (values, bins, range=None, density=false))]
 fn histogram(
     py: Python<'_>,
     values: F64s,
-    bins: usize,
+    bins: BinArg,
     range: Option<(f64, f64)>,
     density: bool,
-) -> (Vec<f64>, Vec<f64>) {
-    py.detach(|| kernels::histogram(&values, bins, range, density))
+) -> PyResult<(Vec<f64>, Vec<f64>)> {
+    let bins = bins.into();
+    py.detach(|| kernels::histogram(&values, &bins, range, density))
+        .map_err(value_err)
 }
 
-/// Row-major `ny x nx` counts of points binned over the given ranges.
+/// Row-major counts of points, a row per y bin. Each axis takes a number of
+/// equal bins over its range, or edges.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 fn hist2d(
     py: Python<'_>,
     xs: F64s,
     ys: F64s,
-    nx: usize,
-    ny: usize,
+    xbins: BinArg,
+    ybins: BinArg,
     xlo: f64,
     xhi: f64,
     ylo: f64,
     yhi: f64,
 ) -> PyResult<Vec<f64>> {
-    py.detach(|| kernels::hist2d(&xs, &ys, nx, ny, xlo, xhi, ylo, yhi))
-        .map_err(value_err)
+    let (xbins, ybins) = (Bins::from(xbins), Bins::from(ybins));
+    py.detach(|| {
+        let (xe, ye) = (xbins.edges((xlo, xhi))?, ybins.edges((ylo, yhi))?);
+        kernels::hist2d(&xs, &ys, &xe, &ye)
+    })
+    .map_err(value_err)
 }
 
 /// Gaussian kernel density of `samples` evaluated at `grid`.
@@ -290,6 +321,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(finite_range, m)?)?;
     m.add_function(wrap_pyfunction!(offset_range, m)?)?;
     m.add_function(wrap_pyfunction!(peak, m)?)?;
+    m.add_function(wrap_pyfunction!(bin_edges, m)?)?;
     m.add_function(wrap_pyfunction!(histogram, m)?)?;
     m.add_function(wrap_pyfunction!(hist2d, m)?)?;
     m.add_function(wrap_pyfunction!(gaussian_kde, m)?)?;

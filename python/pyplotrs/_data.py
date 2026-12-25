@@ -6,6 +6,7 @@ import itertools
 import math
 from array import array
 from collections.abc import Iterator, Sequence, Sized
+from numbers import Integral
 from typing import Any
 
 from . import _core
@@ -200,6 +201,12 @@ def steps(xs: Sequence[float], ys: Sequence[float], where: str) -> tuple[list[fl
     return px, py
 
 
+def count(name: str, n: Any) -> int:
+    if not isinstance(n, Integral) or n < 1:
+        raise ValueError(f"{name} must be a whole number of at least 1, got {n!r}")
+    return int(n)
+
+
 def edges_from_centers(c: Sequence[float]) -> list[float]:
     if len(c) == 0:
         return [0.0, 1.0]
@@ -250,7 +257,7 @@ def _lattice(lo: float, hi: float, n: int) -> list[float]:
     places = max(0, -math.floor(math.log10(step))) + 2
     k0 = math.floor((lo - origin) / step + 1e-9)
     k1 = math.ceil((hi - origin) / step - 1e-9)
-    return [round(origin + k * step, places) for k in range(k0, k1 + 1)]
+    return sorted({round(origin + k * step, places) for k in range(k0, k1 + 1)})
 
 
 def levels(values: Array, spec: int | Sequence[float] | None, *, filled: bool) -> list[float]:
