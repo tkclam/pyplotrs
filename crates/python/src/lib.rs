@@ -159,6 +159,16 @@ fn grid_axes<'py>(
     Some((f64_bytes(py, &x), f64_bytes(py, &y)))
 }
 
+/// `a + k * b`, value by value, as float64 bytes.
+#[pyfunction]
+fn add<'py>(py: Python<'py>, a: F64s, b: F64s, k: f64) -> PyResult<Bound<'py, PyBytes>> {
+    if a.len() != b.len() {
+        return Err(PyValueError::new_err("columns of different lengths"));
+    }
+    let sum: Vec<f64> = a.iter().zip(b.iter()).map(|(a, b)| a + k * b).collect();
+    Ok(f64_bytes(py, &sum))
+}
+
 /// x and y of points at angles `theta` and radii `r` around a center where the
 /// radius is `rmin`, as float64 bytes. Radii below that become `inside`.
 #[pyfunction]
@@ -373,6 +383,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(contour_lines, m)?)?;
     m.add_function(wrap_pyfunction!(point_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(grid_axes, m)?)?;
+    m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(polar, m)?)?;
     m.add_function(wrap_pyfunction!(cell_span, m)?)?;
     m.add_function(wrap_pyfunction!(color_index, m)?)?;

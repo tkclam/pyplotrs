@@ -261,6 +261,18 @@ def figsize_points(figsize: Sequence[float], units: str) -> tuple[float, float]:
 # -- ranges ----------------------------------------------------------------------
 
 
+def plus(a: Array, b: Array) -> Array:
+    return array("d", _core.add(a, b, 1.0))
+
+
+def minus(a: Array, b: Array) -> Array:
+    return array("d", _core.add(a, b, -1.0))
+
+
+def times(a: Array, k: float) -> Array:
+    return a if k == 1.0 else array("d", _core.add(array("d", bytes(8 * len(a))), a, k))
+
+
 def union(
     a: tuple[float, float] | None, b: tuple[float, float] | None
 ) -> tuple[float, float] | None:

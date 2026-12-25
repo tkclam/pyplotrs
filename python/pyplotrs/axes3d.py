@@ -327,10 +327,8 @@ def _pieces(m: Mark3D, box: Box) -> list[_Pieces]:
                     c.append(min(max(e[k], lo), hi))  # cut by the limits, a box stays a box
         out = [_Pieces("poly", corners, faces, m.color, edge=_darker(m.color), width=0.6)]
     else:  # quiver
-        both = tuple(
-            data.f64([*c, *(a + b for a, b in zip(c, d, strict=True))])
-            for c, d in zip(cols, m.extra, strict=True)
-        )
+        x, y, z = (array("d", [*c, *data.plus(c, d)]) for c, d in zip(cols, m.extra, strict=True))
+        both = (x, y, z)
         whole: list[tuple[int, ...]] = []
         cut: list[tuple[int, ...]] = []  # those whose head is out of sight
         for i in range(n):
@@ -585,8 +583,9 @@ class Axes3D(AxesBase):
         """
         xs = data.column(x, "quiver(): x")
         n = len(xs)
+        scale = _check.number("scale", scale)
         vec = tuple(
-            data.f64([scale * s for s in data.full(c, n, f"quiver(): {k}")])
+            data.times(data.full(c, n, f"quiver(): {k}"), scale)
             for k, c in (("u", u), ("v", v), ("w", w))
         )
         return self._mark(
@@ -647,10 +646,7 @@ class Axes3D(AxesBase):
             assert isinstance(m, Mark3D)
             cols = [m.xs, m.ys, m.zs]
             if m.extra is not None:
-                cols = [
-                    data.f64([a + b for a, b in zip(c, e, strict=True)])
-                    for c, e in zip(cols, m.extra, strict=True)
-                ] + cols
+                cols = [data.plus(c, e) for c, e in zip(cols, m.extra, strict=True)] + cols
             for i in range(3):
                 for c in cols[i::3]:
                     spans[i] = data.union(spans[i], _core.finite_range(c))

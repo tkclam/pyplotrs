@@ -768,7 +768,7 @@ class Axes(AxesBase):
                 data.f64([v - hw for v in xs]),
                 b,
                 data.f64([v + hw for v in xs]),
-                data.f64([p + q for p, q in zip(b, h, strict=True)]),
+                data.plus(b, h),
                 fill,
                 None if edgecolor is None else self.theme.color(edgecolor),
                 self._width(edgewidth, 0.75),
@@ -814,7 +814,7 @@ class Axes(AxesBase):
             Rects(
                 lft,
                 data.f64([v - hh for v in ys]),
-                data.f64([p + q for p, q in zip(lft, w, strict=True)]),
+                data.plus(lft, w),
                 data.f64([v + hh for v in ys]),
                 fill,
                 None if edgecolor is None else self.theme.color(edgecolor),
@@ -961,7 +961,7 @@ class Axes(AxesBase):
         out = []
         colors = self._each("stackplot", color, len(columns), "series", alpha)
         for i, values in enumerate(columns):
-            top = data.f64([b + v for b, v in zip(base, values, strict=True)])
+            top = data.plus(base, values)
             col = colors[i] if colors else self._color(color, alpha, "area")
             out.append(
                 self._add(
@@ -1458,8 +1458,9 @@ class Axes(AxesBase):
         flat = [_flat(a) for a in (x, y, u, v)]
         xs = self._coords(flat[0], "x", "quiver(): x")
         ys = self._coords(flat[1], "y", "quiver(): y")
-        us = data.f64([s * scale for s in data.column(flat[2], "quiver(): u")])
-        vs = data.f64([s * scale for s in data.column(flat[3], "quiver(): v")])
+        scale = _check.number("scale", scale)
+        us = data.times(data.column(flat[2], "quiver(): u"), scale)
+        vs = data.times(data.column(flat[3], "quiver(): v"), scale)
         data.same_length("quiver", x=xs, y=ys, u=us, v=vs)
         return self._add(
             Arrows(xs, ys, us, vs, self._color(color, alpha), self._width(linewidth, 1.0)),

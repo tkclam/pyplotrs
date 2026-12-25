@@ -15,8 +15,6 @@ from __future__ import annotations
 
 import functools
 import math
-import operator
-from array import array
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, fields, replace
@@ -48,7 +46,7 @@ from ._canvas import (
     check_marker,
     dash,
 )
-from ._data import Array, column, f64, union
+from ._data import Array, column, f64, minus, plus, union
 from .colormaps import Colormap
 from .colors import RGBA, ColorLike, with_alpha
 from .norms import Norm
@@ -137,14 +135,6 @@ def _ranges(scale: Scale, *columns: Array) -> Range | None:
     for c in columns:
         out = union(out, _range(c, scale))
     return out
-
-
-def _plus(a: Array, b: Array) -> Array:
-    return array("d", map(operator.add, a, b))
-
-
-def _minus(a: Array, b: Array) -> Array:
-    return array("d", map(operator.sub, a, b))
 
 
 def _sample(n: int, k: int = 300) -> range:
@@ -1123,7 +1113,7 @@ class ErrorBars(Artist):
         def span(vals: Array, err: tuple[Array, Array] | None, scale: Scale) -> Range | None:
             if err is None:
                 return _range(vals, scale)
-            return _ranges(scale, vals, _minus(vals, err[0]), _plus(vals, err[1]))
+            return _ranges(scale, vals, minus(vals, err[0]), plus(vals, err[1]))
 
         return span(self.xs, self.xerr, xscale), span(self.ys, self.yerr, yscale)
 
@@ -1143,7 +1133,7 @@ class ErrorBars(Artist):
         for err, vals, vertical in ((self.yerr, self.ys, True), (self.xerr, self.xs, False)):
             if err is None:
                 continue
-            lo, hi = _minus(vals, err[0]), _plus(vals, err[1])
+            lo, hi = minus(vals, err[0]), plus(vals, err[1])
             bars = (self.xs, lo, self.xs, hi) if vertical else (lo, self.ys, hi, self.ys)
             canvas.segments(*bars, tf, color=self.color, width=self.linewidth)
             if self.capsize > 0:
@@ -1170,7 +1160,7 @@ class ErrorBars(Artist):
     def peak(self, lo: float, hi: float) -> float | None:
         if self.yerr is None:
             return _peak(self.xs, self.ys, lo, hi)
-        tops = _plus(self.ys, self.yerr[1])
+        tops = plus(self.ys, self.yerr[1])
         return _highest(_peak(self.xs, tops, lo, hi), _peak(self.xs, self.ys, lo, hi))
 
 
@@ -1188,7 +1178,7 @@ class Arrows(Artist):
     head_width: float = 2.2
 
     def _ends(self) -> tuple[Array, Array]:
-        return _plus(self.xs, self.us), _plus(self.ys, self.vs)
+        return plus(self.xs, self.us), plus(self.ys, self.vs)
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         x1, y1 = self._ends()
