@@ -25,6 +25,7 @@ from ._axis import Axis
 from ._canvas import NO_LINE, Canvas, dash
 from ._frame import (
     ANY,
+    ColorbarSpec,
     Layout,
     Place,
     Rooms,
@@ -962,13 +963,14 @@ class Axes3D(AxesBase):
     # -- interactive export -------------------------------------------------------
 
     def _colorbar_images(
-        self, width: float, height: float
+        self, width: float, height: float, more: list[ColorbarSpec]
     ) -> list[tuple[str, tuple[float, float], bytes]]:
-        """The colorbars beside and below a plot in a cell of this size, as SVG
-        files and their size: the viewer turns the plot, not these."""
+        """The colorbars beside and below a plot in a cell of this size, and ``more``,
+        as SVG files and their size: the viewer turns the plot, not these."""
         out = []
         for vertical in (True, False):
-            bars = [cb for cb in self._colorbars if (cb.orientation == "vertical") == vertical]
+            bars = [cb for cb in self._colorbars if not cb.beside] + more
+            bars = [cb for cb in bars if (cb.orientation == "vertical") == vertical]
             if not bars:
                 continue
             line = self.theme.tick_label_size * 1.5

@@ -166,6 +166,15 @@ im = ax.imshow(z, cmap="magma", norm="log")
 fig.colorbar(im, label="intensity")
 ```
 
+Its ends are pointed where there are values beyond its limits. Plots that share
+their limits can share a colorbar as well:
+
+```python
+left = axs[0][0].imshow(z)
+right = axs[0][1].imshow(2 * z, norm=left.norm)
+fig.colorbar(left, ax=axs[0], label="intensity")
+```
+
 `scatter` and `line` take `c=values` to color points, or a line along its
 length, by value (a walking path colored by time, say):
 

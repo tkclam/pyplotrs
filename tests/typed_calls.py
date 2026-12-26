@@ -87,6 +87,8 @@ ax.secondary_yaxis("log")  # error
 # Colorbars.
 image = ax.imshow(np.eye(3))
 fig.colorbar(image, ticks=x, formatter="{x:.2f}")
+fig.colorbar(image, ax=[ax], extend="max")
+fig.colorbar(image, extend="up")  # error
 fig.colorbar(ax.scatter(x, x, c=x))
 ax.scatter(x, x, size=[1.0, 2.0], color=["red", "C1"])
 ax.scatter(x, x, size=x)

@@ -17,14 +17,14 @@ import html
 import math
 import os
 import textwrap
-from collections.abc import Sequence
-from dataclasses import replace
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload
 
 from . import _check, _data, _frame, _hints, _legend
 from ._canvas import Canvas
 from ._frame import ColorbarSpec, Place
-from .artists import Mappable
+from .artists import ContourSet, FilledContours, Mappable
 from .axes import Axes, AxesBase
 from .colors import to_hex
 from .text import Label, as_label, plain
@@ -221,31 +221,44 @@ class Figure(_hints.Strict):
         self,
         mappable: Mappable,
         *,
+        ax: Any = None,
         label: Label | None = None,
         orientation: Literal["vertical", "horizontal"] = "vertical",
         shrink: float = 1.0,
         ticks: _data.Floats | None = None,
         formatter: FormatterLike | None = None,
+        extend: Literal["auto", "neither", "both", "min", "max"] = "auto",
     ) -> None:
         """A colorbar for a colormapped mark (from ``imshow``, ``scatter(c=...)``,
         ``contourf``, ...), beside or below the axes holding it. Colorbars of
         several marks on one axes stand side by side.
 
+        ``ax`` lists the axes that it is for, if they are several, such as the ``axs``
+        of `subplots`: it then stands beside all of them. Give their marks the same
+        limits, for example with ``norm=mappable.norm``.
+
         ``orientation="horizontal"`` puts it below. ``shrink`` is its length as a
         fraction of the plot's. ``ticks`` places ticks by hand, and ``formatter``
         labels them, like ``yformatter`` in `Axes.set`. ``label`` names the quantity, and
-        ``mappable`` is the mark.
+        ``mappable`` is the mark. ``extend`` says which ends are pointed, to show that
+        there are values beyond them, by default those where there are some.
         """
         if getattr(mappable, "cmap", None) is None or getattr(mappable, "norm", None) is None:
             raise TypeError(
                 "colorbar() needs a colormapped mark, e.g. the result of imshow() or scatter(c=...)"
             )
         _check.choice("orientation", orientation, ("vertical", "horizontal"))
+        _check.choice("extend", extend, ("auto", "neither", "both", "min", "max"))
+        if isinstance(mappable, (ContourSet, FilledContours)) and extend not in ("auto", "neither"):
+            raise ValueError("contours have no colors beyond their levels; add levels instead")
         if isinstance(formatter, str):
             _check.template("formatter", formatter)
-        ax = next(filter(None, (ax._holder(mappable) for ax in self.axes)), None)
-        if ax is None:
+        owner = next(filter(None, (ax._holder(mappable) for ax in self.axes)), None)
+        if owner is None:
             raise ValueError("colorbar(): that mark is not in this figure")
+        beside = None if ax is None else self._members(ax)
+        if beside == [owner]:
+            beside = None
         spec = ColorbarSpec(
             mappable,
             None if label is None else as_label(label),
@@ -253,8 +266,51 @@ class Figure(_hints.Strict):
             _check.positive("shrink", shrink),
             None if ticks is None else [float(t) for t in ticks],
             formatter,
+            extend,
+            beside,
+            beside or [owner],
         )
-        ax._colorbars = [cb for cb in ax._colorbars if cb.mappable is not mappable] + [spec]
+        shown = {cb.mappable for ax in self.axes for cb in ax._colorbars}
+        if beside and any(m not in shown for m in spec.alike(limits=False)):
+            _data.warn(
+                "colorbar(): another mark on these axes has the same colormap with other limits, "
+                "so the colorbar does not fit it; pass norm=mark.norm to share them"
+            )
+        owner._colorbars = [cb for cb in owner._colorbars if cb.mappable is not mappable] + [spec]
+
+    def _members(self, axs: Any) -> list[AxesBase]:
+        """The axes of this figure that ``axs`` holds, one or nested lists or a dict of
+        them, in the order they were added."""
+
+        def flat(axs: Any) -> Iterator[Any]:
+            if isinstance(axs, (AxesBase, str)) or not isinstance(axs, Iterable):
+                yield axs
+            else:
+                for ax in axs.values() if isinstance(axs, Mapping) else axs:
+                    yield from flat(ax)
+
+        given = list(flat(axs))
+        for ax in given:
+            if not isinstance(ax, AxesBase):
+                raise TypeError(f"colorbar(): ax must be axes or a list of them, got {ax!r}")
+            if ax not in self.axes:
+                raise ValueError("colorbar(): ax has an axes that is not a panel of this figure")
+        if not given:
+            raise ValueError("colorbar(): ax is empty")
+        return [ax for ax in self.axes if ax in given]
+
+    def _outer_colorbars(self) -> list[ColorbarSpec]:
+        """The colorbars that stand beside several axes."""
+        return [cb for ax in self.axes for cb in ax._colorbars if cb.beside]
+
+    def _last_of(self, ax: AxesBase) -> list[ColorbarSpec]:
+        """The colorbars for several axes that go with ``ax`` where each axes is shown
+        by itself, as its own."""
+        return [
+            replace(cb, beside=None)
+            for cb in self._outer_colorbars()
+            if cb.beside and cb.beside[-1] is ax
+        ]
 
     # -- layout ----------------------------------------------------------------------
 
@@ -276,6 +332,8 @@ class Figure(_hints.Strict):
         fig._slots = [(ax, (0, 0, 1, 1))]
         views = self._views()
         fig._views = lambda: views  # type: ignore[method-assign]
+        outer = [replace(cb, beside=[ax]) for cb in self._last_of(ax)]
+        fig._outer_colorbars = lambda: outer  # type: ignore[method-assign]
         return fig
 
     def _tracks(
@@ -304,10 +362,10 @@ class Figure(_hints.Strict):
 
     def _arrange(
         self, canvas: Canvas, area: tuple[float, float, float, float]
-    ) -> tuple[list[Any], list[Place], tuple[float, float]]:
+    ) -> tuple[list[Any], list[Place], list[_OuterBar], tuple[float, float]]:
         """Measure every axes and place it in ``area`` (left, top, right,
-        bottom). Also tells how much wider and higher the page must be for the
-        plots to fit (0 if they do)."""
+        bottom), and the colorbars that are for several. Also tells how much wider
+        and higher the page must be for the plots to fit (0 if they do)."""
         left, top, right, bottom = area
         views = self._views()
         hint = (
@@ -329,11 +387,14 @@ class Figure(_hints.Strict):
             """Whether a label is longer than the room it has."""
             return any(n > place.room(along_y).limit + 0.01 for _, n, along_y in plan.labels)
 
-        def actual(ax: Any, place: Place) -> tuple[float, float]:
-            """The size of the plot, which an equal aspect can make much smaller."""
+        def actual_rect(ax: Any, place: Place) -> _legend.Rect:
+            """Where the plot is, which an equal aspect can make much smaller."""
             if isinstance(ax, Axes):
-                return _frame.plot_rect(ax, views[ax.xaxis], views[ax.yaxis], place.plot)[2:]
-            return place.plot[2:]
+                return _frame.plot_rect(ax, views[ax.xaxis], views[ax.yaxis], place.plot)
+            return place.plot
+
+        def actual(ax: Any, place: Place) -> tuple[float, float]:
+            return actual_rect(ax, place)[2:]
 
         def spills(plan: Any, place: Place) -> bool:
             """Whether a tick label leaves the cell, which happens when the
@@ -344,13 +405,36 @@ class Figure(_hints.Strict):
             return left > before + OUTER / 2 or right > after + OUTER / 2
 
         axes = self.axes
+        shared = [
+            (cb, [i for i, ax in enumerate(axes) if ax in (cb.beside or ())])
+            for cb in self._outer_colorbars()
+        ]
+
+        def measure_shared(places: list[Place] | None) -> list[_OuterBar]:
+            out = []
+            for cb, members in shared:
+                bar = _OuterBar(replace(cb, beside=None), members)
+                if places is None:
+                    _, rows, columns = self._spans(members)
+                    size, room = (hint[0] * len(columns), hint[1] * len(rows)), _frame.ANY
+                else:
+                    place = bar.place(places, [actual_rect(axes[i], places[i]) for i in members])
+                    size, room = place.plot[2:], (place.room(), place.room(True))
+                bar.above = _frame.measure_colorbars(canvas, [bar.spec], bar.plan, size, room)
+                out.append(bar)
+            return out
+
+        bars = measure_shared(None)
         plans = [measure(ax, size, _frame.ANY) for ax, size in zip(axes, sizes, strict=True)]
         inner = self._inner(plans)
         plans = [
             measure(ax, size, _frame.ANY) if id(ax) in inner else plan
             for ax, size, plan in zip(axes, sizes, plans, strict=True)
         ]
-        places, more = self._place(area, plans)
+        places, more = self._place(area, plans, bars)
+        if bars:  # whose length is known now
+            bars = measure_shared(places)
+            places, more = self._place(area, plans, bars)
         # Wrapping a label takes space from the plots, which can make another
         # one too long; this settles at once in practice.
         for _ in range(3):
@@ -366,10 +450,18 @@ class Figure(_hints.Strict):
                 measure(ax, size, (place.room(), place.room(True)))
                 for ax, size, place in zip(axes, sizes, places, strict=True)
             ]
-            places, more = self._place(area, plans)
+            bars = measure_shared(places)
+            places, more = self._place(area, plans, bars)
+        for bar in bars:
+            rects = [actual_rect(axes[i], places[i]) for i in bar.members]
+            bar.at = bar.place(places, rects)
+            bar.outset += bar.clearance(plans, rects)
         cut = [
             plain(label)
-            for plan, place in zip(plans, places, strict=True)
+            for plan, place in [
+                *zip(plans, places, strict=True),
+                *((bar.plan, bar.at) for bar in bars),
+            ]
             for label, n, along_y in plan.labels
             if n > place.room(along_y).limit + 0.01
         ]
@@ -379,7 +471,14 @@ class Figure(_hints.Strict):
                 + (f" (and {len(cut) - 1} more labels)" if len(cut) > 1 else "")
                 + "; shorten it, make its font smaller or make the figure larger"
             )
-        return plans, places, more
+        return plans, places, bars, more
+
+    def _spans(self, members: list[int]) -> tuple[tuple[int, int], range, range]:
+        """The last row and column that some of the axes cover, and all they do."""
+        spans = [self._slots[i][1] for i in members]
+        rows = range(min(s[0] for s in spans), max(s[0] + s[2] for s in spans))
+        columns = range(min(s[1] for s in spans), max(s[1] + s[3] for s in spans))
+        return (rows[-1], columns[-1]), rows, columns
 
     def _inner(self, plans: list[Any]) -> dict[int, frozenset[str]]:
         """What each axes can leave to the one at the edge of the grid that
@@ -429,9 +528,10 @@ class Figure(_hints.Strict):
         return [TIGHT if bare.get(i + axis) else wide for i in range(n - 1)]
 
     def _place(
-        self, area: tuple[float, float, float, float], plans: list[Any]
+        self, area: tuple[float, float, float, float], plans: list[Any], bars: list[_OuterBar]
     ) -> tuple[list[Place], tuple[float, float]]:
-        """Where each axes goes, given the margins it needs."""
+        """Where each axes goes, given the margins it needs, and those of the
+        colorbars for several axes."""
         left, top, right, bottom = area
 
         def edges(side: str, axis: int, at_start: bool) -> list[float]:
@@ -450,6 +550,31 @@ class Figure(_hints.Strict):
                 beside.setdefault((r, rs), []).append(plan)
         for (r, _), row in beside.items():
             tops[r] = max(tops[r], max(p.above for p in row) + max(p.title_h for p in row))
+        own = lefts[:], rights[:], tops[:], bottoms[:]
+        for k, bar in enumerate(bars):
+            (row, column), rows_, columns = self._spans(bar.members)
+            m, axis = bar.plan.margins, int(bar.vertical)
+            last, side, along = (
+                (column, "right", rows_) if bar.vertical else (row, "bottom", columns)
+            )
+            # Those that are there already, next to some of the same axes.
+            bar.outset = 0.0
+            for other in bars[:k]:
+                ends, *across = self._spans(other.members)
+                same_side = other.vertical == bar.vertical and ends[axis] == last
+                if same_side and set(along) & set(across[1 - axis]):
+                    bar.outset = max(bar.outset, other.outset + other.thick)
+            at_edge = [
+                getattr(plans[i].margins, side)
+                for i in bar.members
+                if sum(self._slots[i][1][axis::2]) - 1 == last
+            ]
+            tracks = rights if bar.vertical else bottoms
+            tracks[last] = max(tracks[last], max(at_edge) + bar.outset + bar.thick)
+            tops[rows_[0]] = max(tops[rows_[0]], bar.above)
+            if not bar.vertical:
+                lefts[columns[0]] = max(lefts[columns[0]], m.left)
+                rights[columns[-1]] = max(rights[columns[-1]], m.right)
         cols, more_w = self._tracks(
             left, right - left, self.ncols, self.width_ratios, lefts, rights, self._gaps(plans, 1)
         )
@@ -461,8 +586,8 @@ class Figure(_hints.Strict):
             c1, r1 = c + cs - 1, r + rs - 1
             x0, x1 = cols[c][0], sum(cols[c1])
             y0, y1 = rows[r][0], sum(rows[r1])
-            cx, cy = x0 - lefts[c], y0 - tops[r]
-            cell = (cx, cy, x1 + rights[c1] - cx, y1 + bottoms[r1] - cy)
+            cx, cy = x0 - own[0][c], y0 - own[2][r]
+            cell = (cx, cy, x1 + own[1][c1] - cx, y1 + own[3][r1] - cy)
             places.append(Place((x0, y0, x1 - x0, y1 - y0), cell))
         # Titles beside each other take the baseline of the highest.
         highest: dict[tuple[int, int], float] = {}
@@ -538,7 +663,7 @@ class Figure(_hints.Strict):
                 else:
                     bottom -= legend_box.height + LEGEND_GAP
 
-        plans, places, more = self._arrange(canvas, (left, top, right, bottom))
+        plans, places, bars, more = self._arrange(canvas, (left, top, right, bottom))
         if any(more):
             _data.warn(
                 f"the plots do not fit on this {w:.0f} x {h:.0f} pt page, so some run off it; "
@@ -552,6 +677,9 @@ class Figure(_hints.Strict):
                 else:
                     ax._draw(canvas, plan, place)
 
+        for bar in bars:
+            ((cb, band, _),) = bar.plan.colorbars
+            _frame.draw_colorbar(canvas, cb, band, bar.at.plot, bar.outset, bar.at)
         if suptitle is not None:
             size, weight = th.suptitle_size, th.suptitle_weight
             with canvas.group(name="suptitle"):
@@ -697,6 +825,51 @@ class Figure(_hints.Strict):
     def __repr__(self) -> str:
         w, h = self.size
         return f"<Figure {w:g}x{h:g} pt, {len(self._slots)} axes>"
+
+
+@dataclass
+class _OuterBar:
+    """A colorbar beside several axes."""
+
+    spec: ColorbarSpec
+    #: Which of the figure's axes it is for.
+    members: list[int]
+    plan: _frame.Layout = field(default_factory=_frame.Layout)
+    #: The height of what it has above it.
+    above: float = 0.0
+    #: How far from the plots it starts.
+    outset: float = 0.0
+    #: Where the plots are, taken together.
+    at: Place = field(default_factory=lambda: Place((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)))
+
+    @property
+    def vertical(self) -> bool:
+        return self.spec.orientation == "vertical"
+
+    @property
+    def thick(self) -> float:
+        m = self.plan.margins
+        return m.right if self.vertical else m.bottom
+
+    def place(self, places: list[Place], rects: list[_legend.Rect]) -> Place:
+        return Place(_around(rects), _around([places[i].cell for i in self.members]))
+
+    def clearance(self, plans: list[Any], rects: list[_legend.Rect]) -> float:
+        """How far the axes reach beyond the last plot, with their labels."""
+        axis, side = (0, "right") if self.vertical else (1, "bottom")
+        x, y, w, h = _around(rects)
+        end = (x + w, y + h)[axis]
+        reach = [
+            r[axis] + r[axis + 2] + getattr(plans[i].margins, side)
+            for i, r in zip(self.members, rects, strict=True)
+        ]
+        return max(0.0, max(reach) - end)
+
+
+def _around(rects: list[_legend.Rect]) -> _legend.Rect:
+    """The smallest rectangle that holds all of ``rects``."""
+    x, y = min(r[0] for r in rects), min(r[1] for r in rects)
+    return x, y, max(r[0] + r[2] for r in rects) - x, max(r[1] + r[3] for r in rects) - y
 
 
 def _size(fontsize: float | None) -> float | None:

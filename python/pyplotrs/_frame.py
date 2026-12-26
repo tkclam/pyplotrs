@@ -23,6 +23,7 @@ from ._canvas import Canvas, Extent, HAlign, dash, part
 from ._data import union, warn
 from ._legend import Rect
 from .artists import Artist, ContourSet, FilledContours, Line, Mappable, View, WedgeLabel
+from .colors import with_alpha
 from .norms import BoundaryNorm, LogNorm, Norm, TwoSlopeNorm
 from .text import Label, plain
 
@@ -40,6 +41,7 @@ LETTER_GAP = 6.0  # between a panel letter and a title next to it
 OFFSET_GAP = 3.0
 CBAR_GAP = 8.0
 CBAR_WIDTH = 11.0
+SEAM = 0.5
 PIE_WRAP = 0.8  # the names of wedges wrap before the pie gets smaller than this
 PIE_MIN = 0.5  # and warn before it gets smaller than this
 INSET_PAD = 2.0  # kept free around an inset and its labels
@@ -425,9 +427,45 @@ class ColorbarSpec:
     shrink: float = 1.0
     ticks: list[float] | None = None
     formatter: Any = None
+    extend: Literal["auto", "neither", "both", "min", "max"] = "auto"
+    #: The axes it stands beside, if not just the one with the mark.
+    beside: list[Any] | None = None
+    #: The axes whose marks it is for.
+    axes: list[Any] = field(default_factory=list)
 
     def norm(self) -> Norm:
         return self.mappable.norm
+
+    def alike(self, *, limits: bool = True) -> list[Mappable]:
+        """The marks on its axes with this colormap, and with these limits if ``limits``,
+        else with others."""
+        ours, out = self.mappable, [self.mappable] if limits else []
+        for m in (m for ax in self.axes for m in ax._drawn()):
+            norm = getattr(m, "norm", None)
+            if m is not ours and norm is not None and getattr(m, "cmap", None) == ours.cmap:
+                same = type(norm) is type(ours.norm) and norm.limits == ours.norm.limits
+                if same == limits:
+                    out.append(m)
+        return out
+
+    def tips(self, length: float) -> tuple[float, float]:
+        """How long the pointed ends at the lowest and at the highest value are, on a
+        strip of this ``length`` in all. Each says that there are values beyond."""
+        if self.extend != "auto":
+            ends = self.extend in ("both", "min"), self.extend in ("both", "max")
+        elif isinstance(self.mappable, (ContourSet, FilledContours)):
+            ends = False, False  # nothing is drawn beyond the levels
+        else:
+            n = self.norm()
+            lo, hi = n.limits
+            near = 1e-9 * (hi - lo)  # within what rounding does
+            spans = [_core.finite_range(m._mapped, n._domain) for m in self.alike()]
+            ends = (
+                any(s[0] < lo - near for s in spans if s),
+                any(s[1] > hi + near for s in spans if s),
+            )
+        tip = min(CBAR_WIDTH, length / 4)
+        return tip * ends[0], tip * ends[1]
 
     def positions(self, values: Sequence[float]) -> list[float]:
         """Positions in 0..1 along the strip."""
@@ -535,9 +573,13 @@ def measure_colorbars(
     for them, side by side. Returns the height of the offsets above them."""
     above, m = 0.0, plan.margins
     for cb in colorbars:
+        if cb.beside:
+            continue  # the figure places it
         vertical = cb.orientation == "vertical"
         length = size[vertical] * min(1.0, cb.shrink)
-        ticks = cb.located(canvas.theme.unicode_minus, canvas, length)
+        tips = cb.tips(length)
+        strip = length - sum(tips)
+        ticks = cb.located(canvas.theme.unicode_minus, canvas, strip)
         band = AxisBand("right" if vertical else "bottom", ticks, cb.label)
         measure_band(canvas, band, room=room[vertical])
         plan.add_label(canvas, band)
@@ -550,7 +592,8 @@ def measure_colorbars(
             m.bottom += thick
             for p, text in zip(cb.positions(ticks.values), ticks.labels, strict=True):
                 half = _label_box(canvas, text, canvas.theme.tick_label_size)[0] / 2
-                plan.hanging.append((0.5 + (p - 0.5) * min(1.0, cb.shrink), half, half))
+                at = (tips[0] + p * strip) / length
+                plan.hanging.append((0.5 + (at - 0.5) * min(1.0, cb.shrink), half, half))
     over = plan.overhang(size[0])
     m.left, m.right = max(m.left, over[0]), max(m.right, over[1])
     return above
@@ -570,6 +613,20 @@ def draw_colorbar(
         sw = w * shrink
         rect = (x + (w - sw) / 2, y + h + outset + CBAR_GAP, sw, CBAR_WIDTH)
     rx, ry, rw, rh = rect
+    low, high = cb.tips(rect[2 + vertical])
+    # The outline, with a corner more where an end is pointed.
+    if vertical:
+        ry, rh = ry + high, rh - low - high
+        rect = (rx, ry, rw, rh)
+        middle = rx + rw / 2
+        below = [(rx + rw, ry + rh), *([(middle, ry + rh + low)] if low else []), (rx, ry + rh)]
+        above = [(rx, ry), *([(middle, ry - high)] if high else []), (rx + rw, ry)]
+    else:
+        rx, rw = rx + low, rw - low - high
+        rect = (rx, ry, rw, rh)
+        middle = ry + rh / 2
+        below = [(rx, ry), *([(rx - low, middle)] if low else []), (rx, ry + rh)]
+        above = [(rx + rw, ry + rh), *([(rx + rw + high, middle)] if high else []), (rx + rw, ry)]
 
     def along(positions: list[float]) -> list[float]:
         return [ry + rh * (1 - p) if vertical else rx + rw * p for p in positions]
@@ -581,8 +638,22 @@ def draw_colorbar(
         edges, ends = along([i / n for i in range(n + 1)]), [rx, rx + rw]
         size = (1, n, ends, edges) if vertical else (n, 1, edges, [ry, ry + rh])
         lut = cb.mappable.cmap.lut(cb.mappable.alpha)
+        for end, corners in ((t[0], below), (t[-1], above)):
+            if len(corners) == 3:
+                color = cb.mappable.cmap(end)
+                # A little into the strip, so that nothing shows between them.
+                over = [
+                    (x, y + math.copysign(SEAM, ry + rh / 2 - y))
+                    if vertical
+                    else (x + math.copysign(SEAM, rx + rw / 2 - x), y)
+                    for x, y in (corners[0], corners[2])
+                ]
+                corners = [over[0], *corners, over[1]] if cb.mappable.alpha >= 1 else corners
+                fill = with_alpha(color, cb.mappable.alpha)
+                canvas.path(*_columns(corners), fill=fill, close=True)
         canvas.colormapped_image(t, *size, lut, 0.0, 1.0, view=rect, nearest=classes)
-    canvas.rects([rx], [ry], [rx + rw], [ry + rh], stroke=canvas.theme.spine_color, width=0.8)
+    ink = canvas.theme.spine_color
+    canvas.path(*_columns(below + above), stroke=ink, width=0.8, close=True)
     if contours:  # shown as the lines they are
         for line, p in zip(contours.children, along(cb.positions(contours.levels)), strict=True):
             assert isinstance(line, Line)
@@ -591,6 +662,10 @@ def draw_colorbar(
             canvas.segments(*ends, color=line.color, width=line.linewidth, dash=stroke)
     majors, minors = (along(cb.positions(v)) for v in (band.ticks.values, band.ticks.minor))
     draw_band(canvas, band, rect, majors, minors, reach=place.reach(vertical))
+
+
+def _columns(points: list[tuple[float, float]]) -> tuple[list[float], list[float]]:
+    return [x for x, _ in points], [y for _, y in points]
 
 
 # -- the axes frame --------------------------------------------------------------

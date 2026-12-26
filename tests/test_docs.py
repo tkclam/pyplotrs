@@ -23,12 +23,13 @@ def namespace() -> dict:
     rng = np.random.default_rng(1)
     x = np.linspace(0.5, 9.5, 40)
     X, Y = np.meshgrid(x, x)
-    fig, ax = pp.subplots()
+    fig, axs = pp.subplots(2, 2)
+    ax = axs[0][0]
     axp, ax3 = pp.subplots(projection="polar")[1], pp.subplots(projection="3d")[1]
     z = np.exp(-((X - 5) ** 2 + (Y - 5) ** 2) / 9)
     a, b, c = (rng.normal(m, 1, 30) for m in (1, 2, 3))
     return {
-        "pp": pp, "np": np, "fig": fig, "ax": ax, "ax3": ax3, "axp": axp, "axs": pp.subplots(2, 2)[1],
+        "pp": pp, "np": np, "fig": fig, "ax": ax, "ax3": ax3, "axp": axp, "axs": axs,
         "x": x, "y": 2 + np.sin(x), "t": x, "v": np.cos(x), "e": [0.1, 0.2, 0.3],
         "z": z, "X": X, "Y": Y, "Z": z, "im": ax.imshow(z), "a": a, "b": b,
         "control": a, "drug_a": b, "drug_b": c, "names": ["a", "b", "c"], "h": [1, 2, 3],

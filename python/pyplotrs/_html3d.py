@@ -39,7 +39,7 @@ def interactive_html(fig: Figure, title: str, alt: str) -> str:
     for ax, (r, c, rs, cs) in fig._slots:
         if isinstance(ax, Axes3D):
             body = '<canvas class="pyplotrs3d"></canvas>'
-            for name, size, svg in ax._colorbar_images(cw * cs, ch * rs):
+            for name, size, svg in ax._colorbar_images(cw * cs, ch * rs, fig._last_of(ax)):
                 body += _image(svg, name, size)
         else:
             body = _image(fig._alone(ax, (cw * cs, ch * rs)).to_bytes("svg"), "still")

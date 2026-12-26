@@ -301,8 +301,7 @@ OPTIONS: dict[str, tuple[str, ...]] = {
 #: Options with no counterpart by another name.
 NOTES = {
     "fmt": "use linestyle=, marker= and color= instead of a format string",
-    "ax": "a colorbar goes beside the axes of its mark",
-    "cax": "a colorbar goes beside the axes of its mark",
+    "cax": "Figure.colorbar(mark, ax=[...]) puts it beside those axes",
     "bbox_inches": "the page is saved whole; choose its size with pp.subplots(figsize=...)",
     "pad_inches": "the page is saved whole; choose its size with pp.subplots(figsize=...)",
     "layout": _AUTO,

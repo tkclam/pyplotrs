@@ -416,7 +416,7 @@ def colorbar(values: list[float], **kwargs) -> tuple[pp.Figure, Ticks]:
 
 
 def colorbar_ticks(fig: pp.Figure) -> Ticks:
-    (plan,), _, _ = fig._arrange(fig._render(), (0, 0, *fig.size))
+    (plan,), *_ = fig._arrange(fig._render(), (0, 0, *fig.size))
     ((_, band, _),) = plan.colorbars
     return band.ticks
 
@@ -448,7 +448,7 @@ def test_boundary_and_custom_norms_keep_their_ticks():
     norm = pp.norms.BoundaryNorm([0, 0.1 + 0.2, 5, 100])
     _, ticks = colorbar([1, 50], norm=norm)
     assert ticks.labels == ["0", "0.3", "5", "100"]
-    _, ticks = colorbar([1, 50], norm=pp.norms.BoundaryNorm(list(range(21))))
+    _, ticks = colorbar([1, 19], norm=pp.norms.BoundaryNorm(list(range(21))))
     assert ticks.values == [0, 3, 6, 9, 12, 15, 18]
 
     class Named(pp.norms.Norm):

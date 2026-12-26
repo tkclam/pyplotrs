@@ -434,7 +434,7 @@ X3 = (X, X, X)
         (lambda fig, ax: ax.set(xlable="x"), "did you mean 'xlabel'"),
         (lambda fig, ax: ax.set(nonsense=1), "it has title, title_loc"),
         (lambda fig, ax: fig.save("a.png", bbox_inches="tight"), "saved whole"),
-        (lambda fig, ax: fig.colorbar(None, ax=ax), "beside the axes of its mark"),
+        (lambda fig, ax: fig.colorbar(None, cax=ax), "puts it beside those axes"),
         (lambda fig, ax: pp.subplots(dpi=300), r"Figure.save\(path, dpi=...\)"),
         (lambda fig, ax: pp.subplots(subplot_kw={}), "use projection="),
         (lambda fig, ax: pp.figure(layout="tight"), "layout is automatic"),

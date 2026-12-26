@@ -98,6 +98,7 @@ Every entry on the right runs as written, given an `ax`, or a 3D `ax3`, and your
 | `fig.add_gridspec(2, 3)` and `fig.add_subplot(gs[0, :2])` | `pp.figure(nrows=2, ncols=3).add_axes(0, 0, colspan=2)` |
 | `fig.suptitle("Title")` | `fig.suptitle("Title")` |
 | `fig.colorbar(im, ax=ax, label="mV")` | `fig.colorbar(im, label="mV")` |
+| `fig.colorbar(im, ax=axs, extend="max")` | `fig.colorbar(im, ax=axs, extend="max")`; by default the ends show by themselves whether there are values beyond |
 | `fig.savefig("f.png", dpi=300)` | `fig.save("f.png", dpi=300)` |
 | `fig.tight_layout()` | not needed |
 | `plt.show()` | not needed in a notebook; elsewhere, save and open the file |

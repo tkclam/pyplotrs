@@ -15,6 +15,8 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 - `scatter` takes a `size` or a `color` for each marker, on 2D and 3D axes.
 - `scatter(x, y, z, c=values)` and `line(x, y, z, c=values)` color 3D points, or a
   3D path along its length, and `ax.set(aspect="equal")` draws 3D space to scale.
+- `fig.colorbar(im, ax=axs)` puts one colorbar beside several plots, and its ends are
+  pointed where there are values beyond its limits (`extend=...`).
 - `fill_between(where=...)` shades only some of the points, up to where the curves cross.
 - `hist(weights=...)`, and `hist(bins="auto")` for the number of bins that suits the data.
 - `bar(yerr=...)` and `barh(xerr=...)` draw error bars, in a color that shows on the bar
