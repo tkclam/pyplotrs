@@ -7,6 +7,7 @@ from pyplotrs._legend import LOCATIONS
 
 from .conftest import decode_png, pixel
 from .drawn import RED, frame, shapes, texts
+from .lettering import collisions, off_page, written
 
 GRID = [[0.0, 1.0], [2.0, 3.0]]
 
@@ -132,7 +133,7 @@ def legend_box(fig, ax):
     return next(s.bounds for s in shapes(fig) if s.stroke == edge and s.fill and not s.clipped)
 
 
-@pytest.mark.parametrize("loc", LOCATIONS[1:])
+@pytest.mark.parametrize("loc", [loc for loc in LOCATIONS[1:] if "outside" not in loc])
 def test_the_legend_goes_where_it_is_told(loc):
     fig, ax = pp.subplots()
     ax.line([0, 1], [0, 1], label="a")
@@ -428,3 +429,47 @@ def test_3d_marks_have_keys_like_themselves():
     assert rule[0].width == 2 and rule[0].bounds[1] == rule[0].bounds[3]
     height = patch[0].bounds[3] - patch[0].bounds[1]
     assert 4 < height < fig.theme.legend_size
+
+
+# -- outside the plot ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["2d", "polar", "3d"])
+@pytest.mark.parametrize("loc", ["outside right", "outside bottom"])
+def test_a_legend_outside_has_its_own_room(kind, loc):
+    def draw(loc):
+        fig, ax = pp.subplots(projection=None if kind == "2d" else kind, figsize=(300, 240))
+        values = [[1, 2, 3]] * (3 if kind == "3d" else 2)
+        mark = ax.line(*values, c=[1, 2, 3], label="a line with a name")
+        fig.colorbar(mark, label="beside", orientation="vertical")
+        if kind == "2d":
+            ax.set(xlabel="below")
+        ax.legend(loc)
+        assert not collisions(fig) and not off_page(fig)
+        return {t.text: t.corners for t in written(fig)}
+
+    at, before = draw(loc), draw("upper left")
+    xs, ys = zip(*at["a line with a name"], strict=True)
+    others = [p for text, corners in at.items() if text != "a line with a name" for p in corners]
+    if loc == "outside right":  # beyond the colorbar as well
+        assert min(xs) > max(x for x, _ in others)
+        assert max(x for x, _ in at["beside"]) < max(x for x, _ in before["beside"]) - 50
+    else:
+        assert min(ys) > max(y for _, y in others)
+
+
+def test_a_legend_below_may_be_wider_than_its_plot():
+    fig, axs = pp.subplots(1, 3, figsize=(640, 200))
+    for ax in axs:
+        ax.line([1, 2], [1, 2], label="a name that is wider than this plot")
+    axs[0].legend("outside bottom")
+    axs[1].legend("outside right")
+    assert not off_page(fig) and not collisions(fig)
+
+
+def test_a_legend_beside_lines_up_with_the_top():
+    fig, ax = pp.subplots(figsize=(300, 200))
+    for i in range(12):
+        ax.line([1, 2], [1, i], label=f"line {i}")
+    ax.legend("outside right")  # taller than the plot would be
+    assert not off_page(fig)

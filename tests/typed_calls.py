@@ -88,6 +88,9 @@ ax.set(xscale="ln")  # error
 ax.set(xlable="x")  # error
 ax.legend("upper left", ncols=2)
 ax.legend("top left")  # error
+ax.legend("outside right")
+ax.bar([1, 2], [1, 2], color=("red", 0.5))
+ax.scatter(x, x, color="0.5", marker="*")
 
 ax.secondary_xaxis(1 / 30, label="time (s)").set(ticks=[0, 1], minor=2)
 ax.secondary_yaxis(lambda v: v + 273.15)

@@ -92,6 +92,8 @@ class Layout:
     hanging: list[tuple[float, float, float]] = field(default_factory=list)
     #: Each colorbar, its ticks and label, and how far from the plot it starts.
     colorbars: list[tuple[ColorbarSpec, AxisBand, float]] = field(default_factory=list)
+    #: A legend outside the plot, and how far from the plot it starts.
+    legend: tuple[_legend.Box, float] | None = None
 
     def add_label(self, canvas: Canvas, band: AxisBand, taken: float = 0.0) -> None:
         """Note the label of ``band``, which has ``taken`` points less room."""
@@ -600,6 +602,56 @@ def measure_colorbars(
 
 
 @part("colorbar")
+def measure_legend(
+    canvas: Canvas,
+    spec: _legend.LegendSpec | None,
+    marks: list[Artist],
+    plan: Layout,
+    size: tuple[float, float],
+) -> None:
+    """Widen the margins of a plot of about ``size`` for its legend if that goes
+    outside, beyond all else."""
+    if spec is None or not spec.loc.startswith("outside"):
+        return
+    items, m = _legend.entries(marks), plan.margins
+    if not items:
+        return
+    box = _legend.measure(canvas, items, spec)
+    if spec.loc == "outside right":
+        plan.legend = box, m.right
+        m.right += CBAR_GAP + box.width
+        m.bottom = max(m.bottom, box.height - size[1])
+    else:
+        plan.legend = box, m.bottom
+        m.bottom += CBAR_GAP + box.height
+        plan.hanging.append((0.5, box.width / 2, box.width / 2))
+        over = plan.overhang(size[0])
+        m.left, m.right = max(m.left, over[0]), max(m.right, over[1])
+
+
+def draw_legend(
+    canvas: Canvas,
+    spec: _legend.LegendSpec | None,
+    marks: list[Artist],
+    plan: Layout,
+    rect: Rect,
+    since: int,
+) -> None:
+    """The legend of ``marks``: in its own room, or in the plot, clear of what was
+    drawn after the first ``since`` nodes of the scene."""
+    x, y, w, h = rect
+    if plan.legend is not None:
+        box, outset = plan.legend
+        if box.spec.loc == "outside right":
+            at = x + w + outset + CBAR_GAP, y
+        else:
+            at = x + (w - box.width) / 2, y + h + outset + CBAR_GAP
+        _legend.draw(canvas, box, *at)
+    elif spec is not None and (items := _legend.entries(marks)):
+        box = _legend.measure(canvas, items, spec)
+        _legend.draw(canvas, box, *_legend.place(canvas, box, spec.loc, rect, since))
+
+
 def draw_colorbar(
     canvas: Canvas, cb: ColorbarSpec, band: AxisBand, plot: Rect, outset: float, place: Place
 ) -> None:
@@ -953,6 +1005,7 @@ def measure(
     m.left, m.right, m.top = max(m.left, over[0]), max(used["right"], over[1]), used["top"]
     hint = (width_hint, height_hint)
     m.top += max(above, measure_colorbars(canvas, ax._colorbars, plan, hint, room))
+    measure_legend(canvas, ax._legend, ax._drawn(), plan, hint)
     measure_title(canvas, ax, plan, room[0])
     return plan
 
@@ -1155,11 +1208,7 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
                     plot_rect(inset, views[inset.xaxis], views[inset.yaxis], shown),
                 )
             draw(inset, canvas, iplan, Place(shown, cell))
-    if ax._legend is not None:
-        items = _legend.entries(ax._drawn())
-        if items:
-            box = _legend.measure(canvas, items, ax._legend)
-            _legend.draw(canvas, box, *_legend.place(canvas, box, ax._legend.loc, rect, since))
+    draw_legend(canvas, ax._legend, ax._drawn(), plan, rect, since)
     ax._last_view, ax._last_ticks = view, (xt, yt)
     return view
 

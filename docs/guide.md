@@ -76,12 +76,13 @@ NaN and `None` leave a gap in a line or band, and so does a value the axis canno
 show, such as 0 on a log axis, in a line. Bars, bands and error bars that reach
 such a value run to the edge of the plot.
 
-Colors are names (`"steelblue"`, `"k"`), hex (`"#1f77b4"`), RGB tuples, or
-palette entries `"C0"`, `"C1"`, ... from the theme. A tuple of integers is 0-255
+Colors are names (`"steelblue"`, `"k"`), hex (`"#1f77b4"`), RGB tuples, levels of
+gray (`"0.7"`), or palette entries `"C0"`, `"C1"`, ... from the theme, and
+`("red", 0.5)` is a color with an opacity. A tuple of integers is 0-255
 bytes, and any other tuple is 0-1 fractions: write red as `(1.0, 0.0, 0.0)` or
 `(255, 0, 0)`. Line styles are `"solid"`, `"dashed"`, `"dotted"`, `"dashdot"` (or
 `-`, `--`, `:`, `-.`), with dashes in proportion to the width; markers are
-`o s ^ v D + x | _`.
+`o s ^ v < > D d p h * P X + x | _`.
 
 Without `color=`, lines, markers and bands each go through the palette from its
 start, so a line matches its band and its markers. Bars, boxes and other solid
@@ -154,7 +155,8 @@ ax.secondary_yaxis(lambda c: c + 273.15, label="temperature (K)")
 
 For other data on the same plot, use `ax.twinx()` or `ax.twiny()`.
 
-Other axes features: `ax.legend(loc="best", ncols=2)`,
+Other axes features: `ax.legend(loc="best", ncols=2)`, or beside its plot with
+`ax.legend("outside right")`,
 `ax.inset_axes((x, y, w, h))`, and `ax.set(frame=False)`. With `zoom=True` an inset
 is joined to the part of the plot that it shows.
 For panel letters, use `ax.set(letter="a")`: they line up with those of the other

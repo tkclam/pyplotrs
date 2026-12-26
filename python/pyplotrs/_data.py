@@ -105,7 +105,12 @@ def _number(v: Any, what: str) -> float:
     try:
         return float(v)
     except (TypeError, ValueError):
-        raise TypeError(f"{what} must be numbers, got {type(v).__name__}") from None
+        name = type(v).__name__
+        hint = ""
+        if name in ("timedelta", "timedelta64", "Timedelta"):
+            unit = "np.timedelta64(1, 's')" if name == "timedelta64" else "dt.timedelta(seconds=1)"
+            hint = f"; divide each by {unit} for seconds"
+        raise TypeError(f"{what} must be numbers, got {name}{hint}") from None
 
 
 def _floats(values: Any, what: str) -> Array:

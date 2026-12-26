@@ -5,15 +5,19 @@ A color can be given as:
 * a palette reference, ``"C0"``, ``"C1"``, ... (the figure theme's palette)
 * hex: ``"#rgb"``, ``"#rgba"``, ``"#rrggbb"`` or ``"#rrggbbaa"``
 * a CSS color name (``"steelblue"``) or a single letter (``"k"``, ``"r"``, ...)
+* one of matplotlib's old default colors, ``"tab:blue"``, or a level of gray from
+  black to white, ``"0.75"``
 * ``"none"``, which paints nothing
 * a tuple or array of 3 or 4 numbers: fractions in 0-1 (``(1.0, 0.5, 0)``) or
   bytes in 0-255 (``(255, 128, 0)``). All integers means bytes; otherwise every
   entry must lie in 0-1.
+* any of these with an opacity, ``("red", 0.5)``
 """
 
 from __future__ import annotations
 
 import difflib
+import re
 from collections.abc import Sequence
 from numbers import Integral, Real
 from typing import Any, TypeAlias
@@ -21,7 +25,22 @@ from typing import Any, TypeAlias
 from ._data import warn
 
 RGBA: TypeAlias = tuple[int, int, int, int]
-ColorLike: TypeAlias = str | Sequence[float]
+ColorLike: TypeAlias = str | Sequence[float] | tuple[str | Sequence[float], float]
+
+#: ``"tab:blue"`` and the others.
+_TAB = {
+    "blue": (31, 119, 180),
+    "orange": (255, 127, 14),
+    "green": (44, 160, 44),
+    "red": (214, 39, 40),
+    "purple": (148, 103, 189),
+    "brown": (140, 86, 75),
+    "pink": (227, 119, 194),
+    "gray": (127, 127, 127),
+    "olive": (188, 189, 34),
+    "cyan": (23, 190, 207),
+}
+_TAB["grey"] = _TAB["gray"]
 
 CSS_COLORS: dict[str, tuple[int, int, int]] = {
     "aliceblue": (240, 248, 255),
@@ -206,11 +225,15 @@ def _byte(v: float) -> int:
     return max(0, min(255, round(v)))
 
 
-def is_number_color(color: Any) -> bool:
-    """Whether ``color`` is one color given as numbers, not a list of colors."""
-    if isinstance(color, str) or not hasattr(color, "__len__") or len(color) not in (3, 4):
+def is_one_color(color: Any) -> bool:
+    """Whether ``color`` is one color, not a list of colors."""
+    if isinstance(color, str):
+        return True
+    if not hasattr(color, "__len__"):
         return False
-    return all(isinstance(v, Real) for v in color)
+    if len(color) == 2:  # a color and its opacity
+        return isinstance(color[1], Real) and not isinstance(color[0], Real)
+    return len(color) in (3, 4) and all(isinstance(v, Real) for v in color)
 
 
 def _from_numbers(values: tuple[Any, ...]) -> RGBA:
@@ -252,16 +275,26 @@ def to_rgba(color: ColorLike, palette: Sequence[RGBA] = ()) -> RGBA:
         name = color.lower().replace(" ", "")
         if name == "none":
             return (255, 255, 255, 0)
-        named = CSS_COLORS.get(name)
+        if re.fullmatch(r"\d*\.?\d+|\d+\.", name):
+            if float(name) > 1:
+                raise ValueError(f"a level of gray runs from '0' to '1', got {color!r}")
+            level = _byte(255 * float(name))
+            return (level, level, level, 255)
+        named = _TAB.get(name[4:]) if name.startswith("tab:") else CSS_COLORS.get(name)
         if named is None:
             meant = difflib.get_close_matches(name, CSS_COLORS, 1)
             hint = f"; did you mean {meant[0]!r}?" if meant else ""
             raise ValueError(f"unknown color {color!r}{hint}")
         return (*named, 255)
     try:
-        values = tuple(color)
+        values: tuple[Any, ...] = tuple(color)
     except TypeError:
         raise TypeError(f"expected a color string or tuple, got {color!r}") from None
+    if len(values) == 2 and is_one_color(values):
+        opacity = float(values[1])
+        if not 0 <= opacity <= 1:
+            raise ValueError(f"the opacity of a color runs from 0 to 1, got {color!r}")
+        return with_alpha(to_rgba(values[0], palette), opacity)
     if len(values) not in (3, 4):
         raise ValueError(f"a color tuple needs 3 or 4 components, got {color!r}")
     return _from_numbers(values)

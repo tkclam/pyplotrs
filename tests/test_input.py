@@ -265,3 +265,11 @@ def test_typed_arrays_are_read_by_their_own_type(code):
         return fig.to_bytes("svg")
 
     assert drawn(array.array(code, [1, 3, 2])) == drawn([1.0, 3.0, 2.0])
+
+
+def test_time_differences_say_how_to_convert_them():
+    _, ax = pp.subplots()
+    waits = [dt.timedelta(seconds=s) for s in (1, 60)]
+    with pytest.raises(TypeError, match=r"got timedelta; divide each by dt.timedelta\(seconds=1\)"):
+        ax.line(waits, [1, 2])
+    ax.line([w / dt.timedelta(seconds=1) for w in waits], [1, 2])

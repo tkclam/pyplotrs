@@ -30,8 +30,10 @@ from ._frame import (
     Place,
     Rooms,
     draw_colorbar,
+    draw_legend,
     draw_title,
     measure_colorbars,
+    measure_legend,
     measure_title,
     thinned,
     touch,
@@ -775,6 +777,7 @@ class Axes3D(AxesBase):
     def _measure(self, canvas: Canvas, size: tuple[float, float], room: Rooms = ANY) -> Layout:
         plan = Layout()
         plan.margins.top += measure_colorbars(canvas, self._colorbars, plan, size, room)
+        measure_legend(canvas, self._legend, self._artists, plan, size)
         measure_title(canvas, self, plan, room[0])
         return plan
 
@@ -955,12 +958,7 @@ class Axes3D(AxesBase):
         for cb, band, outset in plan.colorbars:
             draw_colorbar(canvas, cb, band, rect, outset, place)
         draw_title(canvas, self, plan, place, rect)
-        if self._legend is not None:
-            items = _legend.entries(self._artists)
-            if items:
-                box = _legend.measure(canvas, items, self._legend)
-                at = _legend.place(canvas, box, self._legend.loc, rect, since)
-                _legend.draw(canvas, box, *at)
+        draw_legend(canvas, self._legend, self._artists, plan, rect, since)
 
     # -- interactive export -------------------------------------------------------
 
@@ -1030,8 +1028,13 @@ class Axes3D(AxesBase):
         legend = None
         if self._legend is not None:
             items = _legend.entries(self._artists)
+            inside = {
+                "best": "upper right",
+                "outside right": "upper right",
+                "outside bottom": "lower center",
+            }
             legend = {
-                "loc": "upper right" if self._legend.loc == "best" else self._legend.loc,
+                "loc": inside.get(self._legend.loc, self._legend.loc),
                 "entries": [
                     {
                         "kind": k.kind,

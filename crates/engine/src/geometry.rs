@@ -418,58 +418,63 @@ pub fn simplify_polyline(pts: &[Point], tol: f64) -> Vec<Point> {
 }
 
 /// Marker names understood by [`marker_path`].
-pub const MARKERS: &[&str] = &["o", "s", "^", "v", "D", "+", "x", "|", "_"];
+pub const MARKERS: &[&str] = &[
+    "o", "s", "^", "v", "<", ">", "D", "d", "p", "h", "*", "P", "X", "+", "x", "|", "_",
+];
 
 /// Markers drawn as strokes only (they have no area to fill).
 pub fn marker_is_stroked(marker: &str) -> bool {
     matches!(marker, "+" | "x" | "|" | "_")
 }
 
+/// The corners of the filled markers but the circle, for a radius of 1. The 3D viewer
+/// has the same table.
+#[rustfmt::skip]
+fn marker_corners(marker: &str) -> Option<&'static [(f64, f64)]> {
+    Some(match marker {
+        "s" => &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)],
+        "^" => &[(0.0, -1.0), (0.95, 0.8), (-0.95, 0.8)],
+        "v" => &[(0.0, 1.0), (-0.95, -0.8), (0.95, -0.8)],
+        "<" => &[(-1.0, 0.0), (0.8, -0.95), (0.8, 0.95)],
+        ">" => &[(1.0, 0.0), (-0.8, 0.95), (-0.8, -0.95)],
+        "D" => &[(0.0, -1.0), (0.8, 0.0), (0.0, 1.0), (-0.8, 0.0)],
+        "d" => &[(0.0, -1.0), (0.5, 0.0), (0.0, 1.0), (-0.5, 0.0)],
+        "p" => &[(0.0, -1.0), (0.951, -0.309), (0.588, 0.809), (-0.588, 0.809), (-0.951, -0.309)],
+        "h" => &[
+            (0.0, -1.0), (0.866, -0.5), (0.866, 0.5), (0.0, 1.0), (-0.866, 0.5), (-0.866, -0.5),
+        ],
+        "*" => &[
+            (0.0, -1.0), (0.225, -0.309), (0.951, -0.309), (0.363, 0.118), (0.588, 0.809),
+            (0.0, 0.382), (-0.588, 0.809), (-0.363, 0.118), (-0.951, -0.309), (-0.225, -0.309),
+        ],
+        "P" => &[
+            (-0.35, -1.0), (0.35, -1.0), (0.35, -0.35), (1.0, -0.35), (1.0, 0.35), (0.35, 0.35),
+            (0.35, 1.0), (-0.35, 1.0), (-0.35, 0.35), (-1.0, 0.35), (-1.0, -0.35), (-0.35, -0.35),
+        ],
+        "X" => &[
+            (-0.5, -1.0), (0.0, -0.5), (0.5, -1.0), (1.0, -0.5), (0.5, 0.0), (1.0, 0.5),
+            (0.5, 1.0), (0.0, 0.5), (-0.5, 1.0), (-1.0, 0.5), (-0.5, 0.0), (-1.0, -0.5),
+        ],
+        _ => return None,
+    })
+}
+
 /// A marker outline of radius `r` centered on the origin.
 pub fn marker_path(marker: &str, r: f64) -> BezPath {
-    let mut p = BezPath::new();
-    let poly = |p: &mut BezPath, pts: &[(f64, f64)]| {
-        p.move_to(pts[0]);
-        for &q in &pts[1..] {
-            p.line_to(q);
-        }
-        p.close_path();
+    if let Some(corners) = marker_corners(marker) {
+        return polyline(corners.iter().map(|&(x, y)| Point::new(x * r, y * r)), true);
+    }
+    let lines: &[[(f64, f64); 2]] = match marker {
+        "+" => &[[(-r, 0.0), (r, 0.0)], [(0.0, -r), (0.0, r)]],
+        "x" => &[[(-r, -r), (r, r)], [(-r, r), (r, -r)]],
+        "|" => &[[(0.0, -r), (0.0, r)]],
+        "_" => &[[(-r, 0.0), (r, 0.0)]],
+        _ => return Circle::new(Point::ORIGIN, r).to_path(0.2),
     };
-    match marker {
-        "s" => poly(&mut p, &[(-r, -r), (r, -r), (r, r), (-r, r)]),
-        "^" => poly(
-            &mut p,
-            &[(0.0, -r), (0.95 * r, 0.8 * r), (-0.95 * r, 0.8 * r)],
-        ),
-        "v" => poly(
-            &mut p,
-            &[(0.0, r), (-0.95 * r, -0.8 * r), (0.95 * r, -0.8 * r)],
-        ),
-        "D" => poly(
-            &mut p,
-            &[(0.0, -r), (0.8 * r, 0.0), (0.0, r), (-0.8 * r, 0.0)],
-        ),
-        "+" => {
-            p.move_to((-r, 0.0));
-            p.line_to((r, 0.0));
-            p.move_to((0.0, -r));
-            p.line_to((0.0, r));
-        }
-        "x" => {
-            p.move_to((-r, -r));
-            p.line_to((r, r));
-            p.move_to((-r, r));
-            p.line_to((r, -r));
-        }
-        "|" => {
-            p.move_to((0.0, -r));
-            p.line_to((0.0, r));
-        }
-        "_" => {
-            p.move_to((-r, 0.0));
-            p.line_to((r, 0.0));
-        }
-        _ => p.extend(Circle::new(Point::ORIGIN, r).path_elements(0.2)),
+    let mut p = BezPath::new();
+    for &[from, to] in lines {
+        p.move_to(from);
+        p.line_to(to);
     }
     p
 }

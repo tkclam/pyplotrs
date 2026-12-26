@@ -30,6 +30,15 @@ GRID = [[0.0, 1.0], [2.0, 3.0]]
         ("#abc", (170, 187, 204, 255)),
         ((1.0, 0.0, 0.2, 0.5), (255, 0, 51, 128)),
         ([10, 20, 30], (10, 20, 30, 255)),
+        ("0", (0, 0, 0, 255)),
+        ("0.5", (128, 128, 128, 255)),
+        (".25", (64, 64, 64, 255)),
+        ("1.0", (255, 255, 255, 255)),
+        ("tab:blue", (31, 119, 180, 255)),
+        ("tab:grey", (127, 127, 127, 255)),
+        (("red", 0.5), (255, 0, 0, 128)),
+        (("#0000ff80", 0.5), (0, 0, 255, 64)),
+        (((0, 255, 0), 1), (0, 255, 0, 255)),
     ],
 )
 def test_colors_resolve(spec, want):
@@ -371,3 +380,33 @@ def test_the_css_color_table():
 def test_a_diverging_norm_is_centered_on_zero_unless_told():
     norm = norms.TwoSlopeNorm(vmin=-1, vmax=4)
     assert [norm(v) for v in (-1, -0.5, 0, 2, 4)] == [0, 0.25, 0.5, 0.75, 1]
+
+
+# -- a color with an opacity, and lists of two ---------------------------------------------------
+
+
+def test_a_color_with_an_opacity_is_one_color():
+    def fills(color, **options):
+        fig, ax = pp.subplots()
+        ax.bar([1, 2], [1, 2], color=color, **options)
+        return [s.fill for s in marks(fig) if s.kind != "marker"]
+
+    assert fills(("red", 0.5)) == [(255, 0, 0, 128)] * 2
+    assert fills(((0.0, 0.0, 1.0), 0.5), alpha=0.5) == [(0, 0, 255, 64)] * 2
+    assert fills(["0.2", "0.8"]) == [(51, 51, 51, 255), (204, 204, 204, 255)]
+    assert fills([("red", 0.5), "blue"]) == [(255, 0, 0, 128), (0, 0, 255, 255)]
+
+
+@pytest.mark.parametrize(
+    ("color", "message"),
+    [
+        ("1.5", "a level of gray runs from '0' to '1'"),
+        ("255", "a level of gray runs from '0' to '1'"),
+        ("tab:bleu", "unknown color 'tab:bleu'"),
+        (("red", 2), "the opacity of a color runs from 0 to 1"),
+        ((0.5, 0.5), "needs 3 or 4 components"),
+    ],
+)
+def test_colors_that_are_not(color, message):
+    with pytest.raises(ValueError, match=message):
+        to_rgba(color)

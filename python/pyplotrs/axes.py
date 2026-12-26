@@ -62,7 +62,7 @@ from .artists import (
     WedgeLabel,
     stars,
 )
-from .colors import RGBA, ColorLike, is_number_color, with_alpha
+from .colors import RGBA, ColorLike, is_one_color, with_alpha
 from .secondary import SecondaryAxis
 from .text import Label, as_label, plain
 from .theme import Theme
@@ -96,6 +96,8 @@ LegendLoc = Literal[
     "center left",
     "center right",
     "center",
+    "outside right",
+    "outside bottom",
 ]
 Corner = Literal["lower right", "lower left", "upper right", "upper left"]
 
@@ -208,7 +210,7 @@ class AxesBase(_hints.Strict):
     def _each(self, name: str, color: Any, n: int, items: str, alpha: float) -> list[RGBA] | None:
         """The colors of ``n`` items if ``color`` is a list with one for each,
         ``None`` if it is one color for all."""
-        if color is None or isinstance(color, str) or is_number_color(color):
+        if color is None or is_one_color(color):
             return None
         colors = list(data.unwrap(color))
         if len(colors) != n:
@@ -288,8 +290,9 @@ class AxesBase(_hints.Strict):
         """Show a legend for every mark that has a ``label``.
 
         ``loc`` is ``"best"`` (the corner covering the least data) or a spot
-        such as ``"upper left"`` or ``"lower center"``. The legend of an axes
-        with twins lists the marks of all of them.
+        such as ``"upper left"`` or ``"lower center"``; ``"outside right"`` and
+        ``"outside bottom"`` give it room of its own beside or below the plot. The
+        legend of an axes with twins lists the marks of all of them.
 
         ``ncols`` is the number of columns, ``title`` a heading, ``fontsize`` in
         points; ``frameon=False`` drops the box.
@@ -1473,7 +1476,7 @@ class Axes(AxesBase):
         if color is None:
             line_colors = [with_alpha(cm(nrm(v)), alpha) for v in lv]
         else:
-            one = isinstance(color, str) or is_number_color(color)
+            one = is_one_color(color)
             cycle = itertools.cycle([color] if one else data.unwrap(color))
             line_colors = [self._color(next(cycle), alpha) for _ in lv]
         linewidth = self._width(linewidth, 0.8)

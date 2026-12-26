@@ -77,7 +77,7 @@ def test_a_rejected_call_leaves_nothing_behind(draw):
 OPTIONS = {
     "linestyle": lambda ax: ax.line([0], [0], linestyle="dashdotted"),
     "hlines linestyle": lambda ax: ax.hlines([0], 0, 1, linestyle="Solid"),
-    "marker": lambda ax: ax.scatter([0], [0], marker="*"),
+    "marker": lambda ax: ax.scatter([0], [0], marker="%"),
     "line marker": lambda ax: ax.line([0], [0], marker="circle"),
     "color": lambda ax: ax.fill_between([0, 1], [0, 1], color="rde"),
     "cmap": lambda ax: ax.imshow(Z, cmap="virids"),

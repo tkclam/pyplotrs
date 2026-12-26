@@ -46,21 +46,43 @@ function camera(elev, azim){
 }
 const viewOf = (cam, p) => [dot(p, cam.right), dot(p, cam.up), dot(p, cam.dir)];
 
+// As in geometry.rs: the corners of the filled markers but the circle, and the lines of
+// the others, for a radius of 1.
+const CORNERS = {
+  "s": [[-1, -1], [1, -1], [1, 1], [-1, 1]],
+  "^": [[0, -1], [0.95, 0.8], [-0.95, 0.8]],
+  "v": [[0, 1], [-0.95, -0.8], [0.95, -0.8]],
+  "<": [[-1, 0], [0.8, -0.95], [0.8, 0.95]],
+  ">": [[1, 0], [-0.8, 0.95], [-0.8, -0.95]],
+  "D": [[0, -1], [0.8, 0], [0, 1], [-0.8, 0]],
+  "d": [[0, -1], [0.5, 0], [0, 1], [-0.5, 0]],
+  "p": [[0, -1], [0.951, -0.309], [0.588, 0.809], [-0.588, 0.809], [-0.951, -0.309]],
+  "h": [[0, -1], [0.866, -0.5], [0.866, 0.5], [0, 1], [-0.866, 0.5], [-0.866, -0.5]],
+  "*": [[0, -1], [0.225, -0.309], [0.951, -0.309], [0.363, 0.118], [0.588, 0.809], [0, 0.382], [-0.588, 0.809], [-0.363, 0.118], [-0.951, -0.309], [-0.225, -0.309]],
+  "P": [[-0.35, -1], [0.35, -1], [0.35, -0.35], [1, -0.35], [1, 0.35], [0.35, 0.35], [0.35, 1], [-0.35, 1], [-0.35, 0.35], [-1, 0.35], [-1, -0.35], [-0.35, -0.35]],
+  "X": [[-0.5, -1], [0, -0.5], [0.5, -1], [1, -0.5], [0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5], [-0.5, 1], [-1, 0.5], [-0.5, 0], [-1, -0.5]],
+};
+const STROKES = {
+  "+": [[-1, 0, 1, 0], [0, -1, 0, 1]],
+  "x": [[-1, -1, 1, 1], [-1, 1, 1, -1]],
+  "|": [[0, -1, 0, 1]],
+  "_": [[-1, 0, 1, 0]],
+};
+
 function drawMarker(ctx, cx, cy, d, shape, fc, ec){
   const r = d/2;
   ctx.lineJoin = "round"; ctx.lineCap = "round";
-  if (shape === "+" || shape === "x"){
-    ctx.strokeStyle = rgba(ec || fc); ctx.lineWidth = 1; ctx.beginPath();
-    if (shape === "+"){ ctx.moveTo(cx-r, cy); ctx.lineTo(cx+r, cy); ctx.moveTo(cx, cy-r); ctx.lineTo(cx, cy+r); }
-    else { ctx.moveTo(cx-r, cy-r); ctx.lineTo(cx+r, cy+r); ctx.moveTo(cx-r, cy+r); ctx.lineTo(cx+r, cy-r); }
-    ctx.stroke(); return;
-  }
   ctx.beginPath();
-  if (shape === "s"){ ctx.rect(cx-r, cy-r, 2*r, 2*r); }
-  else if (shape === "^"){ const s = r*0.95; ctx.moveTo(cx, cy-r); ctx.lineTo(cx+s, cy+r*0.8); ctx.lineTo(cx-s, cy+r*0.8); ctx.closePath(); }
-  else if (shape === "v"){ const s = r*0.95; ctx.moveTo(cx, cy+r); ctx.lineTo(cx-s, cy-r*0.8); ctx.lineTo(cx+s, cy-r*0.8); ctx.closePath(); }
-  else if (shape === "D"){ ctx.moveTo(cx, cy-r); ctx.lineTo(cx+r*0.8, cy); ctx.lineTo(cx, cy+r); ctx.lineTo(cx-r*0.8, cy); ctx.closePath(); }
-  else { ctx.arc(cx, cy, r, 0, 2*Math.PI); }
+  if (STROKES[shape]){
+    for (const [x0, y0, x1, y1] of STROKES[shape]){
+      ctx.moveTo(cx+r*x0, cy+r*y0); ctx.lineTo(cx+r*x1, cy+r*y1);
+    }
+    ctx.strokeStyle = rgba(ec || fc); ctx.lineWidth = 1; ctx.stroke(); return;
+  }
+  if (CORNERS[shape]){
+    for (const [x, y] of CORNERS[shape]) ctx.lineTo(cx+r*x, cy+r*y);
+    ctx.closePath();
+  } else ctx.arc(cx, cy, r, 0, 2*Math.PI);
   ctx.fillStyle = rgba(fc); ctx.fill();
   if (ec){ ctx.strokeStyle = rgba(ec); ctx.lineWidth = 1; ctx.stroke(); }
 }

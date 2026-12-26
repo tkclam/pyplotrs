@@ -21,6 +21,8 @@ LOCATIONS = (
     "center left",
     "center right",
     "center",
+    "outside right",
+    "outside bottom",
 )
 
 # In units of the font size, so that a legend scales as a whole.

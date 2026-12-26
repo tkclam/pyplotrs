@@ -15,6 +15,9 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 - `scatter` takes a `size` or a `color` for each marker, on 2D and 3D axes.
 - `scatter(x, y, z, c=values)` and `line(x, y, z, c=values)` color 3D points, or a
   3D path along its length, and `ax.set(aspect="equal")` draws 3D space to scale.
+- `ax.legend("outside right")` and `"outside bottom"` give a legend room beside its plot.
+- Colors may be written as `"0.7"`, `"tab:blue"` and `("red", 0.5)`, and there are the
+  markers `< > d p h * P X`.
 - `fig.save` writes TIFF files, and to open files and buffers with `format=`.
 - `mark.rasterized = True` holds a mark as pixels in PDF and SVG files, which keeps those
   with very many points small.

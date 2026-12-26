@@ -2,16 +2,20 @@
 
 import json
 import math
+import re
 from itertools import pairwise
+from pathlib import Path
 
 import pytest
 
 import pyplotrs as pp
+from pyplotrs._canvas import MARKERS
 from pyplotrs.axes3d import Camera
 
 from .conftest import decode_png, pixel
 from .drawn import RED, red, shapes, texts
 
+VIEWER = Path(pp.__file__).with_name("viewer3d.js")
 LIMITS = {"xlim": (0, 10), "ylim": (-1, 1), "zlim": (100, 200)}
 POINTS = [(0, -1, 100), (10, -1, 100), (0, 1, 100), (0, -1, 200), (3, 0.5, 160), (10, 1, 200)]
 
@@ -534,3 +538,20 @@ def test_values_must_match_the_points():
         ax.scatter([0, 1, 2], [0, 1, 2], [0, 1, 2], color=["r", "b"])
     with pytest.raises(ValueError, match="size must be 0 or more"):
         ax.scatter([0, 1, 2], [0, 1, 2], [0, 1, 2], size=[1, -2, 1])
+
+
+@pytest.mark.parametrize("marker", MARKERS)
+def test_the_viewer_draws_the_markers_of_the_files(marker):
+    fig, ax = pp.subplots()
+    ax.scatter([1], [1], marker=marker, size=20)
+    svg = fig.to_bytes("svg").decode()
+    path = re.search(r'<path id="[^"]*-m0"[^>]* d="([^"]*)"', svg)[1]
+    drawn = [float(v) / 10 for v in re.findall(r"-?[\d.]+", path)]
+    table = re.search(
+        rf'^  "{re.escape(marker)}": (.*),$', VIEWER.read_text(encoding="utf-8"), re.M
+    )
+    if marker == "o":  # what is not in a table is a circle
+        assert table is None
+        return
+    want = [v for point in json.loads(table[1]) for v in point]
+    assert drawn == pytest.approx(want, abs=1e-3)

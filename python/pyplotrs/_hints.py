@@ -325,7 +325,7 @@ NOTES = {
     "labels": "groups are named by a dict, {name: values, ...}, and bars by strings as x",
     "tick_labels": "groups are named by a dict, {name: values, ...}, and bars by strings as x",
     "patch_artist": "boxes are always filled",
-    "bbox_to_anchor": "use loc=, or Figure.legend() for a legend beside the plots",
+    "bbox_to_anchor": "use loc='outside right', or Figure.legend() for a legend beside all plots",
     "handles": "a legend lists every mark that has a label",
     "log": "use Axes.set(yscale='log')",
     "align": "bars are centered on their positions",

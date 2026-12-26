@@ -65,12 +65,13 @@ def check_linestyle(linestyle: str) -> str:
     return linestyle
 
 
-MARKERS = ("o", "s", "^", "v", "D", "+", "x", "|", "_")
+MARKERS = tuple("os^v<>Ddph*PX+x|_")
 
 
 def check_marker(marker: str | None) -> str | None:
     if marker is not None and marker not in MARKERS:
-        raise ValueError(f"unknown marker {marker!r}; expected one of {', '.join(MARKERS)}")
+        dot = "; for a dot use 'o' with a smaller size" if marker in (".", ",") else ""
+        raise ValueError(f"unknown marker {marker!r}; expected one of {', '.join(MARKERS)}{dot}")
     return marker
 
 

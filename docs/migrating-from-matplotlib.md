@@ -56,7 +56,8 @@ strings such as `"r--o"`: write `color="r", linestyle="--", marker="o"`.
 ### Colors follow the theme
 
 `"C0"`, `"C1"`, ... are the colors of the figure's theme, not of `tab10`. Named
-colors, hex strings and tuples of 0-1 fractions work as they do in matplotlib; a
+colors, hex strings, `"0.7"`, `"tab:blue"`, `("red", 0.5)` and tuples of 0-1
+fractions work as they do in matplotlib; a
 tuple of integers is 0-255 bytes, so write red as `(1.0, 0.0, 0.0)`.
 
 To keep matplotlib's colors:
@@ -99,6 +100,7 @@ Every entry on the right runs as written, given an `ax`, or a 3D `ax3`, and your
 | `fig.suptitle("Title")` | `fig.suptitle("Title")` |
 | `fig.colorbar(im, ax=ax, label="mV")` | `fig.colorbar(im, label="mV")` |
 | `fig.colorbar(im, ax=axs, extend="max")` | `fig.colorbar(im, ax=axs, extend="max")`; by default the ends show by themselves whether there are values beyond |
+| `ax.legend(bbox_to_anchor=(1.05, 1), loc="upper left")` | `ax.legend("outside right")` |
 | `fig.savefig("f.png", dpi=300)` | `fig.save("f.png", dpi=300)` |
 | `fig.savefig(buffer, format="pdf")` | `fig.save(buffer, format="pdf")` |
 | `ax.scatter(x, y, rasterized=True)` | `ax.scatter(x, y).rasterized = True` |

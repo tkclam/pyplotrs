@@ -28,8 +28,10 @@ from ._frame import (
     Rooms,
     draw_artists,
     draw_colorbar,
+    draw_legend,
     draw_title,
     measure_colorbars,
+    measure_legend,
     measure_title,
     part_name,
     thinned,
@@ -508,6 +510,7 @@ class PolarAxes(AxesBase):
     def _measure(self, canvas: Canvas, size: tuple[float, float], room: Rooms = ANY) -> _Plan:
         plan = _Plan(rlim=self.get_rlim())
         plan.margins.top += measure_colorbars(canvas, self._colorbars, plan, size, room)
+        measure_legend(canvas, self._legend, self._artists, plan, size)
         measure_title(canvas, self, plan, room[0])
         return plan
 
@@ -551,7 +554,7 @@ class PolarAxes(AxesBase):
             e = canvas.measure(name, size)
             a = self._angle(math.radians(d))
             labels.append(_AngleLabel(name, math.cos(a), math.sin(a), e.width, e.height))
-        items = _legend.entries(self._artists) if self._legend else []
+        items = _legend.entries(self._artists) if self._legend and not plan.legend else []
         box = _legend.measure(canvas, items, self._legend) if self._legend and items else None
         (cx, cy, radius), corner = _fit_disc(labels, rect, size / 2, box)
         rmin, rmax = plan.rlim
@@ -610,9 +613,10 @@ class PolarAxes(AxesBase):
         for cb, band, outset in plan.colorbars:
             draw_colorbar(canvas, cb, band, rect, outset, place)
         draw_title(canvas, self, plan, place, rect)
-        if self._legend and box:
-            at = corner or _legend.place(canvas, box, self._legend.loc, rect, since)
-            _legend.draw(canvas, box, *at)
+        if corner and box:
+            _legend.draw(canvas, box, *corner)
+        else:
+            draw_legend(canvas, self._legend, self._artists, plan, rect, since)
 
     def _draw_radii(
         self, canvas: Canvas, rings: list[tuple[float, str]], disc: Disc, since: int
