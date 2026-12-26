@@ -57,19 +57,28 @@ fn bin_edges(bins: BinArg, lo: f64, hi: f64) -> PyResult<Vec<f64>> {
 }
 
 /// `(edges, counts)` as `numpy.histogram` gives them. `range` places a number
-/// of equal bins; without it they span the finite values.
+/// of equal bins; without it they span the finite values. `weights` has how much
+/// each value counts.
 #[pyfunction]
-#[pyo3(signature = (values, bins, range=None, density=false))]
+#[pyo3(signature = (values, bins, range=None, density=false, weights=None))]
 fn histogram(
     py: Python<'_>,
     values: F64s,
     bins: BinArg,
     range: Option<(f64, f64)>,
     density: bool,
+    weights: Option<F64s>,
 ) -> PyResult<(Vec<f64>, Vec<f64>)> {
     let bins = bins.into();
-    py.detach(|| kernels::histogram(&values, &bins, range, density))
+    py.detach(|| kernels::histogram(&values, &bins, range, density, weights.as_deref()))
         .map_err(value_err)
+}
+
+/// How many equal bins suit these values, as `numpy.histogram(bins="auto")` has it.
+#[pyfunction]
+#[pyo3(signature = (values, range=None))]
+fn auto_bins(py: Python<'_>, values: F64s, range: Option<(f64, f64)>) -> usize {
+    py.detach(|| kernels::auto_bins(&values, range))
 }
 
 /// Row-major counts of points, a row per y bin. Each axis takes a number of
@@ -376,6 +385,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(peak, m)?)?;
     m.add_function(wrap_pyfunction!(bin_edges, m)?)?;
     m.add_function(wrap_pyfunction!(histogram, m)?)?;
+    m.add_function(wrap_pyfunction!(auto_bins, m)?)?;
     m.add_function(wrap_pyfunction!(hist2d, m)?)?;
     m.add_function(wrap_pyfunction!(gaussian_kde, m)?)?;
     m.add_function(wrap_pyfunction!(box_stats, m)?)?;

@@ -705,23 +705,32 @@ class Band(Artist):
     color: ColorAttr = BLACK
     vertical: bool = False
     sticky_values: list[float] = field(default_factory=list, repr=False)
+    #: A byte for each point, 0 where the region is left out.
+    shown: bytes | None = field(default=None, repr=False)
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         along = _range(self.seq, yscale if self.vertical else xscale)
-        across = _ranges(xscale if self.vertical else yscale, self.lo, self.hi)
+        lo, hi = self.lo, self.hi
+        if self.shown is not None:
+            lo, hi = (
+                f64([v if on else math.nan for v, on in zip(side, self.shown, strict=True)])
+                for side in (lo, hi)
+            )
+        across = _ranges(xscale if self.vertical else yscale, lo, hi)
         return (across, along) if self.vertical else (along, across)
 
     def sticky(self, xscale: Scale, yscale: Scale) -> tuple[list[float], list[float]]:
         return (self.sticky_values, []) if self.vertical else ([], self.sticky_values)
 
     def draw(self, canvas: Canvas, view: View) -> None:
-        canvas.band(self.seq, self.lo, self.hi, view.tf, fill=self.color, swap=self.vertical)
+        look = {"fill": self.color, "swap": self.vertical, "shown": self.shown}
+        canvas.band(self.seq, self.lo, self.hi, view.tf, **look)
 
     def legend_key(self) -> Key:
         return Key("patch", self.color)
 
     def footprint(self) -> tuple[list[float], list[float]]:
-        idx = _sample(len(self.seq), 100)
+        idx = [i for i in _sample(len(self.seq), 100) if self.shown is None or self.shown[i]]
         s = [self.seq[i] for i in idx] * 3
         v = (
             [self.lo[i] for i in idx]

@@ -736,12 +736,15 @@ fn ordered(points: Vec<(f64, f64)>, rise: bool) -> Vec<(f64, f64)> {
 
 /// The region between `lo` and `hi` along `seq` (filled band), split wherever
 /// one of the three is missing. With `swap`, `seq` runs along y and the band
-/// extends in x.
+/// extends in x. Of the points only those are filled that `shown` has a nonzero
+/// byte for, unless it is empty, and from them on to where the sides cross.
+#[allow(clippy::too_many_arguments)]
 pub fn band(
     out: &mut SceneBuilder,
     seq: &[f64],
     lo: &[f64],
     hi: &[f64],
+    shown: &[u8],
     tf: &Transform,
     fill: Color,
     swap: bool,
@@ -758,18 +761,35 @@ pub fn band(
     };
     let mut geometry = BezPath::new();
     let mut sides = Sides::new(swap);
-    let n = seq.len().min(lo.len()).min(hi.len());
-    for i in 0..=n {
-        let ends = (i < n).then(|| at(seq[i], lo[i]).zip(at(seq[i], hi[i])));
-        if let Some(Some((a, b))) = ends {
-            sides.push(a, b);
-            continue;
-        }
+    let mut finish = |sides: &mut Sides| {
         let area = clip_polygon(sides.take(), cut);
         if area.len() >= 3 {
             geometry.extend(polyline(area, true));
         }
+    };
+    let gap = |(a, b): (Point, Point)| if swap { b.x - a.x } else { b.y - a.y };
+    let mut last = None;
+    for i in 0..seq.len().min(lo.len()).min(hi.len()) {
+        let ends = at(seq[i], lo[i]).zip(at(seq[i], hi[i]));
+        let on = shown.is_empty() || shown.get(i).is_some_and(|&s| s != 0);
+        // Where the sides cross between a point that is filled and one that is not.
+        let cross = match (last, ends) {
+            (Some((before, was)), Some(now)) if was != on => {
+                let (g0, g1) = (gap(before), gap(now));
+                (g0 * g1 <= 0.0 && g0 != g1).then(|| before.0.lerp(now.0, g0 / (g0 - g1)))
+            }
+            _ => None,
+        };
+        if let Some(p) = cross {
+            sides.push(p, p);
+        }
+        match ends {
+            Some((a, b)) if on => sides.push(a, b),
+            _ => finish(&mut sides),
+        }
+        last = ends.map(|e| (e, on));
     }
+    finish(&mut sides);
     if !geometry.elements().is_empty() {
         let paint = Paint {
             fill: Some(fill),
@@ -1053,7 +1073,7 @@ mod tests {
         let seq = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
         let hi = [10.0, 10.0, NAN, 10.0, 10.0, 10.0, 10.0];
         let lo = [1.0, 1.0, 1.0, 1.0, 1.0, NAN, 1.0];
-        let bands = on_log(|out, tf| band(out, &seq, &lo, &hi, tf, Color::BLACK, false));
+        let bands = on_log(|out, tf| band(out, &seq, &lo, &hi, &[], tf, Color::BLACK, false));
         assert_eq!(bands.len(), 1);
         assert_eq!(subpaths(&bands[0]), 2);
         assert_eq!(bands[0].geometry.area().abs(), 2.0 * 10.0 * 12.5);
@@ -1077,7 +1097,7 @@ mod tests {
                     ..Transform::IDENTITY
                 };
                 let mut out = SceneBuilder::new(100.0, 100.0);
-                band(&mut out, &seq, lo, hi, &tf, Color::BLACK, swap);
+                band(&mut out, &seq, lo, hi, &[], &tf, Color::BLACK, swap);
                 let Node::Path(p) = &out.nodes()[0] else {
                     panic!("not a path")
                 };
@@ -1121,7 +1141,16 @@ mod tests {
                 polygons(out, &xs, &ys, &[4], tf, &paint, &[], false);
                 segments(out, &xs, &xs, &xs, &ys, tf, &stroke, &[]);
                 rects(out, &xs, &xs, &ys, &ys, tf, &paint, &[], false);
-                band(out, &[0.0, 1.0, 2.0, 3.0], &xs, &ys, tf, Color::BLACK, true);
+                band(
+                    out,
+                    &[0.0, 1.0, 2.0, 3.0],
+                    &xs,
+                    &ys,
+                    &[],
+                    tf,
+                    Color::BLACK,
+                    true,
+                );
             });
             assert!(!nodes.is_empty());
             for n in nodes {

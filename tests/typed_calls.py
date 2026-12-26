@@ -42,6 +42,9 @@ ax.line(x, [1, 2, 3], marker="o", color=(0.1, 0.2, 0.3))
 ax.line(days, x, color="C1")
 ax.bar(["a", "b"], [1, 2], color=["red", (0, 0, 0)])
 ax.bar(x, x, yerr=([1, 2], [3, 4]), capsize=3)
+ax.fill_between(x, x, where=[True, False])
+ax.hist(x, "auto", weights=x)
+ax.hist(x, bins="fd")  # error
 ax.grouped_bar(["a", "b"], {"one": [1, 2], "two": [3, 4]}, yerr=0.5)[0].errorcolor = "red"
 ax.hist(x, bins=x)
 ax.hist(x, bins=np.linspace(0, 1, 5), range=(0, 1))

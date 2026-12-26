@@ -329,7 +329,6 @@ NOTES = {
     "shading": "a mesh takes the edges of its cells or their centers",
     "drawstyle": "use Axes.step(x, y)",
     "ds": "use Axes.step(x, y)",
-    "where": "put NaN in the data where nothing should be drawn",
 }
 
 

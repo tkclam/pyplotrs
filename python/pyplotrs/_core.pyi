@@ -146,6 +146,7 @@ class Scene:
         *,
         fill: _RGBA,
         swap: bool = False,
+        shown: _Bytes | None = None,
     ) -> None: ...
     def markers(
         self,
@@ -283,7 +284,9 @@ def histogram(
     bins: int | _Floats,
     range: tuple[float, float] | None = None,
     density: bool = False,
+    weights: _Floats | None = None,
 ) -> tuple[list[float], list[float]]: ...
+def auto_bins(values: _Floats, range: tuple[float, float] | None = None) -> int: ...
 def hist2d(
     xs: _Floats,
     ys: _Floats,

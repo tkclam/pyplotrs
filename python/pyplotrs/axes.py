@@ -915,9 +915,10 @@ class Axes(AxesBase):
     def hist(
         self,
         values: Any,
-        bins: int | data.Floats = 10,
+        bins: int | Literal["auto"] | data.Floats = 10,
         *,
         range: Range | None = None,
+        weights: Any = None,
         density: bool = False,
         cumulative: bool = False,
         histtype: Literal["bar", "step"] = "bar",
@@ -928,9 +929,11 @@ class Axes(AxesBase):
     ) -> Rects | Line:
         """A histogram. ``bins`` is a number of equal bins, which span ``range``
         or else the data, or the bin edges. A value on an edge belongs to the bin
-        above it, except on the last one, as in ``numpy.histogram``.
+        above it, except on the last one, as in ``numpy.histogram``. ``"auto"`` picks a
+        number that suits how many values there are and how far they are spread.
 
-        ``range=(lo, hi)`` limits which ``values`` count. ``density`` scales the total
+        ``range=(lo, hi)`` limits which ``values`` count, and ``weights`` are how much
+        each of them does. ``density`` scales the total
         area to 1, ``cumulative`` adds the bins up, and ``histtype="step"`` draws
         only the outline.
 
@@ -938,12 +941,18 @@ class Axes(AxesBase):
         """
         _check.choice("histtype", histtype, ("bar", "step"))
         numbers = self._numbers(values, "x", "hist(): values")
-        if isinstance(bins, Sized):
-            bins = self._numbers(bins, "x", "bins")
+        if weights is not None:
+            weights = data.column(weights, "hist(): weights")
+            data.same_length("hist", values=numbers, weights=weights)
         if range is not None:
             lo, hi = range
             range = self._at("x", "range", lo), self._at("x", "range", hi)
-        edges, counts = _core.histogram(numbers, _bins(bins), range, density)
+        if isinstance(bins, str):
+            _check.choice("bins", bins, ("auto",))
+            bins = _core.auto_bins(numbers, range)
+        elif isinstance(bins, Sized):
+            bins = self._numbers(bins, "x", "bins")
+        edges, counts = _core.histogram(numbers, _bins(bins), range, density, weights)
         if cumulative:
             acc = 0.0
             for i, c in enumerate(counts):
@@ -975,6 +984,7 @@ class Axes(AxesBase):
         y1: Any,
         y2: Any = 0.0,
         *,
+        where: Any = None,
         color: Color = None,
         alpha: float = 0.3,
         label: Label | None = None,
@@ -982,7 +992,9 @@ class Axes(AxesBase):
     ) -> Band:
         """Shade the region between two curves (or a curve and a constant).
 
-        ``y1`` and ``y2`` are the two edges at each ``x``.
+        ``y1`` and ``y2`` are the two edges at each ``x``. ``where``, true or false for
+        each ``x``, picks the points between which to shade; a region ends where the
+        curves cross, if they do before the next point.
 
         For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
         """
@@ -991,9 +1003,9 @@ class Axes(AxesBase):
             data.full(v, len(xs), f"fill_between(): {k}") for k, v in (("y1", y1), ("y2", y2))
         )
         sticky = [float(v) for v in (y1, y2) if data.is_number(v)]
-        return self._add(
-            Band(xs, lo, hi, self._color(color, alpha, "band"), False, sticky), label, zorder, alpha
-        )
+        shown = _mask(where, len(xs), "fill_between(): where")
+        fill = self._color(color, alpha, "band")
+        return self._add(Band(xs, lo, hi, fill, False, sticky, shown), label, zorder, alpha)
 
     def fill_betweenx(
         self,
@@ -1001,6 +1013,7 @@ class Axes(AxesBase):
         x1: Any,
         x2: Any = 0.0,
         *,
+        where: Any = None,
         color: Color = None,
         alpha: float = 0.3,
         label: Label | None = None,
@@ -1008,7 +1021,8 @@ class Axes(AxesBase):
     ) -> Band:
         """Shade between two curves that run along y.
 
-        ``x1`` and ``x2`` are the two edges at each ``y``.
+        ``x1`` and ``x2`` are the two edges at each ``y``, and ``where`` is as in
+        `fill_between`.
 
         For ``color``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
         """
@@ -1017,9 +1031,9 @@ class Axes(AxesBase):
             data.full(v, len(ys), f"fill_betweenx(): {k}") for k, v in (("x1", x1), ("x2", x2))
         )
         sticky = [float(v) for v in (x1, x2) if data.is_number(v)]
-        return self._add(
-            Band(ys, lo, hi, self._color(color, alpha, "band"), True, sticky), label, zorder, alpha
-        )
+        shown = _mask(where, len(ys), "fill_betweenx(): where")
+        fill = self._color(color, alpha, "band")
+        return self._add(Band(ys, lo, hi, fill, True, sticky, shown), label, zorder, alpha)
 
     def stackplot(
         self,
@@ -2568,6 +2582,13 @@ def _errors(err: Any, n: int, what: str) -> tuple[Any, Any] | None:
     if any((_core.finite_range(side) or (0.0,))[0] < 0 for side in (lower, upper)):
         raise ValueError(f"{what} must not be negative: errors are lengths, not positions")
     return lower, upper
+
+
+def _mask(where: Any, n: int, what: str) -> bytes | None:
+    """A byte for each of ``n`` points, 0 for those where ``where`` is false or missing."""
+    if where is None:
+        return None
+    return bytes(1 if v == v and v != 0 else 0 for v in data.full(where, n, what))
 
 
 def _errors_of(err: Any, keys: list[str] | None, n: int) -> list[Any]:

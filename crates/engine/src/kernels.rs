@@ -266,26 +266,65 @@ fn bin_index(edges: &[f64], v: f64) -> Option<usize> {
     Some((edges.partition_point(|&e| e <= v) - 1).min(last - 1))
 }
 
+/// The most bins that [`auto_bins`] chooses.
+const AUTO_BINS: f64 = 1000.0;
+
+/// How many equal bins suit the finite `values` within `range`: as many as
+/// `numpy.histogram(bins="auto")` makes of them, which are those of Sturges or of
+/// Freedman and Diaconis, whichever are narrower. Those of whole numbers are at
+/// least 1 wide, as narrower ones would be empty in between.
+pub fn auto_bins(values: &[f64], range: Option<(f64, f64)>) -> usize {
+    let Some((lo, hi)) = range.or_else(|| finite_range(values)) else {
+        return 1;
+    };
+    let mut inside: Vec<f64> = values
+        .iter()
+        .copied()
+        .filter(|v| (lo..=hi).contains(v))
+        .collect();
+    let Some((least, most)) = finite_range(&inside) else {
+        return 1;
+    };
+    let n = inside.len() as f64;
+    let mut width = (most - least) / (n.log2() + 1.0);
+    inside.sort_unstable_by(f64::total_cmp);
+    let spread = 2.0 * (quantile(&inside, 0.75) - quantile(&inside, 0.25)) / n.cbrt();
+    if spread > 0.0 {
+        width = width.min(spread);
+    }
+    if inside.iter().all(|v| v.fract() == 0.0) {
+        width = width.max(1.0);
+    }
+    if width > 0.0 {
+        ((hi - lo) / width).ceil().clamp(1.0, AUTO_BINS) as usize
+    } else {
+        1
+    }
+}
+
 /// `(edges, counts)` of a histogram, as `numpy.histogram` gives them; values
-/// that are not finite are left out.
+/// that are not finite are left out. With `weights`, each value counts as much as
+/// its weight, and not at all if that is missing.
 pub fn histogram(
     values: &[f64],
     bins: &Bins,
     range: Option<(f64, f64)>,
     density: bool,
+    weights: Option<&[f64]>,
 ) -> Result<(Vec<f64>, Vec<f64>)> {
     let range = range.or_else(|| finite_range(values)).unwrap_or((0.0, 1.0));
     let edges = bins.edges(range)?;
     let mut counts = vec![0.0f64; edges.len() - 1];
-    for &v in values {
-        if let Some(i) = bin_index(&edges, v) {
-            counts[i] += 1.0;
+    for (k, &v) in values.iter().enumerate() {
+        let weight = weights.map_or(1.0, |w| w.get(k).copied().unwrap_or(0.0));
+        if let Some(i) = bin_index(&edges, v).filter(|_| weight.is_finite()) {
+            counts[i] += weight;
         }
     }
     let total: f64 = counts.iter().sum();
-    if density && total > 0.0 {
+    if density && total != 0.0 {
         for (c, e) in counts.iter_mut().zip(edges.windows(2)) {
-            *c = if *c > 0.0 {
+            *c = if *c != 0.0 {
                 *c / (e[1] - e[0]) / total
             } else {
                 0.0
@@ -379,18 +418,24 @@ pub struct BoxStats {
     pub fliers: Vec<f64>,
 }
 
+/// The value a fraction `q` of the way through `sorted`, which must not be empty, as
+/// `numpy.quantile` has it.
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    let last = sorted.len() - 1;
+    let at = q * last as f64;
+    let i = at as usize;
+    sorted[i] + (sorted[(i + 1).min(last)] - sorted[i]) * at.fract()
+}
+
 /// The [`BoxStats`] of the finite `values`, with the quartiles of
 /// `numpy.quantile`; `None` if there are none.
 pub fn box_stats(values: &[f64], whis: f64) -> Option<BoxStats> {
     let mut s: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     s.sort_unstable_by(f64::total_cmp);
-    let last = s.len().checked_sub(1)?;
-    let quantile = |q: f64| {
-        let at = q * last as f64;
-        let i = at as usize;
-        s[i] + (s[(i + 1).min(last)] - s[i]) * at.fract()
-    };
-    let (q1, median, q3) = (quantile(0.25), quantile(0.5), quantile(0.75));
+    if s.is_empty() {
+        return None;
+    }
+    let (q1, median, q3) = (quantile(&s, 0.25), quantile(&s, 0.5), quantile(&s, 0.75));
     let reach = whis * (q3 - q1);
     let from = s.partition_point(|&v| v < q1 - reach);
     let to = s.partition_point(|&v| v <= q3 + reach).max(from);
@@ -553,7 +598,7 @@ mod tests {
     #[test]
     fn values_on_an_edge_open_the_bin_above() {
         let values: Vec<f64> = (0..=60).map(|i| f64::from(i) / 10.0).collect();
-        let (edges, counts) = histogram(&values, &Bins::Even(60), None, false).unwrap();
+        let (edges, counts) = histogram(&values, &Bins::Even(60), None, false, None).unwrap();
         for (i, count) in counts.iter().enumerate() {
             let inside = |v: &&f64| edges[i] <= **v && (**v < edges[i + 1] || i == 59);
             assert_eq!(*count, values.iter().filter(inside).count() as f64);
@@ -563,7 +608,7 @@ mod tests {
 
     #[test]
     fn oversized_requests_are_refused() {
-        assert!(histogram(&[1.0], &Bins::Even(1 << 40), None, false).is_err());
+        assert!(histogram(&[1.0], &Bins::Even(1 << 40), None, false, None).is_err());
         assert!(hexbin(&[1.0], &[1.0], 1 << 30, 1.0).is_err());
         assert!(hexbin(&[1.0], &[1.0], 0, 1.0).is_err());
     }

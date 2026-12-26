@@ -77,6 +77,43 @@ def test_histogram_matches_numpy(name, bins, span):
         assert got == pytest.approx(counts.tolist(), rel=1e-12)
 
 
+@pytest.mark.parametrize("name", SAMPLES)
+@pytest.mark.parametrize("span", [None, (0.1, 4.7)])
+def test_weights_and_automatic_bins_match_numpy(name, span):
+    values = SAMPLES[name]
+    weights = RNG.uniform(-1, 3, len(values))
+    counts, edges = np.histogram(values, 9, span, weights=weights)
+    got_edges, got = _core.histogram(_data.f64(values), 9, span, False, _data.f64(weights))
+    assert got_edges == edges.tolist()
+    assert got == pytest.approx(counts.tolist(), abs=1e-9)
+    if name != "one value":  # these are not whole numbers, but our bins cannot know it
+        want = len(np.histogram_bin_edges(values, "auto", span)) - 1
+        assert _core.auto_bins(_data.f64(values), span) == want
+
+
+def test_automatic_bins_have_limits():
+    few = {"nothing": [], "missing": [math.nan], "one": [3.0], "the same": [2.5] * 9}
+    assert {_core.auto_bins(_data.f64(v)) for v in few.values()} == {1}
+    # Far outliers would ask for millions of bins.
+    assert _core.auto_bins(_data.f64([*np.linspace(0, 1, 999), 1e9])) == 1000
+    # Whole numbers have no empty bins between them.
+    _, ax = pp.subplots()
+    bars = ax.hist(np.repeat(np.arange(8.0), 400), bins="auto")
+    assert len(bars.y1) == 7 and min(bars.y1) > 0
+
+
+def test_a_value_counts_as_much_as_its_weight():
+    _, ax = pp.subplots()
+    bars = ax.hist([1, 1, 2, 3], bins=[0, 1.5, 4], weights=[2, 0.5, math.nan, 4])
+    assert list(bars.y1) == [2.5, 4]
+    share = ax.hist([1, 1, 3], bins=2, weights=[1, 1, 2], density=True)
+    assert list(share.y1) == [0.5, 0.5]
+    with pytest.raises(ValueError, match="equal length"):
+        ax.hist([1, 2, 3], weights=[1, 2])
+    with pytest.raises(ValueError, match="bins must be 'auto'"):
+        ax.hist([1, 2, 3], bins="fd")
+
+
 @pytest.mark.parametrize("bins", [7, (12, 30), [[0, 0.1, 0.3, 2], [1, 2.5, 4, 6]]])
 def test_hist2d_matches_numpy(bins):
     x, y = SAMPLES["tenths"], SAMPLES["tenths"][::-1]

@@ -283,8 +283,9 @@ impl Scene {
     }
 
     /// The filled region between `lo` and `hi` along `seq`, split where one of
-    /// them is NaN; with `swap`, `seq` runs along y.
-    #[pyo3(signature = (seq, lo, hi, tf=None, *, fill, swap=false))]
+    /// them is NaN; with `swap`, `seq` runs along y. `shown` has a byte for each
+    /// point, 0 where it is left out.
+    #[pyo3(signature = (seq, lo, hi, tf=None, *, fill, swap=false, shown=None))]
     #[allow(clippy::too_many_arguments)]
     fn band(
         &mut self,
@@ -295,9 +296,11 @@ impl Scene {
         tf: Option<&Transform>,
         fill: Rgba,
         swap: bool,
+        shown: Option<Bytes>,
     ) {
         let (out, tf, fill) = (&mut self.builder, transform(tf), color(fill));
-        py.detach(|| draw::band(out, &seq, &lo, &hi, &tf, fill, swap));
+        let shown = shown.map(|b| b.0).unwrap_or_default();
+        py.detach(|| draw::band(out, &seq, &lo, &hi, &shown, &tf, fill, swap));
     }
 
     /// A marker of diameter `size` points (one, or one for each) at every point. `fills` (flat RGBA

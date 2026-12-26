@@ -56,7 +56,7 @@ line.remove()
 | | |
 |---|---|
 | Lines and points | `line`, `scatter`, `step`, `stairs`, `stem`, `errorbar` |
-| Bars and areas | `bar`, `barh`, `hist`, `fill_between`, `fill_betweenx`, `stackplot` |
+| Bars and areas | `bar`, `barh`, `grouped_bar`, `hist`, `fill_between`, `fill_betweenx`, `stackplot` |
 | Distributions | `boxplot`, `violinplot`, `hist2d`, `hexbin`, `pie` |
 | Fields | `imshow`, `pcolormesh`, `contour`, `contourf`, `quiver`, `streamplot` |
 | Events | `eventplot`, `hlines`, `vlines` |
@@ -118,6 +118,14 @@ the value of the tick. Date axes write the day, the year and the time zone there
 
 Read values back with `get_xlim()`, `get_xticks()`, `get_xticklabels()`, and
 so on; they report what will be drawn, including autoscaling and sharing.
+
+`fill_between` shades the area between two curves, or a part of it, and the bins of a
+histogram may be a number, their edges, or `"auto"`:
+
+```python
+ax.fill_between(x, y, 2, where=y > 2, label="above threshold")
+ax.hist(control, bins="auto", density=True)
+```
 
 Bars may have error bars, and stand in groups with one bar for each series:
 
