@@ -14,7 +14,7 @@ import builtins
 import itertools
 import math
 from array import array
-from collections.abc import Callable, Sequence, Sized
+from collections.abc import Callable, Mapping, Sequence, Sized
 from dataclasses import dataclass
 from itertools import pairwise
 from numbers import Integral
@@ -718,22 +718,12 @@ class Axes(AxesBase):
         n = len(xs)
         kind = "marker" if marker and linestyle == "none" else "line"
 
-        def err(e: Any, name: str) -> tuple[Any, Any] | None:
-            if e is None:
-                return None
-            e, what = data.unwrap(e), f"errorbar(): {name}"
-            pair = not data.is_number(e) and len(e) == 2 and hasattr(e[0], "__len__")
-            lower, upper = (data.full(v, n, what) for v in (e if pair else (e, e)))
-            if any((_core.finite_range(side) or (0.0,))[0] < 0 for side in (lower, upper)):
-                raise ValueError(f"{what} must not be negative: errors are lengths, not positions")
-            return lower, upper
-
         return self._add(
             ErrorBars(
                 xs,
                 ys,
-                err(xerr, "xerr"),
-                err(yerr, "yerr"),
+                _errors(xerr, n, "errorbar(): xerr"),
+                _errors(yerr, n, "errorbar(): yerr"),
                 self._color(color, alpha, kind),
                 self._width(linewidth, 1.0),
                 linestyle,
@@ -755,10 +745,13 @@ class Axes(AxesBase):
         *,
         width: float = 0.6,
         bottom: Any = 0.0,
+        yerr: Any = None,
         color: Colors = None,
         edgecolor: Color = None,
         edgewidth: float | None = None,
         hatch: str | None = None,
+        errorcolor: Color = None,
+        capsize: float = 2.0,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -768,7 +761,11 @@ class Axes(AxesBase):
         ``color`` is one color, or a list with one color per bar.
 
         Bars rise by ``height`` from ``bottom``; to stack bars, pass the tops of
-        those below as ``bottom``.
+        those below as ``bottom``. For bars side by side, see `grouped_bar`.
+
+        ``yerr`` draws an error bar at the end of each bar. It is one length, one per
+        bar, or a ``(lower, upper)`` pair, like that of `errorbar`, as is ``capsize``.
+        ``errorcolor`` is by default one that shows on the bar and beside it.
 
         For ``edgecolor``, ``edgewidth``, ``hatch``, ``alpha``, ``label`` and
         ``zorder``, see `Axes`.
@@ -790,6 +787,9 @@ class Axes(AxesBase):
                 self._width(edgewidth, 0.75),
                 hatch,
                 fills,
+                err=_errors(yerr, n, "bar(): yerr"),
+                errorcolor=None if errorcolor is None else self.theme.color(errorcolor),
+                capsize=capsize,
                 sticky_y=sorted(set(b)) if data.is_number(bottom) else [],
             ),
             label,
@@ -804,10 +804,13 @@ class Axes(AxesBase):
         *,
         height: float = 0.6,
         left: Any = 0.0,
+        xerr: Any = None,
         color: Colors = None,
         edgecolor: Color = None,
         edgewidth: float | None = None,
         hatch: str | None = None,
+        errorcolor: Color = None,
+        capsize: float = 2.0,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -816,6 +819,7 @@ class Axes(AxesBase):
         or a list with one color per bar.
 
         Bars run ``width`` data units from ``left``, and are ``height`` thick.
+        ``xerr``, ``errorcolor`` and ``capsize`` are for error bars, as in `bar`.
 
         For ``edgecolor``, ``edgewidth``, ``hatch``, ``alpha``, ``label`` and
         ``zorder``, see `Axes`.
@@ -837,12 +841,76 @@ class Axes(AxesBase):
                 self._width(edgewidth, 0.75),
                 hatch,
                 fills,
+                err=_errors(xerr, n, "barh(): xerr"),
+                errorcolor=None if errorcolor is None else self.theme.color(errorcolor),
+                capsize=capsize,
+                upright=False,
                 sticky_x=sorted(set(lft)) if data.is_number(left) else [],
             ),
             label,
             zorder,
             alpha,
         )
+
+    def grouped_bar(
+        self,
+        x: Any,
+        height: Any,
+        *,
+        width: float = 0.8,
+        yerr: Any = None,
+        labels: Sequence[Label] | None = None,
+        color: Colors = None,
+        edgecolor: Color = None,
+        edgewidth: float | None = None,
+        errorcolor: Color = None,
+        capsize: float = 2.0,
+        orientation: Literal["vertical", "horizontal"] = "vertical",
+        alpha: float = 1.0,
+        zorder: float = 0.0,
+    ) -> list[Rects]:
+        """Bars of several series side by side, in a group at each ``x`` (which may be
+        category names).
+
+        ``height`` is a dict or data frame with a column for each series, whose names
+        go in the legend, or a list of columns, named by ``labels``. A group is
+        ``width`` data units wide. ``color`` may be a list with one color per series.
+
+        ``yerr`` has error bars for the series in the same form as ``height``, or is
+        one number for all; ``errorcolor`` and ``capsize`` are as in `bar`.
+        ``orientation="horizontal"`` lays the bars on their side, the first on top.
+
+        For ``edgecolor``, ``edgewidth``, ``alpha`` and ``zorder``, see `Axes`.
+        """
+        upright = _vertical(orientation)
+        keys, columns = data.datasets(height, "grouped_bar(): height")
+        n = len(columns)
+        names: Sequence[Label | None] = labels if labels is not None else keys or [None] * n
+        if len(names) != n:
+            raise ValueError(f"grouped_bar() got {len(names)} labels for {n} series")
+        errors = _errors_of(yerr, keys, n)
+        colors = self._each("grouped_bar", color, n, "series", 1.0) or [color] * n
+        at = self._coords(x, "x" if upright else "y", "grouped_bar(): x")
+        thick = _check.length("width", width) / max(n, 1)
+        out = []
+        for i, column in enumerate(columns):
+            shift = (i - (n - 1) / 2) * thick
+            where = data.f64([v + (shift if upright else -shift) for v in at])
+            look: dict[str, Any] = {
+                "color": colors[i],
+                "edgecolor": edgecolor,
+                "edgewidth": edgewidth,
+                "errorcolor": errorcolor,
+                "capsize": capsize,
+                "alpha": alpha,
+                "label": names[i],
+                "zorder": zorder,
+            }
+            if upright:
+                out.append(self.bar(where, column, width=thick, yerr=errors[i], **look))
+            else:
+                out.append(self.barh(where, column, height=thick, xerr=errors[i], **look))
+        return out
 
     def hist(
         self,
@@ -2487,6 +2555,35 @@ class _LegendOnly(Artist):
 
 def _one(v: float) -> Any:
     return array("d", [float(v)])
+
+
+def _errors(err: Any, n: int, what: str) -> tuple[Any, Any] | None:
+    """The lengths of ``n`` error bars below and above their points, from one number,
+    one per point, or a pair of those."""
+    if err is None:
+        return None
+    err = data.unwrap(err)
+    pair = not data.is_number(err) and len(err) == 2 and hasattr(err[0], "__len__")
+    lower, upper = (data.full(v, n, what) for v in (err if pair else (err, err)))
+    if any((_core.finite_range(side) or (0.0,))[0] < 0 for side in (lower, upper)):
+        raise ValueError(f"{what} must not be negative: errors are lengths, not positions")
+    return lower, upper
+
+
+def _errors_of(err: Any, keys: list[str] | None, n: int) -> list[Any]:
+    """The errors of each of ``n`` series, which may be named by ``keys``."""
+    if err is None or data.is_number(err):
+        return [err] * n
+    if keys is not None and (isinstance(err, Mapping) or hasattr(err, "columns")):
+        found = {str(k): err[k] for k in getattr(err, "columns", err)}
+        if unknown := [k for k in found if k not in keys]:
+            raise ValueError(f"grouped_bar(): yerr has {unknown[0]!r}, which is not in height")
+        return [found.get(k) for k in keys]
+    err = data.unwrap(err)
+    each = list(err.T if getattr(err, "ndim", 1) == 2 else err)
+    if len(each) != n:
+        raise ValueError(f"grouped_bar() got yerr for {len(each)} series, not {n}")
+    return each
 
 
 def _vertical(orientation: str) -> bool:

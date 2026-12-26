@@ -82,6 +82,9 @@ class Colormap:
     def __hash__(self) -> int:
         return hash(self.table)
 
+    def __reduce__(self) -> tuple:
+        return Colormap, (self.name, self.table)  # without what `lut` has kept
+
     def __repr__(self) -> str:
         return f"<Colormap {self.name!r}>"
 

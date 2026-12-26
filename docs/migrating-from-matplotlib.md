@@ -113,7 +113,8 @@ Every entry on the right runs as written, given an `ax`, or a 3D `ax3`, and your
 | `ax.scatter(x, y, s=36, c=v)` | `ax.scatter(x, y, size=6, c=v)` |
 | `LineCollection` colored by value | `ax.line(x, y, c=v, cmap="viridis")` |
 | `ax.errorbar(x, y, yerr=0.2, fmt="o")` | `ax.errorbar(x, y, yerr=0.2, marker="o")` |
-| `ax.bar(names, h, yerr=e)` | `ax.bar(names, h)` and `ax.errorbar(range(3), h, yerr=e, marker=None)` |
+| `ax.bar(names, h, yerr=e, ecolor="k")` | `ax.bar(names, h, yerr=e, errorcolor="k")` |
+| `ax.grouped_bar({"a": h, "b": h}, tick_labels=names)` | `ax.grouped_bar(names, {"a": h, "b": h})` |
 | `ax.boxplot([a, b], labels=["a", "b"])` | `ax.boxplot({"a": a, "b": b})` |
 | `ax.fill(x, y)` | `ax.polygon([(0, 0), (1, 0), (1, 1)])` |
 | `ax.add_patch(Rectangle((0, 0), 1, 2))` | `ax.rectangle((0, 0), 1, 2)` |

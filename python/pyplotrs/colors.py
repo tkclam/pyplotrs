@@ -274,6 +274,31 @@ def with_alpha(color: RGBA, alpha: float) -> RGBA:
     return (color[0], color[1], color[2], _byte(color[3] * max(alpha, 0.0)))
 
 
+def luminance(color: RGBA) -> float:
+    """How bright an opaque ``color`` is, from 0 to 1, as defined for contrast on
+    the web (WCAG)."""
+
+    def linear(v: int) -> float:
+        c = v / 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = map(linear, color[:3])
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a: RGBA, b: RGBA) -> float:
+    """The contrast between two opaque colors, from 1 to 21."""
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def over(top: RGBA, below: RGBA) -> RGBA:
+    """What ``top`` looks like on an opaque color ``below``."""
+    a = top[3] / 255
+    r, g, b = (_byte(t * a + u * (1 - a)) for t, u in zip(top[:3], below[:3], strict=True))
+    return (r, g, b, 255)
+
+
 def to_hex(color: RGBA) -> str:
     """``"#rrggbb"``, or ``"#rrggbbaa"`` when not opaque."""
     r, g, b, a = color

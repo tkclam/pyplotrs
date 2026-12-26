@@ -21,7 +21,7 @@ from ._data import figsize_points
 from .colormaps import Colormap
 from .colormaps import get as get_colormap
 from .colormaps import palette as _palette
-from .colors import RGBA, ColorLike, to_rgba
+from .colors import RGBA, ColorLike, contrast, over, to_rgba
 
 __all__ = ["Theme", "dark", "default", "get_theme", "grayscale", "set_theme"]
 
@@ -143,6 +143,14 @@ class Theme:
     def color(self, spec: ColorLike) -> RGBA:
         """Resolve a color, with ``"C0"``, ``"C1"``, ... taken from this theme's palette."""
         return to_rgba(spec, self.palette)
+
+    def ink_across(self, fill: RGBA) -> RGBA:
+        """A color for lines that run over a ``fill`` and on over the background: that
+        of the text, or one halfway to the background where it would not show."""
+        fill = over(fill, self.background)
+        if contrast(self.text_color, fill) >= 2:
+            return self.text_color
+        return over((*self.text_color[:3], 128), self.background)
 
     def replace(self, **changes: Any) -> Theme:
         """A copy of this theme with ``changes`` applied."""

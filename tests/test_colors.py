@@ -239,6 +239,7 @@ ALPHA = {
     "scatter c": lambda ax, **kw: ax.scatter(X, Y, c=Y, cmap="_red", **kw),
     "stairs": lambda ax, **kw: ax.stairs([1, 2], fill=True, color="r", **kw),
     "bar": lambda ax, **kw: ax.bar(X, Y, color="r", **kw),
+    "grouped_bar": lambda ax, **kw: ax.grouped_bar(X, [Y], color="r", **kw),
     "bar list": lambda ax, **kw: ax.bar(X, Y, color=["r"] * 3, **kw),
     "barh": lambda ax, **kw: ax.barh(X, Y, color="r", **kw),
     "hist": lambda ax, **kw: ax.hist(Y, 2, color="r", **kw),
@@ -350,7 +351,7 @@ def test_width_and_dashes_reach_the_ink(name, all_red):
 
 @pytest.mark.parametrize("name", ["bar", "barh", "polygon", "scatter"])
 def test_the_edge_width_reaches_the_ink(name):
-    assert takes("edgewidth") == {"bar", "barh", "polygon", "scatter"}
+    assert takes("edgewidth") - {"grouped_bar"} == {"bar", "barh", "polygon", "scatter"}
     fig, ax = pp.subplots()
     points = ([(0, 0), (1, 0), (0, 1)],) if name == "polygon" else (X, Y)
     getattr(ax, name)(*points, edgecolor="r", edgewidth=3)

@@ -592,11 +592,52 @@ class Rects(Artist):
     fills: bytes | None = field(default=None, repr=False)
     #: Close the seams between rectangles that share edges (a mesh).
     sealed: bool = False
+    #: The lengths of an error bar below and above the end of each bar.
+    err: tuple[Array, Array] | None = field(default=None, repr=False)
+    #: Of the error bars; by default one that shows on the bars and beside them.
+    errorcolor: OptionalColorAttr = NONE
+    errorwidth: float = 1.0
+    capsize: float = 2.0
+    #: Whether the bars run along y.
+    upright: bool = field(default=True, repr=False)
     sticky_x: list[float] = field(default_factory=list, repr=False)
     sticky_y: list[float] = field(default_factory=list, repr=False)
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
-        return _ranges(xscale, self.x0, self.x1), _ranges(yscale, self.y0, self.y1)
+        ends = self._error_ends() if self.err else ()
+        xs, ys = ((), ends) if self.upright else (ends, ())
+        return _ranges(xscale, self.x0, self.x1, *xs), _ranges(yscale, self.y0, self.y1, *ys)
+
+    def _error_ends(self) -> tuple[Array, Array]:
+        assert self.err
+        tips = self.y1 if self.upright else self.x1
+        return minus(tips, self.err[0]), plus(tips, self.err[1])
+
+    def _draw_errors(self, canvas: Canvas, view: View) -> None:
+        lo, hi = self._error_ends()
+        n, upright = len(lo), self.upright
+        sides = (self.x0, self.x1) if upright else (self.y0, self.y1)
+        at = f64([(a + b) / 2 for a, b in zip(*sides, strict=True)])
+        # By its color, the error bars that have it.
+        inks: dict[RGBA, list[int]] = {}
+        for i in range(n):
+            fill = self.color
+            if self.fills is not None:
+                r, g, b, a = self.fills[4 * i : 4 * i + 4]
+                fill = (r, g, b, a)
+            ink = self.errorcolor or canvas.theme.ink_across(fill)
+            inks.setdefault(ink, []).append(i)
+        width = self.errorwidth
+        for ink, which in inks.items():
+            at_, lo_, hi_ = (
+                c if len(which) == n else f64([c[i] for i in which]) for c in (at, lo, hi)
+            )
+            lines = (at_, lo_, at_, hi_) if upright else (lo_, at_, hi_, at_)
+            canvas.segments(*lines, view.tf, color=ink, width=width)
+            if self.capsize > 0:
+                canvas.caps(
+                    *lines, view.tf, half=self.capsize, vertical=upright, color=ink, width=width
+                )
 
     def sticky(self, xscale: Scale, yscale: Scale) -> tuple[list[float], list[float]]:
         return self.sticky_x, self.sticky_y
@@ -621,12 +662,18 @@ class Rects(Artist):
                 b = view.tf.corner(self.x1[i], self.y1[i])
                 if a and b:
                     canvas.hatch(*a, *b, self.hatch, ink, max(self.edgewidth * 0.5, 0.5))
+        if self.err:
+            self._draw_errors(canvas, view)
 
     def legend_key(self) -> Key:
         return Key("patch", self.color, edgecolor=self.edgecolor)
 
     def peak(self, lo: float, hi: float) -> float | None:
         x0, x1, y0, y1 = self.x0, self.x1, self.y0, self.y1
+        if self.err and self.upright:
+            y1 = f64(
+                [max(a, b) if b == b else a for a, b in zip(y1, self._error_ends()[1], strict=True)]
+            )
         tops = [
             max(y0[i], y1[i])
             for i in range(len(x0))
@@ -641,6 +688,9 @@ class Rects(Artist):
                 for fy in (0.0, 0.5, 1.0):
                     xs.append(self.x0[i] + (self.x1[i] - self.x0[i]) * fx)
                     ys.append(self.y0[i] + (self.y1[i] - self.y0[i]) * fy)
+            for ends in self._error_ends() if self.err else ():
+                xs.append((self.x0[i] + self.x1[i]) / 2 if self.upright else ends[i])
+                ys.append(ends[i] if self.upright else (self.y0[i] + self.y1[i]) / 2)
         return xs, ys
 
 

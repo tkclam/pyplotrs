@@ -43,6 +43,7 @@ KEYS = {
     "errorbar": (lambda ax: ax.errorbar(*D2, yerr=1, **LINE), "bar+marker"),
     "bar": (lambda ax: ax.bar(*D2, **LINE), "patch"),
     "barh": (lambda ax: ax.barh(*D2, **LINE), "patch"),
+    "grouped_bar": (lambda ax: ax.grouped_bar([1], {"k": [1]}, color=RED), "patch"),
     "hist": (lambda ax: ax.hist([1, 2, 2], **LINE), "patch"),
     "hist step": (lambda ax: ax.hist([1, 2, 2], histtype="step", **LINE), "line"),
     "fill_between": (lambda ax: ax.fill_between(*D2, **PATCH), "patch"),

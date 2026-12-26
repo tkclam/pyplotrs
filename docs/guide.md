@@ -119,6 +119,14 @@ the value of the tick. Date axes write the day, the year and the time zone there
 Read values back with `get_xlim()`, `get_xticks()`, `get_xticklabels()`, and
 so on; they report what will be drawn, including autoscaling and sharing.
 
+Bars may have error bars, and stand in groups with one bar for each series:
+
+```python
+ax.bar(names, h, yerr=[0.2, 0.1, 0.3])
+ax.grouped_bar(names, {"control": [3, 4, 2], "drug": [2, 3, 5]}, yerr=0.3)
+ax.legend()
+```
+
 To leave out an empty stretch of an axis, break it. The rest is drawn as
 separate pieces, sized by their data span, with break marks on the spines:
 
