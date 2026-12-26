@@ -373,7 +373,7 @@ def test_suggested_options_exist():
         ("2d", "scater", "did you mean 'scatter'"),
         ("2d", "set_theta_zero_location", "no attribute"),
         ("polar", "set_xlabel", "only 2D axes have it"),
-        ("polar", "bar", "only 2D axes have it"),
+        ("polar", "hexbin", "only 2D axes have it"),
         ("polar", "set_rmax", r"use set\(rmax=...\)"),
         ("3d", "set_zlabel", r"use set\(zlabel=...\)"),
         ("3d", "set_xscale", "only 2D axes have it"),

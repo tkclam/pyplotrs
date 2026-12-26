@@ -274,7 +274,9 @@ Rendering does not hold Python's global lock, so a thread pool
 
 ```python
 fig, ax = pp.subplots(projection="polar")
-ax.line(theta, r)
+ax.line(theta, r)  # also scatter, fill, bar and text
+ax.hist(headings, bins=24)  # a rose of directions, in radians
+ax.set(theta_zero="N", thetagrids=[0, 90, 180, 270], thetalabels=["front", "left", "back", "right"])
 
 fig, ax = pp.subplots(projection="3d")
 ax.surface(X, Y, Z)  # also scatter, line, wireframe, bar3d, quiver

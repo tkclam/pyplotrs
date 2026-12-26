@@ -23,6 +23,8 @@ assert_type(pp.subplots(2, 3, figsize=(6, 4), units="in", sharex="all")[1], list
 assert_type(pp.subplot_mosaic("AB")[1], dict[str, pp.Axes])
 pp.subplots(projection="3d")[1].surface(x, x, x)
 pp.subplots(1, 2, projection="polar")[1][0].fill(x, x)
+pp.subplots(projection="polar")[1].hist(x, bins=[0, 1, 3])
+pp.subplots(projection="polar")[1].bar(x, 2, color=["red", "blue"])
 pp.subplots(2, 2, width_ratios=np.ones(2), figsize=[300, 200])
 pp.subplots(sharex="rows")  # error
 pp.subplots(units="inch")  # error

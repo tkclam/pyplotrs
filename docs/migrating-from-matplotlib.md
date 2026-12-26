@@ -139,6 +139,17 @@ Every entry on the right runs as written, given an `ax`, or a 3D `ax3`, and your
 | `plt.rcParams["font.sans-serif"]` | `pp.set_theme(font_family=("Helvetica", "Arial"))` |
 | `plt.rcParams["mathtext.fontset"] = "stix"` | `pp.set_theme(math_fontset="stix")` |
 
+### Polar axes
+
+Here `axp` is a polar axes.
+
+| matplotlib | pyplotrs |
+|---|---|
+| `ax.bar(theta, height, width=0.2)` | `axp.bar([0, 1, 2], [3, 1, 2], width=0.2)` |
+| `ax.set_theta_zero_location("N")` | `axp.set(theta_zero="N")` |
+| `ax.set_theta_direction(-1)` | `axp.set(theta_direction=-1)` |
+| `ax.set_thetagrids([0, 180], ["front", "back"])` | `axp.set(thetagrids=[0, 180], thetalabels=["front", "back"])` |
+
 ### 3D axes
 
 | matplotlib | pyplotrs |

@@ -148,6 +148,8 @@ POLAR = {
     "set_rgrids": "use set(rticks=[...])",
     "set_yticks": "use set(rticks=[...])",
     "set_xticks": "use set(thetagrids=[...]), in degrees",
+    "set_thetagrids": "use set(thetagrids=[...], thetalabels=[...])",
+    "set_xticklabels": "use set(thetalabels=[...])",
     "set_rlabel_position": "use set(rlabel_angle=...)",
     "get_ylim": "use get_rlim()",
     "get_rmax": "use get_rlim()",

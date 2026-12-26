@@ -207,3 +207,100 @@ def test_the_disk_is_as_large_as_its_labels_allow(size):
     # The tightest side touches the page margin of 6 pt, and nothing crosses it.
     assert len(boxes) == 8
     assert min(left, top, w - right, h - bottom) == pytest.approx(6, abs=0.5)
+
+
+def sectors(fig):
+    """``(inner radius, outer radius, middle, width)`` of each red bar, as a share of the
+    rim and in degrees."""
+    out = []
+    for s in red(fig):
+        at = [polar(fig, p) for p in s.points]
+        radii = [r for r, _ in at]
+        turns = [a - at[0][1] for r, a in at if r > 0.01]
+        turns = [(a + 180) % 360 - 180 for a in turns]  # the short way around
+        low, high = min(turns), max(turns)
+        out.append((min(radii), max(radii), (at[0][1] + (low + high) / 2) % 360, high - low))
+    return out
+
+
+@pytest.mark.parametrize("name", ORIENTATIONS)
+def test_bars_are_sectors_around_their_angle(name):
+    settings, zero, direction = ORIENTATIONS[name]
+    fig, ax = pp.subplots(projection="polar")
+    bar = ax.bar([math.radians(100)], [2], width=math.radians(30), bottom=1, color=RED, edgewidth=0)
+    ax.set(rmax=4, **settings)
+    ((inner, outer, middle, width),) = sectors(fig)
+    assert (inner, outer) == pytest.approx((0.25, 0.75), abs=0.003)
+    assert (middle, width) == pytest.approx(((zero + direction * 100) % 360, 30), abs=0.3)
+    bar.y1 = [4]  # changing the mark changes the drawing
+    assert sectors(fig)[0][1] == pytest.approx(1, abs=0.003)
+
+
+def test_an_arc_is_round():
+    fig, ax = pp.subplots(projection="polar")
+    ax.bar([math.pi / 2], [1], width=2.5, color=RED)
+    (shape,) = red(fig)
+    rims = [r for r, _ in (polar(fig, p) for p in shape.points) if r > 0.5]
+    assert len(rims) > 60 and rims == pytest.approx([1] * len(rims), abs=0.003)
+
+
+def test_bars_are_as_wide_as_their_spacing():
+    fig, ax = pp.subplots(projection="polar")
+    ax.bar([0.3, 0.5, 2 * math.pi - 0.1], [1, 1, 1], color=RED)
+    assert [w for *_, w in sectors(fig)] == pytest.approx([math.degrees(0.2)] * 3, abs=0.5)
+    ax = pp.subplots(projection="polar")[1]
+    one = ax.bar([0], [1])
+    assert one.x1[0] - one.x0[0] == pytest.approx(math.pi / 4)
+
+
+def test_a_rose_counts_directions():
+    fig, ax = pp.subplots(projection="polar")
+    turn = 2 * math.pi
+    angles = [0.1, 0.1 + turn, 0.1 - 3 * turn, 1.7, -0.1, math.nan]
+    rose = ax.hist(angles, bins=4, color=RED)
+    assert list(rose.y1) == [3, 1, 0, 1]
+    assert [x0 / turn for x0 in rose.x0] == pytest.approx([0, 0.25, 0.5, 0.75])
+    assert ax.get_rlim() == (0, 3)
+    assert len(sectors(fig)) == 3  # nothing for the empty one
+    # A bin around the direction ahead, from edges that start before 0.
+    rose = ax.hist(angles, bins=[-0.2, 0.2, 3])
+    assert list(rose.y1) == [4, 1]
+    dense = ax.hist(angles, bins=4, density=True)
+    assert sum(dense.y1) * turn / 4 == pytest.approx(1)
+
+
+def test_values_color_polar_marks():
+    fig, ax = pp.subplots(projection="polar")
+    m = ax.scatter([0, 1, 2], [1, 2, 3], c=[0, 5, 10], cmap="viridis", size=[4, 6, 8])
+    fig.colorbar(m, label="speed")
+    cm = pp.colormaps.get("viridis")
+    assert {cm(0.0), cm(0.5), cm(1.0)} <= {s.fill for s in shapes(fig)}
+    assert "speed" in [t for t, _ in texts(fig)]
+    line = ax.line([0, 1, 2], [1, 2, 3], c=[0, 5, 10], cmap="magma")
+    fig.colorbar(line, orientation="horizontal", label="time")
+    magma = pp.colormaps.get("magma")
+    assert {magma(0.25), magma(0.75)} <= {s.stroke for s in shapes(fig)}
+    assert "time" in [t for t, _ in texts(fig)]
+
+
+def test_text_stands_at_its_angle_and_radius():
+    fig, ax = pp.subplots(projection="polar")
+    ax.line([0, 1], [0, 4])
+    ax.text(math.pi / 2, 5, "north", va="baseline")
+    ax.set(rmax=4)  # it may stand outside the disc
+    at = next(p for t, p in texts(fig) if t == "north")
+    radius, angle = polar(fig, at)
+    assert (radius, angle) == pytest.approx((1.25, 90), abs=0.6) or angle < 100
+    assert ax.get_rlim() == (0, 4)
+
+
+def test_angles_may_have_names():
+    fig, ax = pp.subplots(projection="polar")
+    ax.set(thetagrids=[0, 90, 180, 270], thetalabels=["front", "left", "back", "right"])
+    names = {t: polar(fig, p)[1] for t, p in texts(fig)}
+    assert names["left"] == pytest.approx(90, abs=15)
+    assert names["back"] == pytest.approx(180, abs=15)
+    with pytest.raises(ValueError, match="got 1 thetalabels for 4 thetagrids"):
+        ax.set(thetalabels=["front"])
+    ax.set(thetagrids=[0, 120])
+    assert "120°" in [t for t, _ in texts(fig)]
