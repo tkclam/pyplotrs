@@ -528,3 +528,15 @@ def test_polar_and_3d_marks_match_too():
     assert [color_of(m) for m in (ax.line(X, X), ax.fill(X, X), ax.scatter(X, X))] == [0, 0, 0]
     ax = AXES["3d"](pp.themes.default)
     assert [color_of(m) for m in (ax.line(*X3), ax.scatter(*X3), ax.scatter(*X3))] == [0, 0, 1]
+
+
+@pytest.mark.parametrize("labels", [True, "ab", 3])
+def test_labels_are_a_list(labels):
+    _, ax = pp.subplots()
+    for name, draw in {
+        "grouped_bar": lambda: ax.grouped_bar(["u", "v"], [[1, 2], [3, 4]], labels=labels),
+        "stackplot": lambda: ax.stackplot([1, 2], [1, 2], [3, 4], labels=labels),
+        "pie": lambda: ax.pie([1, 2], labels=labels),
+    }.items():
+        with pytest.raises(TypeError, match=rf"{name}\(\): labels must be a list, got"):
+            draw()

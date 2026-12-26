@@ -888,7 +888,9 @@ class Axes(AxesBase):
         upright = _vertical(orientation)
         keys, columns = data.datasets(height, "grouped_bar(): height")
         n = len(columns)
-        names: Sequence[Label | None] = labels if labels is not None else keys or [None] * n
+        names: Sequence[Label | None] = keys or [None] * n
+        if labels is not None:
+            names = _check.many("grouped_bar(): labels", labels)
         if len(names) != n:
             raise ValueError(f"grouped_bar() got {len(names)} labels for {n} series")
         errors = _errors_of(yerr, keys, n)
@@ -1056,6 +1058,7 @@ class Axes(AxesBase):
         """
         xs = self._coords(x, "x", "stackplot(): x")
         columns = [data.full(v, len(xs), f"stackplot(): series {i}") for i, v in enumerate(ys)]
+        labels = None if labels is None else _check.many("stackplot(): labels", labels)
         if labels is not None and len(labels) != len(columns):
             raise ValueError(f"stackplot() got {len(labels)} labels for {len(columns)} series")
         base = array("d", [0.0]) * len(xs)
@@ -1268,6 +1271,7 @@ class Axes(AxesBase):
         for i, v in enumerate(vals):
             if not (math.isfinite(v) and v >= 0):
                 raise ValueError(f"pie(): sizes must be finite and not negative; sizes[{i}] is {v}")
+        labels = None if labels is None else _check.many("pie(): labels", labels)
         if labels is not None and len(labels) != len(vals):
             raise ValueError(f"pie() got {len(labels)} labels for {len(vals)} sizes")
         for which, scale in (("x", self.xaxis.scale), ("y", self.yaxis.scale)):
