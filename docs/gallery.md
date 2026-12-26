@@ -15,6 +15,10 @@ Each image is produced by the script of the same name in
 
 ![statistics](gallery/statistics.png)
 
+## comparisons
+
+![comparisons](gallery/comparisons.png)
+
 ## images
 
 ![images](gallery/images.png)
