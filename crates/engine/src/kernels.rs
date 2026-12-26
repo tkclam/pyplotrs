@@ -266,6 +266,77 @@ fn bin_index(edges: &[f64], v: f64) -> Option<usize> {
     Some((edges.partition_point(|&e| e <= v) - 1).min(last - 1))
 }
 
+/// How far aside each of the points `at` these places along a line goes, so that
+/// points of diameter `size` do not cover each other: as little as the ones before
+/// it, in order along the line, let it. Where that takes more than `room` to either
+/// side the points overlap instead: those within one `size` along the line then
+/// stand in a row, evenly, and the longest row fills the room.
+pub fn swarm(at: &[f64], size: f64, room: f64) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..at.len()).filter(|&i| at[i].is_finite()).collect();
+    order.sort_by(|&a, &b| at[a].total_cmp(&at[b]));
+    let mut aside = vec![f64::NAN; at.len()];
+    if beside(at, &order, size, room, &mut aside) {
+        return aside;
+    }
+    let mut rows: Vec<&[usize]> = Vec::new();
+    let mut rest = &order[..];
+    while let Some(&first) = rest.first() {
+        let n = rest.partition_point(|&i| at[i] < at[first] + size).max(1);
+        let (row, after) = rest.split_at(n);
+        rows.push(row);
+        rest = after;
+    }
+    let longest = rows.iter().map(|r| r.len()).max().unwrap_or(1);
+    let step = size.min(2.0 * room / (longest.max(2) - 1) as f64);
+    for row in rows {
+        // From the middle outward, to the right and to the left in turn.
+        let shift = if row.len().is_multiple_of(2) {
+            0.5
+        } else {
+            0.0
+        };
+        for (k, &i) in row.iter().enumerate() {
+            let out = k.div_ceil(2) as f64;
+            aside[i] = step * (if k % 2 == 1 { out } else { -out } - shift);
+        }
+    }
+    aside
+}
+
+/// Put the points in this `order` beside each other for [`swarm`]; false once one
+/// needs more than the `room`.
+fn beside(at: &[f64], order: &[usize], size: f64, room: f64, aside: &mut [f64]) -> bool {
+    let mut from = 0;
+    let mut blocked: Vec<(f64, f64)> = Vec::new();
+    for (k, &i) in order.iter().enumerate() {
+        while at[order[from]] <= at[i] - size {
+            from += 1;
+        }
+        // What each point nearby leaves no room in.
+        blocked.clear();
+        blocked.extend(order[from..k].iter().map(|&j| {
+            let reach = (size * size - (at[i] - at[j]).powi(2)).max(0.0).sqrt();
+            (aside[j] - reach, aside[j] + reach)
+        }));
+        blocked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let free = |v: f64| {
+            let slack = 1e-9 * size;
+            !blocked
+                .iter()
+                .any(|&(lo, hi)| lo + slack < v && v < hi - slack)
+        };
+        let ends = blocked.iter().flat_map(|&(lo, hi)| [hi, lo]);
+        let best = std::iter::once(0.0)
+            .chain(ends)
+            .filter(|v| v.abs() <= room)
+            .filter(|&v| free(v))
+            .min_by(|a, b| a.abs().total_cmp(&b.abs()));
+        let Some(best) = best else { return false };
+        aside[i] = best;
+    }
+    true
+}
+
 /// The most bins that [`auto_bins`] chooses.
 const AUTO_BINS: f64 = 1000.0;
 

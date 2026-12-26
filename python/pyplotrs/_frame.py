@@ -23,7 +23,7 @@ from ._canvas import Canvas, Extent, HAlign, dash, part
 from ._data import union, warn
 from ._legend import Rect
 from .artists import Artist, ContourSet, FilledContours, Line, Mappable, View, WedgeLabel
-from .colors import with_alpha
+from .colors import over, with_alpha
 from .norms import BoundaryNorm, LogNorm, Norm, TwoSlopeNorm
 from .text import Label, plain
 
@@ -783,6 +783,12 @@ def _place(axis: Axis, cuts: list[Cut], v: float, horizontal: bool) -> float:
     return math.nan
 
 
+def _nearest(axis: Axis, cuts: list[Cut], v: float, horizontal: bool) -> float:
+    """Like `_place`, but for a value out of sight that of the nearest one in sight."""
+    ends = [min(max(v, min(view)), max(view)) for view, _, _ in cuts]
+    return _place(axis, cuts, min(ends, key=lambda e: abs(e - v)), horizontal)
+
+
 def _fit_pieces(canvas: Canvas, axis: Axis, cuts: list[Cut], horizontal: bool) -> Ticks:
     """Ticks fitted to each piece of a broken axis. A piece too short for two
     labels keeps the one closest to zero, and where the labels on either side of
@@ -1132,6 +1138,7 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
             cx = within(cx + cw / 2, cw, (x + edge, x + w - edge)) - cw / 2
             cy = within(cy + ch / 2, ch, (y + edge, y + h - edge)) - ch / 2
         cell = (cx, cy, cw, ch)
+        shown = (cx + im.left, cy + im.top, iw, ih)
         with canvas.group(name="inset"):
             canvas.rects(
                 [cx - INSET_PAD],
@@ -1140,7 +1147,14 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
                 [cy + ch + INSET_PAD],
                 fill=th.background,
             )
-            draw(inset, canvas, iplan, Place((cx + im.left, cy + im.top, iw, ih), cell))
+            if inset._zoom:  # behind the inset and its labels
+                _draw_zoom(
+                    canvas,
+                    [_nearest(ax.xaxis, xcuts, v, True) for v in views[inset.xaxis]],
+                    [_nearest(ax.yaxis, ycuts, v, False) for v in views[inset.yaxis]],
+                    plot_rect(inset, views[inset.xaxis], views[inset.yaxis], shown),
+                )
+            draw(inset, canvas, iplan, Place(shown, cell))
     if ax._legend is not None:
         items = _legend.entries(ax._drawn())
         if items:
@@ -1148,6 +1162,45 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
             _legend.draw(canvas, box, *_legend.place(canvas, box, ax._legend.loc, rect, since))
     ax._last_view, ax._last_ticks = view, (xt, yt)
     return view
+
+
+@part("zoom")
+def _draw_zoom(canvas: Canvas, xs: list[float], ys: list[float], inset: Rect) -> None:
+    """Frame the part of the plot from ``xs`` to ``ys`` that an ``inset`` shows, and join
+    their corners by the two lines that pass both."""
+    (left, right), (top, bottom) = sorted(xs), sorted(ys)
+    if not (right > left and bottom > top):
+        return  # out of sight, or in a gap of the axis
+    th = canvas.theme
+    ink = over((*th.text_color[:3], 128), th.background)
+    look = {"color": ink, "width": 0.75}
+    canvas.rects([left], [top], [right], [bottom], stroke=ink, width=0.75)
+    ix, iy, iw, ih = inset
+    corners = [((left, right)[i], (top, bottom)[j]) for i in (0, 1) for j in (0, 1)]
+    others = [((ix, ix + iw)[i], (iy, iy + ih)[j]) for i in (0, 1) for j in (0, 1)]
+    for a, b in zip(corners, others, strict=True):
+        if not any(
+            _passes(a, b, r) for r in ((left, top, right, bottom), (ix, iy, ix + iw, iy + ih))
+        ):
+            canvas.segments([a[0]], [a[1]], [b[0]], [b[1]], **look)
+    canvas.rects([ix], [iy], [ix + iw], [iy + ih], fill=th.background)
+
+
+def _passes(
+    a: tuple[float, float], b: tuple[float, float], box: tuple[float, float, float, float]
+) -> bool:
+    """Whether the line from ``a`` to ``b`` goes through the inside of ``box``."""
+    lo, hi = 0.0, 1.0
+    for k in (0, 1):
+        start, step = a[k], b[k] - a[k]
+        near, far = box[k] + 0.01, box[k + 2] - 0.01
+        if abs(step) < 1e-9:
+            if not near < start < far:
+                return False
+            continue
+        s, t = sorted(((near - start) / step, (far - start) / step))
+        lo, hi = max(lo, s), min(hi, t)
+    return hi > lo
 
 
 def draw_artists(

@@ -57,7 +57,7 @@ line.remove()
 |---|---|
 | Lines and points | `line`, `scatter`, `step`, `stairs`, `stem`, `errorbar` |
 | Bars and areas | `bar`, `barh`, `grouped_bar`, `hist`, `fill_between`, `fill_betweenx`, `stackplot` |
-| Distributions | `boxplot`, `violinplot`, `hist2d`, `hexbin`, `pie` |
+| Distributions | `boxplot`, `violinplot`, `swarmplot`, `hist2d`, `hexbin`, `pie` |
 | Fields | `imshow`, `pcolormesh`, `contour`, `contourf`, `quiver`, `streamplot` |
 | Events | `eventplot`, `hlines`, `vlines` |
 | Guides | `axhline`, `axvline`, `axhspan`, `axvspan`, `axline` |
@@ -69,7 +69,7 @@ Data can be lists, `array.array`, NumPy arrays, or columns from pandas, polars,
 xarray or PyTorch. They are copied, so changing your data later does not change
 the figure. Strings make a categorical axis and datetimes a date axis, and both
 work wherever a position does: `ax.axvline(date)`, `ax.text("control", 3, "n = 5")`,
-`xlim=(start, end)`. `boxplot` and `violinplot` also take a dict or a data frame,
+`xlim=(start, end)`. `boxplot`, `violinplot` and `swarmplot` also take a dict or a data frame,
 and name the groups on the axis. Categories and groups stand at 0, 1, 2, ...
 
 NaN and `None` leave a gap in a line or band, and so does a value the axis cannot
@@ -155,7 +155,8 @@ ax.secondary_yaxis(lambda c: c + 273.15, label="temperature (K)")
 For other data on the same plot, use `ax.twinx()` or `ax.twiny()`.
 
 Other axes features: `ax.legend(loc="best", ncols=2)`,
-`ax.inset_axes((x, y, w, h))`, and `ax.set(frame=False)`.
+`ax.inset_axes((x, y, w, h))`, and `ax.set(frame=False)`. With `zoom=True` an inset
+is joined to the part of the plot that it shows.
 For panel letters, use `ax.set(letter="a")`: they line up with those of the other
 panels.
 
@@ -202,7 +203,8 @@ ax.imshow(labels, norm=pp.norms.BoundaryNorm(range(n + 1)))
 
 `pcolormesh`, `contour` and `contourf` take the grid as `(Z)` or `(x, y, Z)`.
 Contours take a `norm`, or `vmin` and `vmax`, to color each level by its value:
-`contourf(Z, cmap="RdBu_r", vmin=-1, vmax=1)` puts white at 0.
+`contourf(Z, cmap="RdBu_r", vmin=-1, vmax=1)` puts white at 0, and
+`contour(Z, labels=True)` writes the levels into the lines.
 `x` and `y` may be unevenly spaced, or 2D for a curvilinear grid. For
 `pcolormesh` they are the centers of the cells or their edges, one more.
 

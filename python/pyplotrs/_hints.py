@@ -100,7 +100,9 @@ AXES = {
     "broken_barh": "use barh(y, width, left=...)",
     "table": "use text(x, y, text)",
     "bar_label": "use text(x, y, text) for each bar",
-    "clabel": "use Figure.colorbar(mark) to show the levels",
+    "clabel": "use contour(Z, labels=True)",
+    "stripplot": "use swarmplot()",
+    "beeswarm": "use swarmplot()",
     "tricontour": "interpolate to a grid, then use contour()",
     "tricontourf": "interpolate to a grid, then use contourf()",
     "tripcolor": "interpolate to a grid, then use pcolormesh()",
@@ -117,8 +119,8 @@ AXES = {
     "label_outer": "leave out the labels of the inner axes",
     "sharex": "use pp.subplots(sharex=True)",
     "sharey": "use pp.subplots(sharey=True)",
-    "indicate_inset": "use rectangle(xy, width, height)",
-    "indicate_inset_zoom": "use rectangle(xy, width, height)",
+    "indicate_inset": "use inset_axes(bounds, zoom=True)",
+    "indicate_inset_zoom": "use inset_axes(bounds, zoom=True)",
 }
 
 AXES3D = {

@@ -45,6 +45,9 @@ ax.bar(x, x, yerr=([1, 2], [3, 4]), capsize=3)
 ax.fill_between(x, x, where=[True, False])
 ax.hist(x, "auto", weights=x)
 ax.hist(x, bins="fd")  # error
+ax.swarmplot({"a": x}, color=["red"], size=3).marker = "s"
+ax.contour(x, labels=True, formatter="{x:.1f}")
+ax.inset_axes((0, 0, 1, 1), zoom=True)
 ax.grouped_bar(["a", "b"], {"one": [1, 2], "two": [3, 4]}, yerr=0.5)[0].errorcolor = "red"
 ax.hist(x, bins=x)
 ax.hist(x, bins=np.linspace(0, 1, 5), range=(0, 1))

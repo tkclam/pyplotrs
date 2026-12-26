@@ -247,6 +247,8 @@ ALPHA = {
     "fill_betweenx": lambda ax, **kw: ax.fill_betweenx(X, Y, color="r", **kw),
     "stackplot": lambda ax, **kw: ax.stackplot(X, Y, color=["r"], **kw),
     "violinplot": lambda ax, **kw: ax.violinplot([Y], color="r", **kw),
+    "swarmplot": lambda ax, **kw: ax.swarmplot([Y], color="r", **kw),
+    "swarmplot list": lambda ax, **kw: ax.swarmplot([Y], color=["r"], **kw),
     "axhspan": lambda ax, **kw: ax.axhspan(1, 2, color="r", **kw),
     "axvspan": lambda ax, **kw: ax.axvspan(1, 2, color="r", **kw),
     "polygon": lambda ax, **kw: ax.polygon([(0, 0), (1, 0), (0, 1)], color="r", **kw),
@@ -349,11 +351,12 @@ def test_width_and_dashes_reach_the_ink(name, all_red):
     assert any(s.dash or (name == "line c" and len(s.runs) > 2) for s in strokes) == dashed
 
 
-@pytest.mark.parametrize("name", ["bar", "barh", "polygon", "scatter"])
+@pytest.mark.parametrize("name", ["bar", "barh", "polygon", "scatter", "swarmplot"])
 def test_the_edge_width_reaches_the_ink(name):
-    assert takes("edgewidth") - {"grouped_bar"} == {"bar", "barh", "polygon", "scatter"}
+    marked = {"bar", "barh", "polygon", "scatter", "swarmplot"}
+    assert takes("edgewidth") - {"grouped_bar"} == marked
     fig, ax = pp.subplots()
-    points = ([(0, 0), (1, 0), (0, 1)],) if name == "polygon" else (X, Y)
+    points = {"polygon": ([(0, 0), (1, 0), (0, 1)],), "swarmplot": ([Y],)}.get(name, (X, Y))
     getattr(ax, name)(*points, edgecolor="r", edgewidth=3)
     strokes = [s for s in marks(fig) if s.stroke == RED]
     assert strokes and all(s.width == 3 for s in strokes)

@@ -32,7 +32,7 @@ from typing import (
     get_type_hints,
 )
 
-from . import _check, _core, _hints
+from . import _check, _core, _hints, _inline
 from . import colormaps as _colormaps
 from . import norms as _norms
 from ._canvas import (
@@ -1162,8 +1162,18 @@ class ContourSet(Group, Mappable):
     levels: list[float] = field(default_factory=list)
     cmap: CmapAttr = NONE
     norm: NormAttr = NONE
+    #: What to write into the line of each level.
+    texts: list[Label] | None = field(default=None, repr=False)
+    fontsize: float | None = None
 
     _FIXED = frozenset({"cmap", "norm"})  # the levels are colored when they are made
+
+    def draw(self, canvas: Canvas, view: View) -> None:
+        if self.texts is None:
+            super().draw(canvas, view)
+            return
+        lines: Any = list(zip(self.children, self.texts, strict=True))
+        _inline.draw(canvas, view, lines, self.fontsize or canvas.theme.tick_label_size)
 
     def __repr__(self) -> str:
         return f"<ContourSet with {len(self.levels)} levels>"
@@ -1351,6 +1361,80 @@ class BoxPlot(Artist):
             if p - hw <= hi and p + hw >= lo
         ]
         return _highest(*tops)
+
+
+@dataclass(eq=False)
+class Swarm(Artist):
+    """Every value of some datasets as a point, beside the ones it would cover."""
+
+    positions: list[float] = field(repr=False)
+    sets: list[Array] = field(repr=False)
+    color: ColorAttr = BLACK
+    size: float = 5.0
+    marker: str = "o"
+    edgecolor: OptionalColorAttr = NONE
+    edgewidth: float = 1.0
+    width: float = 0.8
+    vertical: bool = True
+    #: The color of each dataset, overriding `color`.
+    colors: list[RGBA] | None = field(default=None, repr=False)
+
+    def _unmap(self) -> None:
+        vars(self)["colors"] = None
+
+    def _fade(self, table: bytes) -> None:
+        super()._fade(table)
+        if self.colors:
+            vars(self)["colors"] = [_faded(c, table) for c in self.colors]
+
+    def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
+        apart = [b - a for a, b in pairwise(sorted(set(self.positions)))]
+        half = max(min(apart, default=1.0), self.width) / 2
+        pos = f64([p + s for p in self.positions for s in (-half, half)])
+        along, across = (yscale, xscale) if self.vertical else (xscale, yscale)
+        spans = _range(pos, across), _ranges(along, *self.sets) if self.sets else None
+        return spans if self.vertical else (spans[1], spans[0])
+
+    def draw(self, canvas: Canvas, view: View) -> None:
+        tf, edge = view.tf, self.edgewidth if self.edgecolor else 0.0
+        across, along = (tf.x, tf.y) if self.vertical else (tf.y, tf.x)
+        for i, (p, values) in enumerate(zip(self.positions, self.sets, strict=True)):
+            room = abs(across(p + self.width / 2) - across(p - self.width / 2)) / 2
+            room -= (self.size + edge) / 2
+            at = f64([along(v) for v in values])
+            middle = across(p)
+            aside = f64([middle + o for o in _core.swarm(at, self.size + edge, max(room, 0.0))])
+            canvas.markers(
+                *((aside, at) if self.vertical else (at, aside)),
+                marker=self.marker,
+                size=self.size,
+                fill=self.colors[i] if self.colors else self.color,
+                edge=self.edgecolor,
+                edge_width=self.edgewidth,
+            )
+
+    def legend_key(self) -> Key:
+        look = {"marker": self.marker, "markersize": self.size, "edgecolor": self.edgecolor}
+        return Key("marker", self.color, **look)
+
+    def footprint(self) -> tuple[list[float], list[float]]:
+        pos, vals = [], []
+        for p, values in zip(self.positions, self.sets, strict=True):
+            for i in _sample(len(values), 100):
+                pos += [p - self.width / 4, p, p + self.width / 4]
+                vals += [values[i]] * 3
+        return (pos, vals) if self.vertical else (vals, pos)
+
+    def peak(self, lo: float, hi: float) -> float | None:
+        if not self.vertical:
+            return None
+        half = self.width / 2
+        near = [
+            v
+            for p, v in zip(self.positions, self.sets, strict=True)
+            if p - half <= hi and p + half >= lo
+        ]
+        return _highest(*(r[1] for v in near if (r := _core.finite_range(v))))
 
 
 # -- guides ------------------------------------------------------------------------

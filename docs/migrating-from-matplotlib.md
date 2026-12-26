@@ -118,6 +118,9 @@ Every entry on the right runs as written, given an `ax`, or a 3D `ax3`, and your
 | `ax.fill_between(x, y, where=m, interpolate=True)` | `ax.fill_between(x, y, where=y > 2)` |
 | `ax.grouped_bar({"a": h, "b": h}, tick_labels=names)` | `ax.grouped_bar(names, {"a": h, "b": h})` |
 | `ax.boxplot([a, b], labels=["a", "b"])` | `ax.boxplot({"a": a, "b": b})` |
+| `sns.swarmplot(...)` | `ax.swarmplot({"a": a, "b": b})` |
+| `ax.clabel(ax.contour(Z))` | `ax.contour(Z, labels=True)` |
+| `ax.indicate_inset_zoom(ax.inset_axes(bounds))` | `ax.inset_axes((0.6, 0.6, 0.35, 0.35), zoom=True)` |
 | `ax.fill(x, y)` | `ax.polygon([(0, 0), (1, 0), (1, 1)])` |
 | `ax.add_patch(Rectangle((0, 0), 1, 2))` | `ax.rectangle((0, 0), 1, 2)` |
 | `ax.text(0.05, 0.9, "n = 5", transform=ax.transAxes)` | `ax.text(0.05, 0.9, "n = 5", coords="axes")` |

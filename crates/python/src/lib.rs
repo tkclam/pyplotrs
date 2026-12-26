@@ -74,6 +74,13 @@ fn histogram(
         .map_err(value_err)
 }
 
+/// How far aside each point of a line goes, so that points of this size do not cover
+/// each other.
+#[pyfunction]
+fn swarm(py: Python<'_>, at: F64s, size: f64, room: f64) -> Vec<f64> {
+    py.detach(|| kernels::swarm(&at, size, room))
+}
+
 /// How many equal bins suit these values, as `numpy.histogram(bins="auto")` has it.
 #[pyfunction]
 #[pyo3(signature = (values, range=None))]
@@ -386,6 +393,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bin_edges, m)?)?;
     m.add_function(wrap_pyfunction!(histogram, m)?)?;
     m.add_function(wrap_pyfunction!(auto_bins, m)?)?;
+    m.add_function(wrap_pyfunction!(swarm, m)?)?;
     m.add_function(wrap_pyfunction!(hist2d, m)?)?;
     m.add_function(wrap_pyfunction!(gaussian_kde, m)?)?;
     m.add_function(wrap_pyfunction!(box_stats, m)?)?;

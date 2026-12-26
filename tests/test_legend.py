@@ -50,6 +50,7 @@ KEYS = {
     "fill_betweenx": (lambda ax: ax.fill_betweenx(*D2, **PATCH), "patch"),
     "boxplot": (lambda ax: ax.boxplot([[1, 2, 3]], **LINE), "patch"),
     "violinplot": (lambda ax: ax.violinplot([[1, 2, 3]], **LINE), "patch"),
+    "swarmplot": (lambda ax: ax.swarmplot([[1, 2, 3]], color=RED, label="k"), "marker"),
     "contour": (lambda ax: ax.contour(GRID, color="r", label="k"), "line"),
     "quiver": (lambda ax: ax.quiver([0], [0], [1], [1], **LINE), "line"),
     "streamplot": (lambda ax: ax.streamplot([0, 1], [0, 1], GRID, GRID, **LINE), "line"),

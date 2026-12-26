@@ -56,6 +56,7 @@ from .artists import (
     Scatter,
     Segments,
     SpanBand,
+    Swarm,
     Text,
     View,
     WedgeLabel,
@@ -155,6 +156,8 @@ class AxesBase(_hints.Strict):
         #: The axes this one is a twin of, if any.
         self._host: Any = None
         self._colorbars: list[ColorbarSpec] = []
+        #: Whether the axes around this inset shows which part of it this is.
+        self._zoom = False
         self._cycle = [0]  # colors used so far; twin axes share the counter
         self._taken: list[int] = []  # those used here
         self._turns = {"line": 0, "marker": 0, "band": 0}
@@ -1072,6 +1075,55 @@ class Axes(AxesBase):
             base = top
         return out
 
+    def swarmplot(
+        self,
+        values: Any,
+        *,
+        positions: data.Coords | None = None,
+        size: float | None = None,
+        width: float = 0.8,
+        color: Colors = None,
+        marker: str = "o",
+        edgecolor: Color = None,
+        edgewidth: float | None = None,
+        orientation: Literal["vertical", "horizontal"] = "vertical",
+        alpha: float = 1.0,
+        label: Label | None = None,
+        zorder: float = 1.0,
+    ) -> Swarm:
+        """Every value of each dataset as a point, with those that would cover each
+        other side by side. ``values`` and ``positions`` are as in `boxplot`, whose
+        boxes the points can go over.
+
+        The points of a dataset take up to ``width`` data units, and overlap if that is
+        too little for them. ``color`` may be a list with one color per dataset.
+        ``orientation="horizontal"`` lays the datasets on their side.
+
+        For ``size``, ``marker``, ``edgecolor``, ``edgewidth``, ``alpha``, ``label``
+        and ``zorder``, see `Axes`.
+        """
+        vertical = _vertical(orientation)
+        pos, sets = self._groups("swarmplot", values, positions, "x" if vertical else "y")
+        each = self._each("swarmplot", color, len(sets), "datasets", alpha)
+        one = each[0] if each else self._color(None if each == [] else color, alpha, "marker")
+        return self._add(
+            Swarm(
+                pos,
+                sets,
+                one,
+                self._msize(size, self.theme.marker_size),
+                marker,
+                None if edgecolor is None else self.theme.color(edgecolor),
+                self._width(edgewidth, 1.0),
+                _check.length("width", width),
+                vertical,
+                each,
+            ),
+            label,
+            zorder,
+            alpha,
+        )
+
     def _groups(self, name: str, values: Any, positions: Any, axis: str) -> tuple[list, list]:
         """The datasets of a box or violin plot and where they go: at
         ``positions``, else at their names, else at 0, 1, 2, ..."""
@@ -1384,6 +1436,9 @@ class Axes(AxesBase):
         self,
         *args: Any,
         levels: int | data.Floats | None = None,
+        labels: bool = False,
+        formatter: _ticker.FormatterLike | None = None,
+        fontsize: float | None = None,
         color: Colors = None,
         cmap: Cmap | None = None,
         norm: NormLike = None,
@@ -1400,6 +1455,9 @@ class Axes(AxesBase):
         with ``norm="log"``) or the values. Lines are colored by level through
         ``cmap``, unless ``color`` gives one color for all or a list to go through
         level by level. 2D ``x`` and ``y`` may describe a curvilinear grid.
+
+        ``labels=True`` writes the levels into the lines, where there is room, in
+        ``fontsize`` points. ``formatter`` says how, like ``xformatter`` in `set`.
 
         For ``norm``, ``vmin``, ``vmax`` (by default the first and last level),
         ``linewidth``, ``linestyle``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
@@ -1428,7 +1486,17 @@ class Axes(AxesBase):
             for (px, py), col in zip(lines, line_colors, strict=True)
         ]
         key = Key("line", line_colors[len(lv) // 2] if lv else (0, 0, 0, 255), linewidth)
-        return self._add(ContourSet(children, key, lv, cm, nrm), label, zorder, alpha)
+        texts: list[Label] | None = None
+        if labels:
+            if isinstance(formatter, str):
+                _check.template("formatter", formatter)
+            write, minus = _ticker.get(formatter), self.theme.unicode_minus
+            texts = [
+                _ticker.plain(v, minus) if write is None else _ticker.fix_minus(write(v), minus)
+                for v in lv
+            ]
+        lines_ = ContourSet(children, key, lv, cm, nrm, texts, fontsize)
+        return self._add(lines_, label, zorder, alpha)
 
     def contourf(
         self,
@@ -2545,11 +2613,13 @@ class Axes(AxesBase):
         ``label`` are as in `secondary_xaxis`. For data of its own, use `twinx`."""
         return self._secondary_axis("y", convert, label)
 
-    def inset_axes(self, bounds: tuple[float, float, float, float]) -> Axes:
+    def inset_axes(self, bounds: tuple[float, float, float, float], *, zoom: bool = False) -> Axes:
         """A small axes inside this one; ``bounds`` is ``(x, y, width, height)``
-        as fractions of the plot area, from the lower left."""
+        as fractions of the plot area, from the lower left. ``zoom=True`` frames the
+        part of this axes that the inset shows, and joins the two with lines."""
         host = self._host or self
         inset = Axes(self.theme, host.figure)
+        inset._zoom = _check.flag("zoom", zoom)
         host._insets.append((inset, tuple(float(b) for b in bounds)))  # type: ignore[arg-type]
         return inset
 

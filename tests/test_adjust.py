@@ -29,6 +29,7 @@ MARKS = {
     "fill_between": lambda ax, **kw: ax.fill_between(X, X, **kw),
     "boxplot": lambda ax, **kw: ax.boxplot([[*X, 99.0]], **kw),
     "violinplot": lambda ax, **kw: ax.violinplot([X], **kw),
+    "swarmplot": lambda ax, **kw: ax.swarmplot([X, X], **kw),
     "quiver": lambda ax, **kw: ax.quiver(X, X, X, X, **kw),
     "streamplot": lambda ax, **kw: ax.streamplot(X, X, np.ones((3, 3)), np.ones((3, 3)), **kw),
     "contour": lambda ax, **kw: ax.contour(GRID, **kw),
@@ -108,6 +109,8 @@ def test_an_attribute_does_what_the_option_does(make, option):
     base = {}
     if option == "edgewidth" or make is MARKS["polygon"]:
         base["edgecolor"] = "k"
+    if option == "fontsize" and make is MARKS["contour"]:
+        base["labels"] = True
     if option == "markersize" and make is MARKS["line"]:
         base["marker"] = "o"
     if option in ("cmap", "norm") and make in (MARKS["line"], MARKS["scatter"]):
@@ -211,6 +214,7 @@ def test_remove(make):
         *FIELDS.values(),
         MARKS["boxplot"],
         MARKS["violinplot"],
+        MARKS["swarmplot"],
     ):  # they set the axes up
         assert fig.to_bytes("svg") == empty
     with pytest.raises(ValueError, match="not on an axes"):
