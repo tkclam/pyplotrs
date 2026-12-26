@@ -47,6 +47,7 @@ from ._canvas import (
     dash,
 )
 from ._data import Array, column, f64, minus, plus, union
+from ._data import sizes as data_sizes
 from .colormaps import Colormap
 from .colors import RGBA, ColorLike, with_alpha
 from .norms import Norm
@@ -264,6 +265,8 @@ class Artist:
                 and name[:1] != "_"
                 and not isinstance(getattr(type(self), name, None), Shared)  # checked by the parts
             ):
+                if name == "size" and "sizes" in vars(self):
+                    value, vars(self)["sizes"] = data_sizes(value, len(self.xs))
                 value = self._resolve(name, value)
                 if name == "alpha":
                     table = _fading(self.alpha, value)
@@ -298,7 +301,7 @@ class Artist:
                 return _colormaps.get(self._axes.theme.cmap if value is None else value)
             colored: Any = self
             bands = isinstance(colored, FilledContours)
-            return _norms.get(value).autoscale(f64(colored.levels) if bands else colored.values)
+            return _norms.get(value).autoscale(f64(colored.levels) if bands else colored._mapped)
         value = check(name, value)
         if check is column_check and len(value) != len(getattr(self, name)):
             raise ValueError(
@@ -343,6 +346,7 @@ class Artist:
 
     def _unmap(self) -> None:
         """Forget the colors of single points or bars: one color is wanted."""
+        self._axes._drop_colorbars({self})
         vars(self).update({k: None for k in ("fills", "values") if k in vars(self)})
 
     def remove(self) -> None:
@@ -391,6 +395,12 @@ class Mappable:
     cmap: CmapAttr
     norm: NormAttr
     alpha: float
+    values: Any
+
+    @property
+    def _mapped(self) -> Array:
+        """The values that ``cmap`` colors."""
+        return self.values
 
 
 # -- lines and points --------------------------------------------------------------
@@ -489,12 +499,18 @@ class Scatter(Artist, Mappable):
     values: Array | None = field(default=None, repr=False)
     cmap: CmapAttr = NONE
     norm: NormAttr = NONE
+    #: The size of each marker, instead of `size` (optional).
+    sizes: Array | None = field(default=None, repr=False)
+    #: The RGBA bytes of each marker, instead of `color` (optional).
+    fills: bytes | None = field(default=None, repr=False)
+
+    _FIXED = frozenset({"sizes", "fills"})
 
     def limits(self, xscale: Scale, yscale: Scale) -> tuple[Range | None, Range | None]:
         return _point_ranges(self.xs, self.ys, xscale, yscale)
 
     def draw(self, canvas: Canvas, view: View) -> None:
-        fills = None
+        fills = self.fills
         if self.values is not None and self.cmap is not None and self.norm is not None:
             fills = self.norm.colors(self.values, self.cmap, self.alpha)
         canvas.markers(
@@ -502,7 +518,7 @@ class Scatter(Artist, Mappable):
             self.ys,
             view.tf,
             marker=self.marker,
-            size=self.size,
+            size=self.size if self.sizes is None else self.sizes,
             fill=self.color,
             fills=fills,
             edge=self.edgecolor,

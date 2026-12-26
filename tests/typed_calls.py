@@ -77,6 +77,8 @@ ax.legend("top left")  # error
 image = ax.imshow(np.eye(3))
 fig.colorbar(image, ticks=x, formatter="{x:.2f}")
 fig.colorbar(ax.scatter(x, x, c=x))
+ax.scatter(x, x, size=[1.0, 2.0], color=["red", "C1"])
+ax.scatter(x, x, size=x)
 fig.colorbar(ax.hexbin(x, x))
 fig.colorbar(ax.hist2d(x, x))
 fig.colorbar(ax.contourf(x, x, x))

@@ -72,6 +72,8 @@ if TYPE_CHECKING:
 Color = ColorLike | None
 #: One color, or a list with one for each bar, row, level, ...
 Colors = Color | Sequence[ColorLike] | data.ArrayLike
+#: One size, or a list with one for each marker.
+Sizes = float | Sequence[float] | data.ArrayLike | None
 Cmap = str | _colormaps.Colormap
 NormLike = _norms.Norm | str | None
 
@@ -217,6 +219,36 @@ class AxesBase(_hints.Strict):
             return self._color(color, alpha, "area"), None
         return each[0] if each else (0, 0, 0, 255), b"".join(map(bytes, each))
 
+    def _shades(
+        self,
+        name: str,
+        n: int,
+        c: Any,
+        color: Any,
+        mapping: tuple[Cmap | None, NormLike, float | None, float | None],
+        alpha: float,
+        kind: str = "marker",
+    ) -> dict[str, Any]:
+        """How ``n`` points are colored, as attributes of their mark: by their values
+        ``c``, or with a ``color``, of which markers may have one each."""
+        if c is None:
+            each = self._each(name, color, n, "points", alpha) if kind == "marker" else None
+            if each:
+                return {"color": each[0], "fills": b"".join(map(bytes, each))}
+            return {"color": self._color(None if each == [] else color, alpha, kind)}
+        values = data.column(c, f"{name}(): c")
+        data.same_length(name, x=range(n), c=values)
+        cmap, norm, vmin, vmax = mapping
+        cm = self._cmap(cmap)
+        return {
+            "color": with_alpha(cm(0.5), alpha)
+            if color is None
+            else self._color(color, alpha, kind),
+            "values": values,
+            "cmap": cm,
+            "norm": _norms.get(norm, vmin, vmax).autoscale(values),
+        }
+
     def _add(self, artist: Any, label: Any = None, zorder: float = 0.0, alpha: float = 1.0) -> Any:
         """Put a mark on the axes, after checking its options. ``alpha`` is
         already in its colors."""
@@ -228,6 +260,9 @@ class AxesBase(_hints.Strict):
 
     def _drop(self, marks: builtins.set[Artist]) -> None:
         self._artists = [a for a in self._artists if a not in marks]
+        self._drop_colorbars(marks)
+
+    def _drop_colorbars(self, marks: builtins.set[Artist]) -> None:
         host = self._host or self
         host._colorbars = [cb for cb in host._colorbars if cb.mappable not in marks]
 
@@ -467,28 +502,17 @@ class Axes(AxesBase):
         ``label`` and ``zorder``, see `Axes`.
         """
         xs, ys = self._xy("line", x, y)
-        values = cm = nrm = None
-        if c is not None:
-            values = data.column(c, "line(): c")
-            data.same_length("line", x=xs, c=values)
-            cm = self._cmap(cmap)
-            nrm = _norms.get(norm, vmin, vmax).autoscale(values)
-            rgba = with_alpha(cm(0.5), alpha) if color is None else self._color(color, alpha)
-        else:
-            rgba = self._color(color, alpha)
+        look = self._shades("line", len(xs), c, color, (cmap, norm, vmin, vmax), alpha, "line")
         return self._add(
             Line(
                 xs,
                 ys,
-                rgba,
-                self.theme.line_width if linewidth is None else linewidth,
-                linestyle,
-                marker,
-                self.theme.marker_size if markersize is None else markersize,
-                simplify,
-                values,
-                cm,
-                nrm,
+                linewidth=self.theme.line_width if linewidth is None else linewidth,
+                linestyle=linestyle,
+                marker=marker,
+                markersize=self.theme.marker_size if markersize is None else markersize,
+                simplify=simplify,
+                **look,
             ),
             label,
             zorder,
@@ -501,8 +525,8 @@ class Axes(AxesBase):
         y: Any,
         *,
         c: Any = None,
-        color: Color = None,
-        size: float | None = None,
+        color: Colors = None,
+        size: Sizes = None,
         marker: str = "o",
         cmap: Cmap | None = None,
         norm: NormLike = None,
@@ -514,40 +538,30 @@ class Axes(AxesBase):
         label: Label | None = None,
         zorder: float = 0.0,
     ) -> Scatter:
-        """Markers at the points. ``size`` is the marker diameter in points.
+        """Markers at the points. ``size`` is the marker diameter in points, or a
+        list with one for each marker, and so may ``color`` be. As a size is seen as
+        an area, let the diameter follow the square root of a value.
 
         ``c`` gives each point a value colored through ``cmap`` and ``norm``;
         the result can then be passed to ``Figure.colorbar``.
 
         ``edgecolor`` outlines the markers, ``edgewidth`` points wide.
 
-        For ``color``, ``vmin``, ``vmax``, ``alpha``, ``label`` and ``zorder``, see
-        `Axes`.
+        For ``vmin``, ``vmax``, ``alpha``, ``label`` and ``zorder``, see `Axes`.
         """
         xs, ys = self._xy("scatter", x, y)
-        values = cm = nrm = None
-        if c is not None:
-            values = data.column(c, "scatter(): c")
-            data.same_length("scatter", x=xs, c=values)
-            cm = self._cmap(cmap)
-            nrm = _norms.get(norm, vmin, vmax).autoscale(values)
-            color = (
-                with_alpha(cm(0.5), alpha) if color is None else self._color(color, alpha, "marker")
-            )
-        else:
-            color = self._color(color, alpha, "marker")
+        n = len(xs)
+        diameter, sizes = data.sizes(self.theme.marker_size if size is None else size, n)
         return self._add(
             Scatter(
                 xs,
                 ys,
-                color,
-                self.theme.marker_size if size is None else size,
-                marker,
-                None if edgecolor is None else self.theme.color(edgecolor),
-                self._width(edgewidth, 1.0),
-                values,
-                cm,
-                nrm,
+                size=diameter,
+                sizes=sizes,
+                marker=marker,
+                edgecolor=None if edgecolor is None else self.theme.color(edgecolor),
+                edgewidth=self._width(edgewidth, 1.0),
+                **self._shades("scatter", n, c, color, (cmap, norm, vmin, vmax), alpha),
             ),
             label,
             zorder,

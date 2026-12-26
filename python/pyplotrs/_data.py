@@ -152,6 +152,20 @@ def full(value: Any, n: int, what: str = "values") -> Array:
     return out
 
 
+def sizes(size: Any, n: int) -> tuple[float, Array | None]:
+    """The size that stands for ``n`` markers, their median, and that of each if they
+    differ. A marker without a size is not drawn."""
+    if is_number(size):
+        return float(size), None
+    if isinstance(size, str):
+        raise TypeError(f"size must be a number, got {size!r}")
+    each = full(size, n, "size")
+    known = sorted(v for v in each if not math.isnan(v))
+    if known and not (known[0] >= 0 and math.isfinite(known[-1])):
+        raise ValueError("size must be 0 or more, and finite, for every marker")
+    return (known[len(known) // 2] if known else 0.0), each
+
+
 def datasets(values: Any, what: str) -> tuple[list[str] | None, list[Array]]:
     """Several samples of numbers, and their names if they have any: a mapping
     or data frame (one per key), a 2-D array (one per column), a sequence of

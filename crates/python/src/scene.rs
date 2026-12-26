@@ -20,8 +20,8 @@ use pyplotrs_engine::text;
 use pyplotrs_engine::threed;
 
 use crate::convert::{
-    Bytes, F64s, Pieces, Rgba, Transform, Xywh, color, mapper, page, rect, stroke, transform,
-    value_err,
+    Bytes, F64s, Pieces, Rgba, Sizes, Transform, Xywh, color, mapper, page, rect, stroke,
+    transform, value_err,
 };
 
 /// A figure being drawn: device coordinates are points, y down.
@@ -300,9 +300,9 @@ impl Scene {
         py.detach(|| draw::band(out, &seq, &lo, &hi, &tf, fill, swap));
     }
 
-    /// A marker of diameter `size` points at every point. `fills` (flat RGBA
+    /// A marker of diameter `size` points (one, or one for each) at every point. `fills` (flat RGBA
     /// bytes) colors each marker.
-    #[pyo3(signature = (xs, ys, tf=None, *, marker="o", size=5.0, fill=None, fills=None,
+    #[pyo3(signature = (xs, ys, tf=None, *, marker="o", size=Sizes::One(5.0), fill=None, fills=None,
                         edge=None, edge_width=1.0))]
     #[allow(clippy::too_many_arguments)]
     fn markers(
@@ -312,7 +312,7 @@ impl Scene {
         ys: F64s,
         tf: Option<&Transform>,
         marker: &str,
-        size: f64,
+        size: Sizes,
         fill: Option<Rgba>,
         fills: Option<Bytes>,
         edge: Option<Rgba>,
@@ -321,15 +321,36 @@ impl Scene {
         let marker = crate::convert::marker(marker)?;
         let edge = stroke(edge, edge_width, None, "round", "round")?;
         let fills = fills.map(|b| b.0).unwrap_or_default();
-        let size = crate::convert::size("marker size", size)?;
         let (tf, fill) = (transform(tf), fill.map(color));
-        let node = py.detach(|| draw::markers(&xs, &ys, &tf, marker, size, fill, &fills, edge));
-        self.builder.push(node);
+        let out = &mut self.builder;
+        match size {
+            Sizes::One(size) => {
+                let size = crate::convert::size("marker size", size)?;
+                py.detach(|| {
+                    out.push(draw::markers(
+                        &xs, &ys, &tf, marker, size, fill, &fills, edge,
+                    ))
+                });
+            }
+            Sizes::Each(sizes) => py.detach(|| {
+                draw::sized_markers(
+                    out,
+                    &xs,
+                    &ys,
+                    &tf,
+                    marker,
+                    &sizes,
+                    fill,
+                    &fills,
+                    edge.as_ref(),
+                );
+            }),
+        }
         Ok(())
     }
 
     /// The `parts` of 3D marks seen from `(elev, azim)` degrees, furthest first.
-    /// `frame` is `(xmin, xspan, ymin, yspan, zmin, zspan, cx, cy, sx, sy, scale)`.
+    /// `frame` is `(xmin, xspan, ymin, yspan, zmin, zspan, cx, cy, scale)`.
     #[allow(clippy::type_complexity)]
     fn solids(
         &mut self,
@@ -337,11 +358,11 @@ impl Scene {
         parts: Vec<Pieces>,
         elev: f64,
         azim: f64,
-        frame: (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64),
+        frame: (f64, f64, f64, f64, f64, f64, f64, f64, f64),
     ) -> PyResult<()> {
         let parts = parts.into_iter().map(Pieces::part);
         let parts = parts.collect::<PyResult<Vec<_>>>()?;
-        let (xmin, xspan, ymin, yspan, zmin, zspan, ccx, ccy, scx, scy, scale) = frame;
+        let (xmin, xspan, ymin, yspan, zmin, zspan, ccx, ccy, scale) = frame;
         let frame = threed::Frame {
             xmin,
             xspan,
@@ -351,8 +372,6 @@ impl Scene {
             zspan,
             ccx,
             ccy,
-            scx,
-            scy,
             scale,
         };
         let (out, cam) = (&mut self.builder, threed::Camera3D::new(elev, azim));

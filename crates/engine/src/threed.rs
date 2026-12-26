@@ -5,7 +5,9 @@ use std::f64::consts::TAU;
 
 use kurbo::{Arc, BezPath, Point, Vec2};
 
-use crate::draw::{Paint, SceneBuilder, markers, polygons, segments};
+use crate::draw::{
+    Paint, SceneBuilder, colored_segments, markers, polygons, segments, sized_markers,
+};
 use crate::geometry::Transform;
 use crate::scene::{Color, PathNode, Stroke};
 
@@ -58,7 +60,8 @@ impl Camera3D {
 }
 
 /// How data coordinates become the normalized `[-0.5, 0.5]^3` cube the camera
-/// looks at, and how the projected cube maps onto the device plot rect.
+/// looks at, and how it is placed on the page. The box of the axes is centered in
+/// this cube and touches it where it is longest.
 #[derive(Debug, Clone, Copy)]
 pub struct Frame {
     pub xmin: f64,
@@ -70,9 +73,6 @@ pub struct Frame {
     /// Device center of the plot rect.
     pub ccx: f64,
     pub ccy: f64,
-    /// Center of the projected cube's screen bbox.
-    pub scx: f64,
-    pub scy: f64,
     /// Screen-to-device scale (already includes the cube fill factor).
     pub scale: f64,
 }
@@ -92,10 +92,7 @@ impl Frame {
     /// downward, hence the sign flip.
     #[inline]
     pub fn to_device(&self, sx: f64, sy: f64) -> (f64, f64) {
-        (
-            self.ccx + (sx - self.scx) * self.scale,
-            self.ccy - (sy - self.scy) * self.scale,
-        )
+        (self.ccx + sx * self.scale, self.ccy - sy * self.scale)
     }
 }
 
@@ -108,15 +105,19 @@ pub struct Part {
     pub look: Look,
 }
 
+/// `fills` holds four bytes of color for each item, or nothing if they share one.
 pub enum Look {
+    /// `sizes` has a diameter for each, or is empty if all have the same `size`.
     Points {
         marker: String,
         size: f64,
+        sizes: Vec<f64>,
         fill: Color,
+        fills: Vec<u8>,
         edge: Option<Stroke>,
     },
     /// Item after item, dashes run on.
-    Segments(Stroke),
+    Segments { stroke: Stroke, fills: Vec<u8> },
     /// From the first vertex to the second. `head` is the length of the head in
     /// points; without a `shaft` it is all there is.
     Arrows {
@@ -124,7 +125,6 @@ pub enum Look {
         shaft: Option<Stroke>,
         head: f64,
     },
-    /// `fills` holds four bytes a face.
     Faces {
         fills: Vec<u8>,
         edge: Option<Stroke>,
@@ -156,7 +156,7 @@ pub fn draw(out: &mut SceneBuilder, parts: &[Part], cam: &Camera3D, frame: &Fram
             let &[a, b] = &item[..] else { continue };
             let (a, b) = (a as usize, b as usize);
             match part.look {
-                Look::Segments(_) => {
+                Look::Segments { .. } => {
                     extra.push(along);
                     along += points[a].distance(points[b]);
                 }
@@ -177,30 +177,39 @@ pub fn draw(out: &mut SceneBuilder, parts: &[Part], cam: &Camera3D, frame: &Fram
             let at = |item: &Vec<u32>| points[item[nth] as usize].into();
             items().map(at).unzip()
         };
+        let own = |fills: &[u8]| -> Vec<u8> {
+            let each = |&(_, _, i): &(f64, usize, usize)| fills.get(4 * i..4 * i + 4);
+            run.iter().filter_map(each).flatten().copied().collect()
+        };
         match &part.look {
             Look::Points {
                 marker,
                 size,
+                sizes,
                 fill,
+                fills,
                 edge,
             } => {
                 let (xs, ys) = column(0);
-                let fill = Some(*fill);
-                out.push(markers(
-                    &xs,
-                    &ys,
-                    &page,
-                    marker,
-                    *size,
-                    fill,
-                    &[],
-                    edge.clone(),
-                ));
+                let (fill, fills) = (Some(*fill), own(fills));
+                if sizes.is_empty() {
+                    let edge = edge.clone();
+                    out.push(markers(&xs, &ys, &page, marker, *size, fill, &fills, edge));
+                } else {
+                    let sizes: Vec<f64> = run.iter().map(|&(_, _, i)| sizes[i]).collect();
+                    let edge = edge.as_ref();
+                    sized_markers(out, &xs, &ys, &page, marker, &sizes, fill, &fills, edge);
+                }
             }
-            Look::Segments(stroke) => {
+            Look::Segments { stroke, fills } => {
                 let ((x0, y0), (x1, y1)) = (column(0), column(1));
                 let along: Vec<f64> = run.iter().map(|&(_, _, i)| extra[i]).collect();
-                segments(out, &x0, &y0, &x1, &y1, &page, stroke, &along);
+                if fills.is_empty() {
+                    segments(out, &x0, &y0, &x1, &y1, &page, stroke, &along);
+                } else {
+                    let ends = [&x0[..], &y0, &x1, &y1];
+                    colored_segments(out, ends, &page, stroke, &along, &own(fills));
+                }
             }
             Look::Arrows { color, shaft, head } => {
                 for &(_, _, i) in run {
@@ -212,14 +221,12 @@ pub fn draw(out: &mut SceneBuilder, parts: &[Part], cam: &Camera3D, frame: &Fram
                 let corners = items().flatten().map(|&v| points[v as usize].into());
                 let (xs, ys): (Vec<f64>, Vec<f64>) = corners.unzip();
                 let counts: Vec<u32> = items().map(|item| item.len() as u32).collect();
-                let colors = run.iter().flat_map(|&(_, _, i)| &fills[4 * i..4 * i + 4]);
-                let colors: Vec<u8> = colors.copied().collect();
                 let paint = Paint {
                     fill: None,
                     stroke: edge.clone(),
                 };
                 let sealed = edge.is_none();
-                polygons(out, &xs, &ys, &counts, &page, &paint, &colors, sealed);
+                polygons(out, &xs, &ys, &counts, &page, &paint, &own(fills), sealed);
             }
         }
     }
@@ -278,35 +285,12 @@ fn arrow(
     });
 }
 
-/// The 8 corners of the normalized unit cube, used to fit the projection into
-/// the plot rect before anything is drawn.
-pub const CUBE_CORNERS: [Vec3; 8] = [
-    (-0.5, -0.5, -0.5),
-    (-0.5, -0.5, 0.5),
-    (-0.5, 0.5, -0.5),
-    (-0.5, 0.5, 0.5),
-    (0.5, -0.5, -0.5),
-    (0.5, -0.5, 0.5),
-    (0.5, 0.5, -0.5),
-    (0.5, 0.5, 0.5),
-];
-
-/// The projected screen bbox of the unit cube: `(min_x, max_x, min_y, max_y)`.
-/// The Python side needs this to compute `Frame::scale` before it can build a
-/// `Frame`, so it is exposed separately from the projection itself.
-pub fn cube_screen_bbox(cam: &Camera3D) -> (f64, f64, f64, f64) {
-    let mut min_x = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for c in CUBE_CORNERS {
-        let (sx, sy, _) = cam.view(c);
-        min_x = min_x.min(sx);
-        max_x = max_x.max(sx);
-        min_y = min_y.min(sy);
-        max_y = max_y.max(sy);
-    }
-    (min_x, max_x, min_y, max_y)
+/// How far a box around the origin with sides `sides` reaches right and up as `cam`
+/// sees it, and as far left and down. The Python side needs this to compute
+/// `Frame::scale` before it can build a `Frame`.
+pub fn box_reach(cam: &Camera3D, sides: Vec3) -> (f64, f64) {
+    let along = |a: Vec3| (a.0 * sides.0).abs() + (a.1 * sides.1).abs() + (a.2 * sides.2).abs();
+    (along(cam.right) / 2.0, along(cam.up) / 2.0)
 }
 
 #[cfg(test)]
@@ -397,8 +381,6 @@ mod tests {
             zspan: 2.0,
             ccx: 0.0,
             ccy: 0.0,
-            scx: 0.0,
-            scy: 0.0,
             scale: 1.0,
         };
         approx(f.normalize_point(10.0, 0.0, -1.0).0, -0.5);
@@ -417,8 +399,6 @@ mod tests {
             zspan: 1.0,
             ccx: 100.0,
             ccy: 100.0,
-            scx: 0.0,
-            scy: 0.0,
             scale: 2.0,
         };
         let (_, up_y) = f.to_device(0.0, 1.0);
@@ -437,10 +417,8 @@ mod tests {
             yspan: 1.0,
             zmin: 0.0,
             zspan: 1.0,
-            ccx: 0.0,
-            ccy: 0.0,
-            scx: -0.5,
-            scy: -0.5,
+            ccx: 50.0,
+            ccy: -50.0,
             scale: 100.0,
         };
         let line = Part {
@@ -448,10 +426,13 @@ mod tests {
             ys: vec![0.0, 0.1, 0.3],
             zs: vec![0.0; 3],
             items: vec![vec![0, 1], vec![1, 2]],
-            look: Look::Segments(Stroke {
-                dash: Some(vec![12.0, 100.0]),
-                ..Stroke::default()
-            }),
+            look: Look::Segments {
+                stroke: Stroke {
+                    dash: Some(vec![12.0, 100.0]),
+                    ..Stroke::default()
+                },
+                fills: vec![],
+            },
         };
         let dot = Part {
             xs: vec![0.6],
@@ -461,7 +442,9 @@ mod tests {
             look: Look::Points {
                 marker: "o".into(),
                 size: 4.0,
+                sizes: vec![],
                 fill: Color::BLACK,
+                fills: vec![],
                 edge: None,
             },
         };
@@ -480,10 +463,19 @@ mod tests {
     }
 
     #[test]
-    fn cube_bbox_is_symmetric_about_the_origin() {
-        let cam = Camera3D::new(30.0, -60.0);
-        let (min_x, max_x, min_y, max_y) = cube_screen_bbox(&cam);
-        approx(min_x, -max_x);
-        approx(min_y, -max_y);
+    fn a_box_reaches_as_far_as_its_corners() {
+        let sides = (1.0, 0.4, 0.1);
+        for (elev, azim) in [(30.0, -60.0), (0.0, 0.0), (90.0, 45.0), (-20.0, 200.0)] {
+            let cam = Camera3D::new(elev, azim);
+            let (mut right, mut up) = (0.0_f64, 0.0_f64);
+            for corner in 0..8 {
+                let at = |bit: u8, side: f64| if corner & bit == 0 { -side } else { side } / 2.0;
+                let (x, y, _) = cam.view((at(1, sides.0), at(2, sides.1), at(4, sides.2)));
+                (right, up) = (right.max(x), up.max(y));
+            }
+            let reach = box_reach(&cam, sides);
+            approx(reach.0, right);
+            approx(reach.1, up);
+        }
     }
 }

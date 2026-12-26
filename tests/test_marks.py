@@ -6,6 +6,10 @@ import math
 import pytest
 
 import pyplotrs as pp
+from pyplotrs.colors import with_alpha
+
+from .conftest import decode_png
+from .drawn import marks, texts
 
 X = [i / 10 for i in range(60)]
 Y = [math.sin(v) for v in X]
@@ -132,3 +136,46 @@ def test_animation(tmp_path):
     assert (tmp_path / "a.apng").read_bytes()[:4] == b"\x89PNG"
     with pytest.raises(ValueError, match="same size"):
         pp.animate(lambda i: pp.subplots(figsize=(100 + i, 80))[0], 2).to_bytes()
+
+
+@pytest.mark.parametrize("marker", ["o", "s", "x"])
+def test_markers_may_each_have_a_size_and_a_color(marker):
+    fig, ax = pp.subplots()
+    colors, sizes = ["r", "g", "b", "k"], [4, 8, 0, 16]
+    m = ax.scatter([0, 1, 2, 3], [0, 0, 0, 0], color=colors, size=sizes, marker=marker, alpha=0.5)
+    drawn = [s for s in marks(fig) if s.points]
+    wide = {(s.fill or s.stroke): s.bounds[2] - s.bounds[0] for s in drawn}
+    assert wide == {
+        with_alpha(ax.theme.color(c), 0.5): pytest.approx(d, abs=0.1)
+        for c, d in zip(colors, sizes, strict=True)
+        if d  # nothing is drawn for a size of 0
+    }
+    m.alpha = 1.0
+    assert {(s.fill or s.stroke)[3] for s in marks(fig)} == {255}
+    m.size = [4, 4, 4, 9]
+    assert max(s.bounds[2] - s.bounds[0] for s in marks(fig)) == pytest.approx(9, abs=0.1)
+    m.size = 5
+    m.color = "r"
+    assert len({s.fill or s.stroke for s in marks(fig)}) == 1
+
+
+def test_sized_markers_are_drawn_where_and_as_large_as_others():
+    def drawn(size):
+        fig, ax = pp.subplots(figsize=(120, 90))
+        ax.scatter(X, Y, size=size, c=Y, edgecolor="k", edgewidth=0.5)
+        ax.set(xlim=(1, 4))  # some lie beyond the edge
+        return fig.to_bytes("png", dpi=100)
+
+    (w, h, a), (_, _, b) = decode_png(drawn(6)), decode_png(drawn([6] * len(X)))
+    differ = [abs(u - v) for p, q in zip(a, b, strict=True) for u, v in zip(p, q, strict=True)]
+    # Many markers are stamped onto the pixels from one picture, and a few differ in that.
+    assert sum(d > 40 for d in differ) < 0.005 * w * h
+
+
+def test_a_mark_of_one_color_has_no_colorbar():
+    fig, ax = pp.subplots()
+    m = ax.scatter(X, Y, c=Y)
+    fig.colorbar(m, label="value")
+    assert "value" in [t for t, _ in texts(fig)]
+    m.color = "red"
+    assert "value" not in [t for t, _ in texts(fig)]

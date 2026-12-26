@@ -7,7 +7,6 @@ from itertools import pairwise
 import pytest
 
 import pyplotrs as pp
-from pyplotrs import _core
 from pyplotrs.axes3d import Camera
 
 from .conftest import decode_png, pixel
@@ -89,13 +88,6 @@ def test_points_are_projected_onto_the_page(mark, elev, azim):
             for order in (pair, pair[::-1])
         ), pair
     assert len(got) == len(pairs)
-
-
-def test_the_cube_seen_by_the_camera_has_the_bounds_the_engine_gives():
-    for elev, azim in VIEWS:
-        cam = Camera(elev, azim)
-        us, vs, _ = zip(*map(cam.view, CORNERS), strict=True)
-        assert _core.cube_bounds(elev, azim) == pytest.approx((min(us), max(us), min(vs), max(vs)))
 
 
 def test_surface_cells_join_their_corners():
@@ -404,3 +396,141 @@ def test_the_box_fits_a_narrow_page(size):
     assert all(math.dist(p, q) < 0.05 for p, q in zip(drawn, want, strict=True))
     left, top, right, bottom = cube(fig)
     assert 0 < left < right < size[0] and 0 < top < bottom < size[1]
+
+
+def page_of(fig):
+    return payload(fig)[1]["axes"][0]
+
+
+def panes(fig):
+    """The corners of the three far faces, those of the floor first."""
+    return [s.points[:4] for s in shapes(fig)[:5:2]]
+
+
+def edges(fig):
+    """How long the edges of the panes are that run along x, y and z, from the side."""
+    floor, side, back = panes(fig)
+    return math.dist(*floor[:2]), math.dist(*side[:2]), math.dist(*back[1:3])
+
+
+def test_equal_aspect_draws_one_unit_equally_long():
+    fig, ax = pp.subplots(projection="3d")
+    ax.scatter([0], [0], [0], color="b")
+    ax.set(xlim=(0, 40), ylim=(0, 20), zlim=(10, 20), aspect="equal")
+    ax.set(elev=0, azim=-90)  # from the front: x and z are seen at full length
+    x, _, z = edges(fig)
+    assert x == pytest.approx(4 * z, rel=1e-3)
+    ax.set(elev=0, azim=0)  # from the side: y and z
+    _, y, z = edges(fig)
+    assert y == pytest.approx(2 * z, rel=1e-3)
+    ax.set(aspect="auto")
+    _, y, z = edges(fig)
+    assert y == pytest.approx(z, rel=1e-3)
+    ax.set(aspect=(1, 3, 1))
+    _, y, z = edges(fig)
+    assert y == pytest.approx(3 * z, rel=1e-3)
+
+
+@pytest.mark.parametrize("aspect", ["equal", (3, 1, 2)])
+def test_a_box_that_is_no_cube_holds_its_points(aspect):
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(xlim=(0, 4), ylim=(0, 2), zlim=(0, 1), aspect=aspect, azim=-60, elev=30)
+    corners = [(x, y, z) for x in (0, 4) for y in (0, 2) for z in (0, 1)]
+    ax.scatter(*zip(*corners, strict=True), color=RED, size=1)
+    points = sorted(s.points[0] for s in red(fig))
+    drawn = {(round(x, 1), round(y, 1)) for pane in panes(fig) for x, y in pane}
+    # Every corner of the panes is one of the box; one of its eight belongs to no pane.
+    assert len(drawn) == 7
+    for p in drawn:
+        assert min(math.dist(p, q) for q in points) < 0.15
+    page = page_of(fig)
+    for i, half in enumerate(page["half"]):
+        assert {abs(v[i]) for v in page["marks"][0]["verts"]} == {round(half, 5)}
+    assert max(page["half"]) == 0.5
+
+
+def test_short_sides_have_fewer_ticks_but_two():
+    fig, ax = pp.subplots(projection="3d", figsize=(300, 300))
+    ax.set(xlim=(0, 10), ylim=(0, 10), zlim=(-1.55, 1.4), aspect="equal")
+    ticks = page_of(fig)
+    assert len(ticks["xticks"]) > len(ticks["zticks"]) >= 2
+
+
+@pytest.mark.parametrize(
+    ("aspect", "message"),
+    [
+        ("cube", "aspect must be 'auto' or 'equal'"),
+        ((1, 2), "three lengths"),
+        ((1, 0, 1), "more than 0"),
+        (2, "must be a list"),
+    ],
+)
+def test_the_aspect_is_checked(aspect, message):
+    _, ax = pp.subplots(projection="3d")
+    with pytest.raises((TypeError, ValueError), match=message):
+        ax.set(aspect=aspect)
+
+
+def test_points_take_the_color_of_their_value():
+    fig, ax = pp.subplots(projection="3d")
+    m = ax.scatter([0, 1, 2], [0, 0, 0], [0, 0, 0], c=[5, 7, 9], cmap="viridis", marker="s")
+    cm = pp.colormaps.get("viridis")
+    page = page_of(fig)["marks"][0]
+    want = [cm(0.0), cm(0.5), cm(1.0)]
+    assert [tuple(c) for c in page["colors"]] == want
+    assert m.norm.limits == (5, 9)
+    fig.colorbar(m, label="speed")
+    assert "speed" in [t for t, _ in texts(fig)]
+    m.values = [9, 7, 5]
+    assert [tuple(c) for c in page_of(fig)["marks"][0]["colors"]] == want[::-1]
+    m.color = "red"  # which leaves the colorbar nothing to show
+    assert page_of(fig)["marks"][0]["colors"] is None
+    assert "speed" not in [t for t, _ in texts(fig)]
+
+
+def test_points_may_each_have_a_size_and_a_color():
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(xlim=(0, 3), elev=0, azim=-90)
+    m = ax.scatter(
+        [0, 1, 2, 3], [0] * 4, [0] * 4, size=[4, 8, math.nan, 12], color=["r", "g", "b", RED]
+    )
+    sized = [s for s in shapes(fig) if s.fill in map(ax.theme.color, "rgb") or s.fill == RED]
+    wide = {s.fill: max(x for x, _ in s.points) - min(x for x, _ in s.points) for s in sized}
+    assert wide == {
+        ax.theme.color("r"): pytest.approx(4, abs=0.05),
+        ax.theme.color("g"): pytest.approx(8, abs=0.05),
+        RED: pytest.approx(12, abs=0.05),
+    }
+    page = page_of(fig)["marks"][0]
+    assert page["sizes"][:2] == [4, 8]
+    assert page["sizes"][3] == 12
+    m.size = 5
+    assert page_of(fig)["marks"][0]["sizes"] is None
+
+
+def test_a_line_takes_the_colors_of_its_values():
+    fig, ax = pp.subplots(projection="3d")
+    ax.line([0, 1, 2], [0, 1, 2], [0, 1, 2], c=[0, 1, 2], cmap="viridis")
+    cm = pp.colormaps.get("viridis")
+    assert {s.stroke for s in shapes(fig)} >= {cm(0.25), cm(0.75)}
+    # Classes have no color in between, so it changes halfway.
+    fig, ax = pp.subplots(projection="3d")
+    norm = pp.norms.BoundaryNorm([-0.5, 0.5, 1.5])
+    ax.line([0, 1, 2], [0, 1, 2], [0, 1, 2], c=[0, 1, 1], norm=norm, cmap="viridis")
+    page = page_of(fig)["marks"][0]
+    low, high = (list(cm(norm(v))) for v in (0, 1))
+    assert page["colors"] == [low, high, high, high]
+    ends, middle = (page["verts"][0], page["verts"][2]), page["verts"][1]
+    assert middle == pytest.approx([(a + b) / 2 for a, b in zip(*ends, strict=True)], abs=1e-4)
+
+
+def test_values_must_match_the_points():
+    _, ax = pp.subplots(projection="3d")
+    with pytest.raises(ValueError, match="x and c of equal length; got x=3, c=2"):
+        ax.scatter([0, 1, 2], [0, 1, 2], [0, 1, 2], c=[1, 2])
+    with pytest.raises(ValueError, match="size needs one number or 3 values, got 2"):
+        ax.scatter([0, 1, 2], [0, 1, 2], [0, 1, 2], size=[1, 2])
+    with pytest.raises(ValueError, match="2 colors for 3 points"):
+        ax.scatter([0, 1, 2], [0, 1, 2], [0, 1, 2], color=["r", "b"])
+    with pytest.raises(ValueError, match="size must be 0 or more"):
+        ax.scatter([0, 1, 2], [0, 1, 2], [0, 1, 2], size=[1, -2, 1])

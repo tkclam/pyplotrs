@@ -135,7 +135,7 @@ AXES3D = {
     "view_init": "use set(elev=..., azim=...)",
     "grid": "3D axes always have a grid",
     "set_proj_type": "the projection is always orthographic",
-    "set_box_aspect": "the box is always a cube",
+    "set_box_aspect": "use set(aspect=(x, y, z))",
 }
 
 POLAR = {

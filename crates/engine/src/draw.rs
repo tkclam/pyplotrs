@@ -340,7 +340,12 @@ pub fn colored_line(
             parts.push((Color::rgba(r, g, b, a), geometry));
         }
     }
-    // The parts overlap at their round caps, so they are made translucent together.
+    layered(out, parts, stroke);
+}
+
+/// The parts of a line in several colors. They overlap at their round caps, so they
+/// are made translucent together.
+fn layered(out: &mut SceneBuilder, parts: Vec<(Color, BezPath)>, stroke: &Stroke) {
     let alpha = parts.iter().map(|(c, _)| c.a).max().unwrap_or(0);
     let grouped = parts.len() > 1 && (1..255).contains(&alpha);
     if grouped {
@@ -384,9 +389,48 @@ pub fn segments(
     stroke: &Stroke,
     phase: &[f64],
 ) {
+    let geometry = segment_path([x0, y0, x1, y1], tf, stroke, phase);
+    let mut stroke = stroke.clone();
+    if !phase.is_empty() {
+        stroke.dash = None; // cut into the path
+    }
+    if !geometry.elements().is_empty() {
+        out.push(Paint::stroke(stroke).node(geometry));
+    }
+}
+
+/// `segments` with four bytes of color for each.
+pub fn colored_segments(
+    out: &mut SceneBuilder,
+    [x0, y0, x1, y1]: [&[f64]; 4],
+    tf: &Transform,
+    stroke: &Stroke,
+    phase: &[f64],
+    colors: &[u8],
+) {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for run in colors.as_chunks::<4>().0.chunk_by(|a, b| a == b) {
+        let end = start + run.len();
+        let ends = [x0, y0, x1, y1].map(|c| &c[start..end]);
+        let geometry = segment_path(ends, tf, stroke, phase.get(start..end).unwrap_or(&[]));
+        if run[0][3] > 0 && !geometry.elements().is_empty() {
+            let [r, g, b, a] = run[0];
+            parts.push((Color::rgba(r, g, b, a), geometry));
+        }
+        start = end;
+    }
+    layered(out, parts, stroke);
+}
+
+fn segment_path(
+    [x0, y0, x1, y1]: [&[f64]; 4],
+    tf: &Transform,
+    stroke: &Stroke,
+    phase: &[f64],
+) -> BezPath {
     let margin = reach(Some(stroke));
     let (cut, edge) = (tf.cut(margin), tf.edge(margin));
-    let mut stroke = stroke.clone();
     let mut geometry = BezPath::new();
     for i in 0..x0.len().min(y0.len()).min(x1.len()).min(y1.len()) {
         // Only a segment along an axis has a direction to go on in.
@@ -416,12 +460,7 @@ pub fn segments(
             }
         }
     }
-    if !phase.is_empty() {
-        stroke.dash = None;
-    }
-    if !geometry.elements().is_empty() {
-        out.push(Paint::stroke(stroke).node(geometry));
-    }
+    geometry
 }
 
 /// The caps of error bars from `(x0, y0)` to `(x1, y1)`: at each end a line across
@@ -798,6 +837,48 @@ pub fn markers(
         stroke: edge,
         positions,
         colors: per_point.then_some(point_colors),
+    }
+}
+
+/// [`markers`] of a diameter each, drawn one by one. Those without a size are left out.
+#[allow(clippy::too_many_arguments)]
+pub fn sized_markers(
+    out: &mut SceneBuilder,
+    xs: &[f64],
+    ys: &[f64],
+    tf: &Transform,
+    marker: &str,
+    diameters: &[f64],
+    fill: Option<Color>,
+    colors: &[u8],
+    edge: Option<&Stroke>,
+) {
+    for (i, ((&x, &y), &d)) in xs.iter().zip(ys).zip(diameters).enumerate() {
+        let Some(p) = tf.point(x, y).filter(|_| d > 0.0) else {
+            continue;
+        };
+        if !tf.cut(d + reach(edge)).contains(p) {
+            continue;
+        }
+        let own = if colors.is_empty() {
+            fill
+        } else {
+            color_at(colors, i)
+        };
+        let paint = if marker_is_stroked(marker) {
+            let color = edge.map(|s| s.color).or(own).unwrap_or(Color::BLACK);
+            Paint::stroke(Stroke {
+                cap: LineCap::Round,
+                ..Stroke::new(color, edge.map_or(1.0, |s| s.width).max(1.0))
+            })
+        } else {
+            Paint {
+                fill: own,
+                stroke: edge.cloned(),
+            }
+        };
+        let shape = marker_path(marker, d / 2.0);
+        out.push(paint.node(Affine::translate(p.to_vec2()) * shape));
     }
 }
 

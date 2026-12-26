@@ -12,6 +12,9 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 
 - `ax.line(x, y, c=values)` colors a line along its length through a
   colormap; pass it to `fig.colorbar`.
+- `scatter` takes a `size` or a `color` for each marker, on 2D and 3D axes.
+- `scatter(x, y, z, c=values)` and `line(x, y, z, c=values)` color 3D points, or a
+  3D path along its length, and `ax.set(aspect="equal")` draws 3D space to scale.
 - `ax.scalebar(x=..., y=...)` draws labeled scale bars in a corner or at a
   data point.
 - `ax.bracket(x0, x1, text)` marks a comparison between groups; a p-value
@@ -25,7 +28,7 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
   curvilinear grid, and `hist2d(bins=...)` takes bin edges.
 - `imshow(interpolation="nearest")` for maps of labels, whose averages are
   other labels. A `BoundaryNorm` does the same by itself.
-- Several colorbars per axes, and colorbars for 3D surfaces.
+- Several colorbars per axes, and colorbars for 3D marks.
 - Partial limits such as `xlim=(0, None)`, `ax.line(y)` to plot against
   0, 1, 2, ..., and dates and categories wherever a position is expected.
 - `fig.legend(loc="bottom")`, `hist(cumulative=True, histtype="step")`,
@@ -60,6 +63,7 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 - Arrows of a 3D `quiver` have a head, drawn as a cone, instead of ending in a dot.
 - Limits of 3D axes may leave an end automatic, as in `zlim=(0, None)`, and
   settings of polar and 3D axes are checked like those of 2D axes.
+- A mark that is given one `color` loses the colorbar of its former values.
 - Shared axes are one axis, as in matplotlib: limits, a scale, ticks, their names or
   a direction set on one of them hold for all, categories are one list, and empty
   axes have no say. `xticklabels=[]` hides the labels of one axes alone.

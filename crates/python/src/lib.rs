@@ -291,11 +291,11 @@ fn palette_names() -> Vec<&'static str> {
     color::list_palettes()
 }
 
-/// Screen-space `(xmin, xmax, ymin, ymax)` of the unit cube seen from
-/// `(elev, azim)` degrees.
+/// How far right and up a box with these sides, centered on the origin, reaches
+/// when seen from `(elev, azim)` degrees.
 #[pyfunction]
-fn cube_bounds(elev: f64, azim: f64) -> (f64, f64, f64, f64) {
-    threed::cube_screen_bbox(&threed::Camera3D::new(elev, azim))
+fn box_reach(elev: f64, azim: f64, sides: (f64, f64, f64)) -> (f64, f64) {
+    threed::box_reach(&threed::Camera3D::new(elev, azim), sides)
 }
 
 fn frames<'py>(
@@ -393,7 +393,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(palette, m)?)?;
     m.add_function(wrap_pyfunction!(colormap_names, m)?)?;
     m.add_function(wrap_pyfunction!(palette_names, m)?)?;
-    m.add_function(wrap_pyfunction!(cube_bounds, m)?)?;
+    m.add_function(wrap_pyfunction!(box_reach, m)?)?;
     m.add_function(wrap_pyfunction!(font_families, m)?)?;
     m.add_function(wrap_pyfunction!(visual_runs, m)?)?;
     m.add_function(wrap_pyfunction!(render_gif, m)?)?;

@@ -145,7 +145,10 @@ Every entry on the right runs as written, given an `ax`, or a 3D `ax3`, and your
 | `ax.plot(x, y, v)` | `ax3.line(x, y, v)` |
 | `ax.plot_surface(X, Y, Z)` | `ax3.surface(X, Y, Z)` |
 | `ax.plot_wireframe(X, Y, Z)` | `ax3.wireframe(X, Y, Z)` |
+| `ax.scatter(x, y, v, c=t)` | `ax3.scatter(x, y, v, c=t)` |
 | `ax.view_init(elev=30, azim=-60)` | `ax3.set(elev=30, azim=-60)` |
+| `ax.set_aspect("equal")` | `ax3.set(aspect="equal")` |
+| `ax.set_box_aspect((2, 1, 1))` | `ax3.set(aspect=(2, 1, 1))` |
 
 ## What is not here
 

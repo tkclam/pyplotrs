@@ -15,6 +15,7 @@ import math
 from array import array
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 from typing import Any, Literal, NamedTuple
 
 from . import _check, _core, _hints, _legend
@@ -48,7 +49,7 @@ from .artists import (
     OptionalColorAttr,
     View,
 )
-from .axes import AxesBase, Cmap, Color, NormLike
+from .axes import AxesBase, Cmap, Color, Colors, NormLike, Sizes
 from .colors import RGBA, with_alpha
 from .scales import nice_ticks
 from .text import Label, as_label
@@ -58,7 +59,7 @@ __all__ = ["Axes3D"]
 
 Vec2 = tuple[float, float]
 Vec3 = tuple[float, float, float]
-Ticks3D = list[tuple[float, str]]  # position in the unit cube, label
+Ticks3D = list[tuple[float, str]]  # position in the box, label
 # How much of the text color the panes, their edges and grid lines take.
 PANE_FILL, PANE_EDGE, GRID = 0.05, 1 / 3, 0.16
 CUBE_FILL = 0.86  # fraction of the plot area the projected cube fills
@@ -111,10 +112,10 @@ class Camera:
         )
         self.dir, self.right, self.up = d, right, up
 
-    def back(self) -> Vec3:
-        """Where along x, y and z the far faces of the unit cube are."""
-        x, y, z = self.dir
-        return (-0.5 if x > 0 else 0.5, -0.5 if y > 0 else 0.5, -0.5 if z > 0 else 0.5)
+    def back(self, half: Vec3) -> Vec3:
+        """Where along x, y and z the far faces are of a box with half these sides."""
+        x, y, z = (-h if d > 0 else h for d, h in zip(self.dir, half, strict=True))
+        return x, y, z
 
     def view(self, p: Vec3) -> Vec3:
         x, y, z = p
@@ -132,6 +133,8 @@ class Mark3D(Artist, Mappable):
     zs: Any = field(default=None, repr=False)
     color: ColorAttr = BLACK
     size: float = 5.0
+    #: The size of each marker, instead of `size` (optional).
+    sizes: data.Array | None = field(default=None, repr=False)
     marker: str = "o"
     edgecolor: OptionalColorAttr = NONE
     linewidth: float = 1.2
@@ -139,15 +142,19 @@ class Mark3D(Artist, Mappable):
     shape: tuple[int, int] = (0, 0)  # grid rows, cols for surfaces/wireframes
     cmap: CmapAttr = NONE
     norm: NormAttr = NONE
+    #: What ``cmap`` colors: a value for each point. A surface without any is
+    #: colored by its heights.
+    values: data.Array | None = field(default=None, repr=False)
+    #: The RGBA bytes of each marker, instead of `color` (optional).
+    fills: bytes | None = field(default=None, repr=False)
     #: Bar sizes or arrow vectors.
     extra: Any = field(default=None, repr=False)
 
-    _FIXED = frozenset({"extra"})
+    _FIXED = frozenset({"extra", "sizes", "fills"})
 
     @property
-    def values(self) -> Any:
-        """What ``cmap`` colors: the heights."""
-        return self.zs
+    def _mapped(self) -> data.Array:
+        return self.zs if self.values is None else self.values
 
     def legend_key(self) -> Key:
         if self.kind == "scatter":
@@ -163,7 +170,13 @@ class Mark3D(Artist, Mappable):
         return Key("line", self.color, self.linewidth, self.linestyle)
 
     def _unmap(self) -> None:
-        vars(self).update(cmap=None, norm=None)
+        super()._unmap()
+        vars(self).update(cmap=None, norm=None, values=None, fills=None)
+
+    def _colors(self, values: Any) -> list[RGBA] | None:
+        """The colors of these values, or of the markers if each has its own."""
+        rgba = self.fills if self.cmap is None else self.norm.colors(values, self.cmap, self.alpha)
+        return None if rgba is None else list(zip(*[iter(rgba)] * 4, strict=True))
 
     def draw(self, canvas: Canvas, view: View) -> None:  # drawn by Axes3D
         pass
@@ -207,6 +220,8 @@ class _Pieces:
     linestyle: str = "solid"
     marker: str | None = None
     size: float = 0.0
+    #: One size per item, instead of ``size``.
+    sizes: list[float] | None = None
 
     @property
     def dash(self) -> list[float] | None:
@@ -257,7 +272,7 @@ def _cut(pieces: _Pieces, box: Box) -> _Pieces:
         return pieces
     cols = tuple(list(c) for c in pieces.cols)
     items: list[tuple[int, ...]] = []
-    colors: list[RGBA] = []
+    kept: list[int] = []
     for k, item in enumerate(pieces.items):
         pts: list[Vec3] = [(cols[0][i], cols[1][i], cols[2][i]) for i in item]
         if not all(math.isfinite(v) for p in pts for v in p):
@@ -272,9 +287,15 @@ def _cut(pieces: _Pieces, box: Box) -> _Pieces:
             for c, values in zip(cols, zip(*pts, strict=True), strict=True):
                 c.extend(values)
         items.append(item)
-        if pieces.colors is not None:
-            colors.append(pieces.colors[k])
-    return replace(pieces, cols=cols, items=items, colors=colors if pieces.colors else None)
+        kept.append(k)
+    colors, sizes = pieces.colors, pieces.sizes
+    return replace(
+        pieces,
+        cols=cols,
+        items=items,
+        colors=colors and [colors[k] for k in kept],
+        sizes=sizes and [sizes[k] for k in kept],
+    )
 
 
 # The corners of a box, as steps along x, y and z, and the corners of its faces.
@@ -287,11 +308,22 @@ def _pieces(m: Mark3D, box: Box) -> list[_Pieces]:
     cols, n = (m.xs, m.ys, m.zs), len(m.xs)
     line = {"color": m.color, "width": m.linewidth, "linestyle": m.linestyle}
     if m.kind == "scatter":
-        points = [(i,) for i in range(n)]
-        out = [_Pieces("pt", cols, points, m.color, edge=m.edgecolor, marker=m.marker, size=m.size)]
+        look = {"edge": m.edgecolor, "marker": m.marker, "size": m.size}
+        sizes = None if m.sizes is None else list(m.sizes)
+        points, colors = [(i,) for i in range(n)], m._colors(m.values)
+        out = [_Pieces("pt", cols, points, colors=colors, sizes=sizes, color=m.color, **look)]
     elif m.kind == "line":
-        solid = m.linestyle not in NO_LINE
-        out = [_Pieces("seg", cols, [(i, i + 1) for i in range(n - 1)], **line)] if solid else []
+        colors = None
+        if m.cmap is not None and m.norm.discrete:  # each half has the color of its end
+            cols = tuple(_halved(c) for c in cols)
+            colors = m._colors(m.values)
+            colors = [c for c in colors or () for _ in (0, 1)][1:-1]
+        elif m.cmap is not None:
+            colors = m._colors(data.f64([(a + b) / 2 for a, b in pairwise(m._mapped)]))
+        steps = [(i, i + 1) for i in range(len(cols[0]) - 1)]
+        out = [_Pieces("seg", cols, steps, colors=colors, **line)]
+        if m.linestyle in NO_LINE:
+            out = []
     elif m.kind == "wireframe":
         nr, nc = m.shape
         along = [(r * nc + c, r * nc + c + 1) for r in range(nr) for c in range(nc - 1)]
@@ -306,10 +338,8 @@ def _pieces(m: Mark3D, box: Box) -> list[_Pieces]:
         ]
         colors = None
         if m.cmap is not None:
-            z = m.zs
-            mean = data.f64([(z[a] + z[b] + z[c] + z[d]) / 4 for a, b, c, d in faces])
-            rgba = m.norm.colors(mean, m.cmap, m.alpha)
-            colors = list(zip(*[iter(rgba)] * 4, strict=True))
+            v = m._mapped
+            colors = m._colors(data.f64([(v[a] + v[b] + v[c] + v[d]) / 4 for a, b, c, d in faces]))
         out = [_Pieces("poly", cols, faces, m.color, colors)]
     elif m.kind == "bar":
         corners: tuple[list[float], ...] = ([], [], [])
@@ -343,9 +373,31 @@ def _pieces(m: Mark3D, box: Box) -> list[_Pieces]:
     return [_cut(p, box) for p in out]
 
 
-def _place(v: float, lo: float, span: float) -> float:
-    """``v`` in the unit cube, as the viewer gets it."""
-    return round((v - lo) / span - 0.5, 5) if math.isfinite(v) else 0.0
+def _halved(values: data.Array) -> data.Array:
+    """``values`` with the middle of each two neighbors between them."""
+    out = array("d", bytes(8 * max(0, 2 * len(values) - 1)))
+    out[::2] = array("d", values)
+    out[1::2] = array("d", [(a + b) / 2 for a, b in pairwise(values)])
+    return out
+
+
+def _half(sides: Vec3) -> Vec3:
+    x, y, z = sides
+    return x / 2, y / 2, z / 2
+
+
+def _box_aspect(value: Any) -> Vec3 | Literal["equal"]:
+    if isinstance(value, str):
+        return (
+            (1.0, 1.0, 1.0)
+            if _check.choice("aspect", value, ("auto", "equal")) == "auto"
+            else "equal"
+        )
+    sides = _check.many("aspect", value)
+    if len(sides) != 3:
+        raise ValueError(f"aspect must be 'auto', 'equal' or three lengths, got {value!r}")
+    x, y, z = (_check.positive("aspect", v) for v in sides)
+    return x, y, z
 
 
 def _pane_colors(th: Theme) -> tuple[RGBA, RGBA, RGBA]:
@@ -380,6 +432,8 @@ class Axes3D(AxesBase):
         self.zlabel: Label | None = None
         self._axes = (Axis(), Axis(), Axis())
         self.elev, self.azim = 30.0, -60.0
+        #: The sides of the box relative to each other, or "equal" for one scale.
+        self._aspect: Vec3 | Literal["equal"] = (1.0, 1.0, 1.0)
 
     def _mark(self, label: Any, zorder: float, alpha: float, **kw: Any) -> Mark3D:
         for k in ("xs", "ys", "zs"):
@@ -393,9 +447,14 @@ class Axes3D(AxesBase):
         y: Any,
         z: Any,
         *,
-        color: Color = None,
-        size: float | None = None,
+        c: Any = None,
+        color: Colors = None,
+        size: Sizes = None,
         marker: str = "o",
+        cmap: Cmap | None = None,
+        norm: NormLike = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
         edgecolor: Color = None,
         alpha: float = 1.0,
         label: Label | None = None,
@@ -403,21 +462,27 @@ class Axes3D(AxesBase):
     ) -> Mark3D:
         """Markers at 3D points.
 
-        ``size`` is a diameter in points.
+        ``size`` is a diameter in points, or a list with one for each marker, and so
+        may ``color`` be. ``c`` gives each point a value colored through ``cmap`` and
+        ``norm``; the result can then be passed to ``Figure.colorbar``.
 
-        For ``color``, ``marker``, ``edgecolor``, ``alpha``, ``label`` and ``zorder``,
-        see `Axes`.
+        For ``marker``, ``vmin``, ``vmax``, ``edgecolor``, ``alpha``, ``label`` and
+        ``zorder``, see `Axes`.
         """
+        xs = data.column(x, "scatter: x")
+        n = len(xs)
+        diameter, sizes = data.sizes(self.theme.marker_size if size is None else size, n)
         return self._mark(
             label,
             zorder,
             alpha,
             kind="scatter",
-            xs=x,
+            xs=xs,
             ys=y,
             zs=z,
-            color=self._color(color, alpha, "marker"),
-            size=self.theme.marker_size if size is None else size,
+            **self._shades("scatter", n, c, color, (cmap, norm, vmin, vmax), alpha),
+            size=diameter,
+            sizes=sizes,
             marker=marker,
             edgecolor=None if edgecolor is None else self.theme.color(edgecolor),
         )
@@ -428,9 +493,14 @@ class Axes3D(AxesBase):
         y: Any,
         z: Any,
         *,
+        c: Any = None,
         color: Color = None,
         linewidth: float | None = None,
         linestyle: str = "solid",
+        cmap: Cmap | None = None,
+        norm: NormLike = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
         alpha: float = 1.0,
         label: Label | None = None,
         zorder: float = 0.0,
@@ -438,18 +508,24 @@ class Axes3D(AxesBase):
         """A line through 3D points. Each segment is depth-sorted, so the line
         can pass behind other marks and itself.
 
-        For ``color``, ``linewidth``, ``linestyle``, ``alpha``, ``label`` and
-        ``zorder``, see `Axes`.
+        ``c`` gives each point a value, and the line is colored along its length
+        through ``cmap`` and ``norm`` (a trajectory colored by time, say); the
+        result can then be passed to ``Figure.colorbar``.
+
+        For ``color``, ``linewidth``, ``linestyle``, ``vmin``, ``vmax``, ``alpha``,
+        ``label`` and ``zorder``, see `Axes`.
         """
+        xs = data.column(x, "line: x")
+        look = self._shades("line", len(xs), c, color, (cmap, norm, vmin, vmax), alpha, "line")
         return self._mark(
             label,
             zorder,
             alpha,
             kind="line",
-            xs=x,
+            xs=xs,
             ys=y,
             zs=z,
-            color=self._color(color, alpha),
+            **look,
             linewidth=self.theme.line_width if linewidth is None else linewidth,
             linestyle=linestyle,
         )
@@ -615,10 +691,15 @@ class Axes3D(AxesBase):
         zlim: tuple[float | None, float | None] | None = None,
         elev: float | None = None,
         azim: float | None = None,
+        aspect: Literal["auto", "equal"] | tuple[float, float, float] | None = None,
     ) -> Axes3D:
         """Labels, limits and the camera angle (``elev``/``azim`` in degrees).
         ``title_loc`` aligns the title and ``letter`` is a panel letter, as in
         `Axes.set`.
+
+        ``aspect="equal"`` draws one unit equally long along x, y and z, as positions
+        in space need. ``"auto"`` makes the box a cube whatever the limits, and
+        ``(2, 1, 1)`` one that is twice as long along x.
 
         ``title``, ``xlabel``, ``ylabel`` and ``zlabel`` are text; ``xlim``, ``ylim`` and
         ``zlim`` are ``(lo, hi)`` pairs, where ``None`` leaves an end automatic.
@@ -637,7 +718,26 @@ class Axes3D(AxesBase):
             self.elev = _check.finite("elev", elev)
         if azim is not None:
             self.azim = _check.finite("azim", azim)
+        if aspect is not None:
+            self._aspect = _box_aspect(aspect)
         return self
+
+    def _sides(self) -> Vec3:
+        """The sides of the box that is drawn; the longest is 1."""
+        sides = self._aspect
+        if sides == "equal":
+            sides = tuple(abs(hi - lo) for lo, hi in self._limits())  # type: ignore[assignment]
+        x, y, z = (float(s) / (max(sides) or 1.0) for s in sides)  # type: ignore[arg-type]
+        return x, y, z
+
+    def _around(self) -> tuple[float, float, float, float, float, float]:
+        """The start and span of the cube around the box, along x, y and z. The
+        engine and the browser viewer place the data in it."""
+        out: list[float] = []
+        for (lo, hi), side in zip(self._limits(), self._sides(), strict=True):
+            span = ((hi - lo) or 1.0) / side
+            out += [(lo + hi) / 2 - span / 2, span]
+        return tuple(out)  # type: ignore[return-value]
 
     def _limits(self) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
         """The ``(x, y, z)`` ranges shown."""
@@ -677,35 +777,46 @@ class Axes3D(AxesBase):
         measure_title(canvas, self, plan, room[0])
         return plan
 
-    def _ticks(self, lo: float, hi: float) -> list[tuple[float, str]]:
-        span = (hi - lo) or 1.0
-        return [
-            ((v - lo) / span - 0.5, s)
-            for v, s in nice_ticks(lo, hi, 5, self.theme.unicode_minus)
-            if -1e-9 <= (v - lo) / span <= 1 + 1e-9
-        ]
+    def _ticks(self) -> tuple[Ticks3D, Ticks3D, Ticks3D]:
+        out = []
+        for (lo, hi), side in zip(self._limits(), self._sides(), strict=True):
+            span = (hi - lo) or 1.0
+            ticks: Ticks3D = []
+            # A short side has fewer, but two if it can: one alone gives no scale.
+            for most in range(max(2, round(5 * side**0.5)), 7):
+                ticks = [
+                    (((v - lo) / span - 0.5) * side, s)
+                    for v, s in nice_ticks(lo, hi, most, self.theme.unicode_minus)
+                    if -1e-9 <= (v - lo) / span <= 1 + 1e-9
+                ]
+                if len(ticks) > 1:
+                    break
+            out.append(ticks)
+        return out[0], out[1], out[2]
 
     def _fit(
         self,
         canvas: Canvas,
         cam: Camera,
         rect: Rect,
-        bounds: tuple[float, float, float, float],
+        half: Vec3,
         ticks: tuple[Ticks3D, Ticks3D, Ticks3D],
     ) -> tuple[float, Vec2, list[_Lettering]]:
-        """The scale and middle of the cube at which it and its labels fit in
+        """The scale and middle of the box at which it and its labels fit in
         ``rect``, and those labels, placed relative to that middle."""
         x, y, w, h = rect
-        bw, bh = (bounds[1] - bounds[0]) or 1.0, (bounds[3] - bounds[2]) or 1.0
+        hx, hy, hz = half
+        reach = _core.box_reach(self.elev, self.azim, (2 * hx, 2 * hy, 2 * hz))
+        bw, bh = (2 * r or 1.0 for r in reach)
         full = scale = min(w / bw, h / bh) * CUBE_FILL
         while True:
-            letters = self._letters(canvas, cam, bounds, scale, w / 2, ticks)
+            letters = self._letters(canvas, cam, half, scale, w / 2, ticks)
             boxes = [t.box for t in letters]
             left = min([-bw / 2 * scale, *(b[0] for b in boxes)])
             top = min([-bh / 2 * scale, *(b[1] for b in boxes)])
             right = max([bw / 2 * scale, *(b[0] + b[2] for b in boxes)])
             bottom = max([bh / 2 * scale, *(b[1] + b[3] for b in boxes)])
-            # Labels keep their size, so the cube gives way by what is missing.
+            # Labels keep their size, so the box gives way by what is missing.
             over = max((right - left - w) / bw, (bottom - top - h) / bh)
             if over <= 1e-6 or scale <= CUBE_MIN * full:
                 break
@@ -723,36 +834,34 @@ class Axes3D(AxesBase):
         self,
         canvas: Canvas,
         cam: Camera,
-        bounds: tuple[float, float, float, float],
+        half: Vec3,
         scale: float,
         wrap: float,
         ticks: tuple[Ticks3D, Ticks3D, Ticks3D],
     ) -> list[_Lettering]:
-        """The labels around a cube of this scale, relative to its middle: each
+        """The labels around a box of this scale, relative to its middle: each
         pushed out from its edge by its own size, and none over another."""
-        th, (bx0, bx1, by0, by1) = canvas.theme, bounds
+        th, (hx, hy, hz) = canvas.theme, half
 
         def at(p: Vec3) -> Vec2:
             sx, sy, _ = cam.view(p)
-            return (sx - (bx0 + bx1) / 2) * scale, ((by0 + by1) / 2 - sy) * scale
+            return sx * scale, -sy * scale
 
-        ends, zb = (-0.5, 0.5), cam.back()[2]
+        zb = cam.back(half)[2]
         # The lower edges for x and y, and the leftmost one for z.
-        x_edge = max(ends, key=lambda v: at((0.0, v, zb))[1])
-        y_edge = max(ends, key=lambda v: at((v, 0.0, zb))[1])
-        z_edge = min(
-            ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)), key=lambda c: at((*c, 0.0))
-        )
-        edges: list[tuple[Callable[[float], Vec3], Ticks3D, Label | None]] = [
-            (lambda t: (t, x_edge, zb), ticks[0], self.xlabel),
-            (lambda t: (y_edge, t, zb), ticks[1], self.ylabel),
-            (lambda t: (*z_edge, t), ticks[2], self.zlabel),
+        x_edge = max((-hy, hy), key=lambda v: at((0.0, v, zb))[1])
+        y_edge = max((-hx, hx), key=lambda v: at((v, 0.0, zb))[1])
+        z_edge = min(((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)), key=lambda c: at((*c, 0.0)))
+        edges: list[tuple[Callable[[float], Vec3], float, Ticks3D, Label | None]] = [
+            (lambda t: (t, x_edge, zb), hx, ticks[0], self.xlabel),
+            (lambda t: (y_edge, t, zb), hy, ticks[1], self.ylabel),
+            (lambda t: (*z_edge, t), hz, ticks[2], self.zlabel),
         ]
         out: list[_Lettering] = []
         names: list[tuple[Vec2, Vec2, Label]] = []
         size = th.tick_label_size
-        for point, edge_ticks, name in edges:
-            (ax, ay), (bx, by), middle = at(point(-0.5)), at(point(0.5)), at(point(0.0))
+        for point, end, edge_ticks, name in edges:
+            (ax, ay), (bx, by), middle = at(point(-end)), at(point(end)), at(point(0.0))
             nx, ny = ay - by, bx - ax
             length = math.hypot(nx, ny)
             if length < size:  # seen end on, so there is nothing to read off it
@@ -781,32 +890,16 @@ class Axes3D(AxesBase):
 
     def _draw(self, canvas: Canvas, plan: Layout, place: Place) -> None:
         rect, cam = place.plot, Camera(self.elev, self.azim)
-        (x0, x1), (y0, y1), (z0, z1) = self._limits()
-        bx0, bx1, by0, by1 = _core.cube_bounds(self.elev, self.azim)
-        scx, scy = (bx0 + bx1) / 2, (by0 + by1) / 2
-        xt, yt, zt = self._ticks(x0, x1), self._ticks(y0, y1), self._ticks(z0, z1)
-        scale, (ccx, ccy), letters = self._fit(
-            canvas, cam, rect, (bx0, bx1, by0, by1), (xt, yt, zt)
-        )
-        frame = (
-            x0,
-            (x1 - x0) or 1.0,
-            y0,
-            (y1 - y0) or 1.0,
-            z0,
-            (z1 - z0) or 1.0,
-            ccx,
-            ccy,
-            scx,
-            scy,
-            scale,
-        )
+        hx, hy, hz = half = _half(self._sides())
+        xt, yt, zt = self._ticks()
+        scale, (ccx, ccy), letters = self._fit(canvas, cam, rect, half, (xt, yt, zt))
+        frame = (*self._around(), ccx, ccy, scale)
 
         def unit(p: Vec3) -> tuple[float, float, float]:
             sx, sy, d = cam.view(p)
-            return ccx + (sx - scx) * scale, ccy - (sy - scy) * scale, d
+            return ccx + sx * scale, ccy - sy * scale, d
 
-        xb, yb, zb = cam.back()
+        xb, yb, zb = cam.back(half)
 
         pane_fill, pane_edge, grid = _pane_colors(canvas.theme)
 
@@ -832,19 +925,19 @@ class Axes3D(AxesBase):
                 )
 
         pane(
-            [(-0.5, -0.5, zb), (0.5, -0.5, zb), (0.5, 0.5, zb), (-0.5, 0.5, zb)],
-            [((t, -0.5, zb), (t, 0.5, zb)) for t, _ in xt]
-            + [((-0.5, t, zb), (0.5, t, zb)) for t, _ in yt],
+            [(-hx, -hy, zb), (hx, -hy, zb), (hx, hy, zb), (-hx, hy, zb)],
+            [((t, -hy, zb), (t, hy, zb)) for t, _ in xt]
+            + [((-hx, t, zb), (hx, t, zb)) for t, _ in yt],
         )
         pane(
-            [(xb, -0.5, -0.5), (xb, 0.5, -0.5), (xb, 0.5, 0.5), (xb, -0.5, 0.5)],
-            [((xb, t, -0.5), (xb, t, 0.5)) for t, _ in yt]
-            + [((xb, -0.5, t), (xb, 0.5, t)) for t, _ in zt],
+            [(xb, -hy, -hz), (xb, hy, -hz), (xb, hy, hz), (xb, -hy, hz)],
+            [((xb, t, -hz), (xb, t, hz)) for t, _ in yt]
+            + [((xb, -hy, t), (xb, hy, t)) for t, _ in zt],
         )
         pane(
-            [(-0.5, yb, -0.5), (0.5, yb, -0.5), (0.5, yb, 0.5), (-0.5, yb, 0.5)],
-            [((t, yb, -0.5), (t, yb, 0.5)) for t, _ in xt]
-            + [((-0.5, yb, t), (0.5, yb, t)) for t, _ in zt],
+            [(-hx, yb, -hz), (hx, yb, -hz), (hx, yb, hz), (-hx, yb, hz)],
+            [((t, yb, -hz), (t, yb, hz)) for t, _ in xt]
+            + [((-hx, yb, t), (hx, yb, t)) for t, _ in zt],
         )
 
         since = canvas.scene.count()  # what the legend must keep clear of
@@ -895,16 +988,20 @@ class Axes3D(AxesBase):
         return out
 
     def _payload(self) -> dict[str, Any]:
-        """This axes as JSON for the browser viewer, in unit-cube coordinates."""
-        (x0, x1), (y0, y1), (z0, z1) = self._limits()
-        sx, sy, sz = (x1 - x0) or 1.0, (y1 - y0) or 1.0, (z1 - z0) or 1.0
+        """This axes as JSON for the browser viewer, in coordinates in which the box
+        is centered and its longest side is 1."""
+        x0, sx, y0, sy, z0, sz = self._around()
+        xt, yt, zt = self._ticks()
+
+        def place(v: float, lo: float, span: float) -> float:
+            # Entries of skipped points may be missing; JSON has no NaN.
+            return round((v - lo) / span - 0.5, 5) if math.isfinite(v) else 0.0
 
         def unit(
             xs: Sequence[float], ys: Sequence[float], zs: Sequence[float]
         ) -> list[list[float]]:
             return [
-                # Entries of skipped points may be missing; JSON has no NaN.
-                [_place(a, x0, sx), _place(b, y0, sy), _place(c, z0, sz)]
+                [place(a, x0, sx), place(b, y0, sy), place(c, z0, sz)]
                 for a, b, c in zip(xs, ys, zs, strict=True)
             ]
 
@@ -920,6 +1017,7 @@ class Axes3D(AxesBase):
                 "dash": part.dash,
                 "marker": part.marker,
                 "size": part.size,
+                "sizes": part.sizes,
             }
             for m in sorted(self._artists, key=lambda a: a.zorder)
             for part in _pieces(m, self._box())  # type: ignore[arg-type]
@@ -952,9 +1050,10 @@ class Axes3D(AxesBase):
             "zlabel": str(self.zlabel) if self.zlabel else None,
             "elev": self.elev,
             "azim": self.azim,
-            "xticks": [[t, s] for t, s in self._ticks(x0, x1)],
-            "yticks": [[t, s] for t, s in self._ticks(y0, y1)],
-            "zticks": [[t, s] for t, s in self._ticks(z0, z1)],
+            "half": _half(self._sides()),
+            "xticks": xt,
+            "yticks": yt,
+            "zticks": zt,
             "marks": marks,
             "legend": legend,
             "theme": {

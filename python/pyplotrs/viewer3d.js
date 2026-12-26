@@ -1,12 +1,6 @@
 // Interactive viewer for 3D figures saved as HTML. Expects `FIG` (the payload
 // from Axes3D._payload) to be defined. The projection mirrors axes3d.py.
 const FONT = "'PyplotrsBody',Arial,Helvetica,'Liberation Sans',system-ui,sans-serif";
-const CORNERS = [];
-for (const sx of [-0.5, 0.5]) for (const sy of [-0.5, 0.5]) for (const sz of [-0.5, 0.5]) CORNERS.push([sx, sy, sz]);
-// The projected unit cube's bbox spans at most its space diagonal along either
-// screen axis; fitting to this constant keeps the scale fixed while orbiting.
-const CUBE_DIAG = Math.sqrt(3);
-
 const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
 const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
@@ -112,17 +106,12 @@ class Plot3D {
     const d = this.d, cam = camera(this.elev, this.azim);
     const titleH = d.title ? d.theme.title_size*1.9 : 6;
     const x0 = 6, y0 = titleH, pw = Math.max(this.W - 12, 1), ph = Math.max(this.H - titleH - 6, 1);
-    let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
-    for (const c of CORNERS){ const s = viewOf(cam, c); minx = Math.min(minx, s[0]); maxx = Math.max(maxx, s[0]); miny = Math.min(miny, s[1]); maxy = Math.max(maxy, s[1]); }
-    // Fit to a fixed reference (not the per-frame bbox) so the zoom level stays
-    // constant as you orbit — the cube never overflows because its projected
-    // bbox is at most CUBE_DIAG on either axis.
-    const scale = Math.min(pw, ph) / CUBE_DIAG * d.theme.cube_fill * this.zoom;
-    const ccx = x0 + pw/2 + this.panx, ccy = y0 + ph/2 + this.pany;
-    const scx = (minx + maxx)/2, scy = (miny + maxy)/2;
-    const toDev = (sx, sy) => [ccx + (sx - scx)*scale, ccy - (sy - scy)*scale];
-    const projn = p => { const s = viewOf(cam, p); const dv = toDev(s[0], s[1]); return [dv[0], dv[1], s[2]]; };
-    return { cam, scale, projn, depth: p => viewOf(cam, p)[2], center: toDev(0, 0) };
+    // However a cube is turned, it spans at most its diagonal, so fitting that
+    // keeps the scale the same. A flatter box leaves its labels more room.
+    const scale = Math.min(pw, ph) / Math.sqrt(3) * d.theme.cube_fill * this.zoom;
+    const cx = x0 + pw/2 + this.panx, cy = y0 + ph/2 + this.pany;
+    const projn = p => { const s = viewOf(cam, p); return [cx + s[0]*scale, cy - s[1]*scale, s[2]]; };
+    return { cam, scale, projn, center: [cx, cy] };
   }
 
   draw(){
@@ -133,9 +122,8 @@ class Plot3D {
     const pj = p => P.projn(p);
 
     // Back walls: the farther plane of each axis-aligned pair.
-    const zb = P.depth([0,0,-0.5]) < P.depth([0,0,0.5]) ? -0.5 : 0.5;
-    const xb = P.depth([-0.5,0,0]) < P.depth([0.5,0,0]) ? -0.5 : 0.5;
-    const yb = P.depth([0,-0.5,0]) < P.depth([0,0.5,0]) ? -0.5 : 0.5;
+    const [hx, hy, hz] = d.half;
+    const [xb, yb, zb] = d.half.map((h, i) => P.cam.dir[i] > 0 ? -h : h);
 
     const pane = (a, b, c, e) => {
       const q = [pj(a), pj(b), pj(c), pj(e)];
@@ -146,15 +134,15 @@ class Plot3D {
     };
     const grid = (a, b) => { const p = pj(a), q = pj(b); ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.strokeStyle = rgba(d.theme.grid); ctx.lineWidth = 0.6; ctx.stroke(); };
 
-    pane([-0.5,-0.5,zb], [0.5,-0.5,zb], [0.5,0.5,zb], [-0.5,0.5,zb]);
-    for (const [nx] of d.xticks) grid([nx,-0.5,zb], [nx,0.5,zb]);
-    for (const [ny] of d.yticks) grid([-0.5,ny,zb], [0.5,ny,zb]);
-    pane([xb,-0.5,-0.5], [xb,0.5,-0.5], [xb,0.5,0.5], [xb,-0.5,0.5]);
-    for (const [ny] of d.yticks) grid([xb,ny,-0.5], [xb,ny,0.5]);
-    for (const [nz] of d.zticks) grid([xb,-0.5,nz], [xb,0.5,nz]);
-    pane([-0.5,yb,-0.5], [0.5,yb,-0.5], [0.5,yb,0.5], [-0.5,yb,0.5]);
-    for (const [nx] of d.xticks) grid([nx,yb,-0.5], [nx,yb,0.5]);
-    for (const [nz] of d.zticks) grid([-0.5,yb,nz], [0.5,yb,nz]);
+    pane([-hx,-hy,zb], [hx,-hy,zb], [hx,hy,zb], [-hx,hy,zb]);
+    for (const [nx] of d.xticks) grid([nx,-hy,zb], [nx,hy,zb]);
+    for (const [ny] of d.yticks) grid([-hx,ny,zb], [hx,ny,zb]);
+    pane([xb,-hy,-hz], [xb,hy,-hz], [xb,hy,hz], [xb,-hy,hz]);
+    for (const [ny] of d.yticks) grid([xb,ny,-hz], [xb,ny,hz]);
+    for (const [nz] of d.zticks) grid([xb,-hy,nz], [xb,hy,nz]);
+    pane([-hx,yb,-hz], [hx,yb,-hz], [hx,yb,hz], [-hx,yb,hz]);
+    for (const [nx] of d.xticks) grid([nx,yb,-hz], [nx,yb,hz]);
+    for (const [nz] of d.zticks) grid([-hx,yb,nz], [hx,yb,nz]);
 
     this._marks(ctx, d.marks, P);
 
@@ -170,13 +158,13 @@ class Plot3D {
       let along = 0;  // so that dashes run on from one segment to the next
       m.items.forEach((item, i) => {
         const q = item.map(k => v[k]);
-        prims.push({ z: q.reduce((s, p) => s + p[2], 0)/q.length, m, q, along, color: m.colors ? m.colors[i] : m.color });
+        prims.push({ z: q.reduce((s, p) => s + p[2], 0)/q.length, m, q, along, color: m.colors ? m.colors[i] : m.color, size: m.sizes ? m.sizes[i] : m.size });
         if (m.kind === "seg") along += Math.hypot(q[1][0]-q[0][0], q[1][1]-q[0][1]);
       });
     }
     prims.sort((a, b) => a.z - b.z);
-    for (const { m, q, along, color } of prims){
-      if (m.kind === "pt"){ drawMarker(ctx, q[0][0], q[0][1], m.size, m.marker, color, m.edge); continue; }
+    for (const { m, q, along, color, size } of prims){
+      if (m.kind === "pt"){ drawMarker(ctx, q[0][0], q[0][1], size, m.marker, color, m.edge); continue; }
       if (m.kind === "arrow"){ drawArrow(ctx, q[0], q[1], (q[1][2]-q[0][2])*P.scale, color, m.width, m.size); continue; }
       ctx.beginPath();
       q.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
@@ -192,9 +180,10 @@ class Plot3D {
   }
 
   _labels(ctx, d, P, zb){
-    const yEdge = P.projn([0,-0.5,zb])[1] >= P.projn([0,0.5,zb])[1] ? -0.5 : 0.5;
-    const xEdge = P.projn([-0.5,0,zb])[1] >= P.projn([0.5,0,zb])[1] ? -0.5 : 0.5;
-    let zc = [[-0.5,-0.5],[0.5,-0.5],[0.5,0.5],[-0.5,0.5]], zEdge = zc[0], best = Infinity;
+    const [hx, hy, hz] = d.half;
+    const yEdge = P.projn([0,-hy,zb])[1] >= P.projn([0,hy,zb])[1] ? -hy : hy;
+    const xEdge = P.projn([-hx,0,zb])[1] >= P.projn([hx,0,zb])[1] ? -hx : hx;
+    let zc = [[-hx,-hy],[hx,-hy],[hx,hy],[-hx,hy]], zEdge = zc[0], best = Infinity;
     for (const c of zc){ const x = P.projn([c[0], c[1], 0])[0]; if (x < best){ best = x; zEdge = c; } }
     // As Axes3D._letters: each label is pushed out from its edge by its own
     // size, and none stands over another.
@@ -205,12 +194,12 @@ class Plot3D {
       const rows = lines(text), w = Math.max(...rows.map(s => ctx.measureText(s).width));
       return { text, size, n: rows.length, ...boxed(at, n, [w/2, rows.length*size*LINE/2], boxes) };
     };
-    for (const [point, ticks, name] of [
-      [t => [t, yEdge, zb], d.xticks, d.xlabel],
-      [t => [xEdge, t, zb], d.yticks, d.ylabel],
-      [t => [zEdge[0], zEdge[1], t], d.zticks, d.zlabel],
+    for (const [point, end, ticks, name] of [
+      [t => [t, yEdge, zb], hx, d.xticks, d.xlabel],
+      [t => [xEdge, t, zb], hy, d.yticks, d.ylabel],
+      [t => [zEdge[0], zEdge[1], t], hz, d.zticks, d.zlabel],
     ]){
-      const a = P.projn(point(-0.5)), b = P.projn(point(0.5)), mid = P.projn(point(0));
+      const a = P.projn(point(-end)), b = P.projn(point(end)), mid = P.projn(point(0));
       const length = Math.hypot(b[0]-a[0], b[1]-a[1]);
       if (length < ts) continue;  // seen end on
       let n = [(a[1]-b[1])/length, (b[0]-a[0])/length];

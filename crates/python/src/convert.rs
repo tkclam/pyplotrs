@@ -96,6 +96,13 @@ pub fn ranges<const N: usize>(
     ))
 }
 
+/// One size for all markers, or one for each.
+#[derive(FromPyObject)]
+pub enum Sizes {
+    One(f64),
+    Each(F64s),
+}
+
 /// Raw bytes from `bytes`, `bytearray` or any byte buffer.
 pub struct Bytes(pub Vec<u8>);
 
@@ -200,6 +207,7 @@ pub struct Pieces {
     dash: Option<Vec<f32>>,
     marker: Option<String>,
     size: f64,
+    sizes: Option<F64s>,
 }
 
 impl Pieces {
@@ -219,11 +227,21 @@ impl Pieces {
         if !self.items.iter().all(fits) {
             return Err(PyValueError::new_err("an item lacks some of its vertices"));
         }
+        let count = self.items.len();
+        if self.colors.as_ref().is_some_and(|c| c.len() != count)
+            || self.sizes.as_ref().is_some_and(|s| s.len() != count)
+        {
+            return Err(PyValueError::new_err("each item needs a color and a size"));
+        }
+        let bytes = |colors: Vec<Rgba>| colors.iter().flat_map(|c| [c.0, c.1, c.2, c.3]).collect();
+        let fills = self.colors.map(bytes);
         let look = match &self.kind[..] {
             "pt" => threed::Look::Points {
                 marker: marker(self.marker.as_deref().unwrap_or("o"))?.to_string(),
                 size: size("marker size", self.size)?,
+                sizes: self.sizes.map(|s| s.0).unwrap_or_default(),
                 fill: color(self.color),
+                fills: fills.unwrap_or_default(),
                 edge: stroke(self.edge, 1.0, None, "round", "round")?,
             },
             "seg" => {
@@ -231,24 +249,20 @@ impl Pieces {
                 if line.is_none() {
                     self.items.clear();
                 }
-                threed::Look::Segments(line.unwrap_or_default())
+                threed::Look::Segments {
+                    stroke: line.unwrap_or_default(),
+                    fills: fills.unwrap_or_default(),
+                }
             }
             "arrow" => threed::Look::Arrows {
                 color: color(self.color),
                 shaft: stroke(Some(self.color), self.width, None, "butt", "miter")?,
                 head: size("arrow head", self.size)?,
             },
-            _ => {
-                let one = vec![self.color; self.items.len()];
-                let colors = self.colors.unwrap_or(one);
-                if colors.len() != self.items.len() {
-                    return Err(PyValueError::new_err("each face needs a color"));
-                }
-                threed::Look::Faces {
-                    fills: colors.iter().flat_map(|c| [c.0, c.1, c.2, c.3]).collect(),
-                    edge: stroke(self.edge, self.width, None, "butt", "round")?,
-                }
-            }
+            _ => threed::Look::Faces {
+                fills: fills.unwrap_or_else(|| bytes(vec![self.color; count])),
+                edge: stroke(self.edge, self.width, None, "butt", "round")?,
+            },
         };
         let (xs, ys, zs) = self.cols;
         Ok(threed::Part {

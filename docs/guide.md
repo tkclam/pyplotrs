@@ -147,6 +147,8 @@ path = ax.line(x, y, c=t, cmap="viridis")
 fig.colorbar(path, label="time (s)")
 ```
 
+The `size` and `color` of `scatter` may also be lists, with one for each marker.
+
 There are about 125 colormaps (`pp.colormaps.names()`) and 25 palettes
 (`pp.colormaps.palette("tab10")`); add `_r` to reverse one, or build your own
 with `pp.Colormap.from_colors(["navy", "white", "firebrick"])`. Norms are in
@@ -267,6 +269,16 @@ fig, ax = pp.subplots(projection="3d")
 ax.surface(X, Y, Z)  # also scatter, line, wireframe, bar3d, quiver
 ax.set(elev=25, azim=-60)
 fig.save("surface.html")  # drag to rotate in the browser
+```
+
+For positions in space, `aspect="equal"` draws a millimeter equally long along all
+three axes. `c=` colors points, or a path along its length:
+
+```python
+fig, ax = pp.subplots(projection="3d")
+path = ax.line(x, y, v, c=t)
+fig.colorbar(path, label="time (s)")
+ax.set(aspect="equal")
 ```
 
 An animation is a function that returns the figure for a frame:
