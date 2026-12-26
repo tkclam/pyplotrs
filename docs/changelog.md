@@ -15,6 +15,9 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 - `scatter` takes a `size` or a `color` for each marker, on 2D and 3D axes.
 - `scatter(x, y, z, c=values)` and `line(x, y, z, c=values)` color 3D points, or a
   3D path along its length, and `ax.set(aspect="equal")` draws 3D space to scale.
+- `ax.secondary_xaxis(convert)` and `secondary_yaxis` take one function, or a
+  factor, and find the round values to show and their places from it, also for
+  conversions such as a wavelength to an energy.
 - `ax.scalebar(x=..., y=...)` draws labeled scale bars in a corner or at a
   data point.
 - `ax.bracket(x0, x1, text)` marks a comparison between groups; a p-value
@@ -106,7 +109,7 @@ A review of every mark, scale and norm, with a test for each of these:
 - MathJax in HTML files; math is drawn as text and paths there too.
 - Color science (`pyplotrs.color`), and `resolved_font_name` and
   `resolved_font_variants`.
-- Secondary axes, and the 3D marks `contour3d`, `plot_trisurf` and `voxels`.
+- The 3D marks `contour3d`, `plot_trisurf` and `voxels`.
 - `upsample` of `contourf`, `weight`, `style` and `rotation` of `annotate`, `closed` and `fill` of shapes (`color="none"` leaves
   them empty), and `label` of `hexbin`, `hist2d`, `imshow` and `pcolormesh`.
 - `xmin`/`xmax` of `axhspan` and `ymin`/`ymax` of `axvspan`, `baseline` of

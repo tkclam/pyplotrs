@@ -13,6 +13,7 @@ the [artist](#artists) they create, and `set` returns the axes.
 ## Axes
 
 ::: pyplotrs.Axes
+::: pyplotrs.secondary.SecondaryAxis
 
 ## Polar and 3D axes
 

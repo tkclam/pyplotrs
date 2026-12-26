@@ -60,7 +60,16 @@ AXES = {
     "3d": type(pp.subplots(projection="3d")[1]),
 }
 #: Methods that do not add a mark.
-OTHER = {"set", "axis", "legend", "twinx", "twiny", "inset_axes"}
+OTHER = {
+    "set",
+    "axis",
+    "legend",
+    "twinx",
+    "twiny",
+    "inset_axes",
+    "secondary_xaxis",
+    "secondary_yaxis",
+}
 #: Marks that are drawn with the axes, like its ticks.
 FURNITURE = {"scalebar", "bracket"}
 #: Words of matplotlib and of earlier versions for something we name otherwise.

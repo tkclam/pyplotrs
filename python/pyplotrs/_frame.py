@@ -9,8 +9,9 @@ needs around the plot area (the figure uses this to place every axes), and
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -27,6 +28,7 @@ from .text import Label, plain
 
 if TYPE_CHECKING:
     from .axes import Axes, AxesBase
+    from .secondary import SecondaryAxis
 
 Edge = Literal["left", "right", "top", "bottom"]
 
@@ -603,6 +605,8 @@ class Plan(Layout):
     bottom: AxisBand
     left: AxisBand
     twins: list[tuple[Axes, AxisBand, Range]] = field(default_factory=list)
+    #: Secondary axes, each with the view it converts and the axis that shows.
+    secondary: list[tuple[SecondaryAxis, Range, Axis, AxisBand]] = field(default_factory=list)
     inner: frozenset[str] = frozenset()
 
 
@@ -680,6 +684,15 @@ def _cuts(axis: Axis, view: Range, start: float, length: float, horizontal: bool
         out.append((piece, start + pos if horizontal else start + length - pos - n, n))
         pos += n + BREAK_GAP
     return out
+
+
+def _converted(sec: SecondaryAxis, view: Range, axis: Axis, rect: Rect) -> list[Cut]:
+    """The pieces of a secondary ``axis`` along ``rect``, where the one it converts
+    shows ``view``."""
+    x, y, w, h = rect
+    flat = sec._which == "x"
+    cuts = _cuts(sec._base, view, x if flat else y, w if flat else h, flat)
+    return axis.scale.cuts(sec._base, cuts, flat)  # type: ignore[attr-defined]
 
 
 def _place(axis: Axis, cuts: list[Cut], v: float, horizontal: bool) -> float:
@@ -827,10 +840,10 @@ def measure(
         hangs(ax.xaxis, xcuts, xticks, rot)
         above = _offset_height(canvas, left)
     used = {"right": 0.0, "top": 0.0}
-    for twin, which in ax._twins:
-        across = which == "x"  # twinx: shares x, own y axis on the right
-        axis, own = (twin.yaxis, twin._yside) if across else (twin.xaxis, twin._xside)
-        cuts, ticks = fitted(axis, own, not across)
+
+    def beside(axis: Axis, own: Side, cuts: list[Cut], ticks: Ticks, across: bool) -> AxisBand:
+        """One more axis on the right or on top, outside those that are there."""
+        nonlocal above
         band = AxisBand("right" if across else "top", ticks, own.label)
         measure_band(canvas, band, room=room[across])
         plan.add_label(canvas, band)
@@ -840,7 +853,21 @@ def measure(
             hangs(axis, cuts, ticks)
         band.outset = used[band.side] + (TWIN_GAP if used[band.side] else 0.0)
         used[band.side] = band.outset + band.thickness
+        return band
+
+    for twin, which in ax._twins:
+        across = which == "x"  # twinx: shares x, own y axis on the right
+        axis, own = (twin.yaxis, twin._yside) if across else (twin.xaxis, twin._xside)
+        band = beside(axis, own, *fitted(axis, own, not across), across)
         plan.twins.append((twin, band, views[axis]))
+    for sec in ax._secondary:
+        across, seen = sec._which == "y", views[sec._base]
+        axis = sec._shown(seen)
+        cuts = _converted(sec, seen, axis, (0.0, 0.0, width_hint, height_hint))
+        ticks = _fit_pieces(canvas, axis, cuts, not across)
+        ticks = ticks.bare() if sec._side.bare else ticks
+        band = beside(axis, sec._side, cuts, ticks, across)
+        plan.secondary.append((sec, seen, axis, band))
     over = plan.overhang(width_hint)
     m.left, m.right, m.top = max(m.left, over[0]), max(used["right"], over[1]), used["top"]
     hint = (width_hint, height_hint)
@@ -982,8 +1009,9 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
         )
         twin_views.append(twin_view)
 
+    extra = [b for _, b, _ in plan.twins] + [b for *_, b in plan.secondary]
     if ax._frame_on:
-        spines: set[str] = {*th.spines, *(b.side for _, b, _ in plan.twins if not b.outset)}
+        spines: set[str] = {*th.spines, *(b.side for b in extra if not b.outset)}
         if broken:
             _draw_broken_spines(canvas, spines, xcuts, ycuts)
         else:
@@ -991,12 +1019,17 @@ def draw(ax: Axes, canvas: Canvas, plan: Plan, place: Place) -> View:
     along_x, along_y = place.reach(), place.reach(along_y=True)
     below_letter = (along_y[0] + REACH + plan.letter.height, along_y[1]) if ax._letter else along_y
     shown = ax._frame_on
-    rise = max((b.outset + b.thickness for _, b, _ in plan.twins if b.side == "top"), default=0.0)
+    rise = max((b.outset + b.thickness for b in extra if b.side == "top"), default=0.0)
     draw_band(canvas, plan.bottom, rect, xs, xm, show_ticks=shown, reach=along_x)
     draw_band(canvas, plan.left, rect, ys, ym, show_ticks=shown, reach=below_letter, rise=rise)
-    for (_, band, _), tv in zip(plan.twins, twin_views, strict=True):
+    placed: list[Callable[[float], float]] = [
+        tv.tf.y if b.side == "right" else tv.tf.x for tv, b in zip(twin_views, extra, strict=False)
+    ]
+    for sec, seen, axis, _ in plan.secondary:
+        cuts = _converted(sec, seen, axis, rect)
+        placed.append(partial(_place, axis, cuts, horizontal=sec._which == "x"))
+    for band, place_at in zip(extra, placed, strict=True):
         across = band.side == "right"
-        place_at = tv.tf.y if across else tv.tf.x
         majors, minors = ([place_at(v) for v in t] for t in (band.ticks.values, band.ticks.minor))
         reach = along_y if across else along_x
         draw_band(canvas, band, rect, majors, minors, reach=reach, rise=rise)

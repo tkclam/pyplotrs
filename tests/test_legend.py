@@ -71,7 +71,7 @@ NO_LABEL = "stackplot pie imshow pcolormesh contourf hist2d hexbin scalebar brac
 
 def test_every_mark_is_covered():
     """A new plotting method has to say here how it appears in a legend."""
-    settings = "set axis legend twinx twiny inset_axes"
+    settings = "set axis legend twinx twiny inset_axes secondary_xaxis secondary_yaxis"
     marks = {n for n in vars(pp.Axes) if not n.startswith("_") and not n.startswith("get_")}
     marks = {n for n in marks if callable(getattr(pp.Axes, n))}
     assert marks == {*KEYS, *NO_LABEL.split(), *settings.split()} & marks

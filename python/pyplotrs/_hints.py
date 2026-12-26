@@ -114,8 +114,6 @@ AXES = {
     "cohere": f"{_COMPUTE} line()",
     "magnitude_spectrum": f"{_COMPUTE} line()",
     "specgram": f"{_COMPUTE} imshow()",
-    "secondary_xaxis": "use twiny()",
-    "secondary_yaxis": "use twinx()",
     "label_outer": "leave out the labels of the inner axes",
     "sharex": "use pp.subplots(sharex=True)",
     "sharey": "use pp.subplots(sharey=True)",

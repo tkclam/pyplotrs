@@ -133,6 +133,7 @@ Every entry on the right runs as written, given an `ax`, or a 3D `ax3`, and your
 | `ax.margins(0)` | `ax.set(margin=0)` |
 | `ax.invert_yaxis()` | `ax.set(yinverted=True)` |
 | `ax.set_aspect("equal")` | `ax.set(aspect="equal")` |
+| `ax.secondary_xaxis("top", functions=(f, f_inverse))` | `ax.secondary_xaxis(lambda v: v / 60)` |
 | `ax.axis("off")` | `ax.set(frame=False)` |
 | `ax.spines[["top", "right"]].set_visible(False)` | `pp.subplots(theme=pp.themes.default.replace(spines=("left", "bottom")))` |
 | `plt.rcParams["font.sans-serif"]` | `pp.set_theme(font_family=("Helvetica", "Arial"))` |

@@ -127,8 +127,19 @@ ax.bar(["walk", "groom", "rest"], [412, 23, 31])
 ax.set(ybreak=(40, 390))  # a list of pairs makes several breaks
 ```
 
-Other axes features: `ax.legend(loc="best", ncols=2)`, `ax.twinx()`,
-`ax.twiny()`, `ax.inset_axes((x, y, w, h))`, and `ax.set(frame=False)`.
+A secondary axis shows the same axis in another unit, given a factor or the function
+that converts one into the other:
+
+```python
+ax.set(xlabel="frame", ylabel="temperature (°C)")
+ax.secondary_xaxis(1 / 30, label="time (s)")
+ax.secondary_yaxis(lambda c: c + 273.15, label="temperature (K)")
+```
+
+For other data on the same plot, use `ax.twinx()` or `ax.twiny()`.
+
+Other axes features: `ax.legend(loc="best", ncols=2)`,
+`ax.inset_axes((x, y, w, h))`, and `ax.set(frame=False)`.
 For panel letters, use `ax.set(letter="a")`: they line up with those of the other
 panels.
 

@@ -62,6 +62,7 @@ from .artists import (
     stars,
 )
 from .colors import RGBA, ColorLike, is_number_color, with_alpha
+from .secondary import SecondaryAxis
 from .text import Label, as_label, plain
 from .theme import Theme
 from .theme import default as DEFAULT
@@ -362,6 +363,7 @@ class Axes(AxesBase):
         self.yaxis = Axis(max_ticks=6)
         self._xside, self._yside = Side(), Side()
         self._twins: list[tuple[Axes, str]] = []
+        self._secondary: list[SecondaryAxis] = []
         self._insets: list[tuple[Axes, tuple[float, float, float, float]]] = []
         self._frame_on = True
         self._grid: bool | None = None
@@ -2433,6 +2435,33 @@ class Axes(AxesBase):
     def twiny(self) -> Axes:
         """A second x axis on top, sharing this axes' y axis."""
         return self._twin("y")
+
+    def _secondary_axis(self, which: str, convert: Any, label: Label | None) -> SecondaryAxis:
+        out = SecondaryAxis(self, which, convert, label)
+        (self._host or self)._secondary.append(out)
+        return out
+
+    def secondary_xaxis(
+        self, convert: float | Callable[[float], float], *, label: Label | None = None
+    ) -> SecondaryAxis:
+        """The x axis once more on top, in another unit. ``convert`` is the function
+        that turns a value of the x axis into the one to show there, or a factor::
+
+            ax.secondary_xaxis(1 / 30, label="time (s)")  # frames at 30 Hz
+            ax.secondary_xaxis(lambda nm: 1239.8 / nm, label="photon energy (eV)")
+
+        It must rise or fall all along the axis; where it does not, or has no value,
+        there are no ticks. On a date axis it is given days since 1970. The result has
+        a ``set`` method for the ``label`` and the ticks.
+        """
+        return self._secondary_axis("x", convert, label)
+
+    def secondary_yaxis(
+        self, convert: float | Callable[[float], float], *, label: Label | None = None
+    ) -> SecondaryAxis:
+        """The y axis once more on the right, in another unit; ``convert`` and
+        ``label`` are as in `secondary_xaxis`. For data of its own, use `twinx`."""
+        return self._secondary_axis("y", convert, label)
 
     def inset_axes(self, bounds: tuple[float, float, float, float]) -> Axes:
         """A small axes inside this one; ``bounds`` is ``(x, y, width, height)``

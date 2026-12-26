@@ -73,6 +73,10 @@ ax.set(xlable="x")  # error
 ax.legend("upper left", ncols=2)
 ax.legend("top left")  # error
 
+ax.secondary_xaxis(1 / 30, label="time (s)").set(ticks=[0, 1], minor=2)
+ax.secondary_yaxis(lambda v: v + 273.15)
+ax.secondary_yaxis("log")  # error
+
 # Colorbars.
 image = ax.imshow(np.eye(3))
 fig.colorbar(image, ticks=x, formatter="{x:.2f}")
