@@ -3,8 +3,12 @@
 
 use crate::bidi;
 use crate::fonts::LazyFont;
-use crate::scene::{FontData, GlyphRun, PositionedGlyph};
+use crate::scene::{FontData, GlyphRun, PositionedGlyph, TextNode};
+use kurbo::{BezPath, Point, Vec2};
 use rustybuzz::{Direction, Face, UnicodeBuffer};
+use skrifa::instance::Size as GlyphSize;
+use skrifa::outline::OutlinePen;
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -309,6 +313,57 @@ pub fn font_vmetrics(font: &FontData, size: f32) -> VMetrics {
         underline_thickness: raw.underline_thickness * scale,
         strikeout_offset: -raw.strikeout_position * scale,
         strikeout_thickness: raw.strikeout_thickness * scale,
+    }
+}
+
+/// The outlines of all glyphs of `text` as one path, for drawing around them.
+pub fn text_outline(text: &TextNode) -> BezPath {
+    let mut out = BezPath::new();
+    for run in &text.runs {
+        let font = FontRef::from_index(&run.font.data, run.font.index).expect("invalid font data");
+        let outlines = font.outline_glyphs();
+        let size = GlyphSize::new(run.size);
+        for glyph in &run.glyphs {
+            if let Some(outline) = outlines.get(GlyphId::from(glyph.glyph_id)) {
+                let mut pen = PathPen {
+                    at: text.origin.to_vec2() + Vec2::new(glyph.x.into(), glyph.y.into()),
+                    path: &mut out,
+                };
+                let _ = outline.draw(size, &mut pen);
+            }
+        }
+    }
+    out
+}
+
+/// Collects a glyph, whose y runs up, as a path around `at`.
+struct PathPen<'a> {
+    at: Vec2,
+    path: &'a mut BezPath,
+}
+
+impl PathPen<'_> {
+    fn on_page(&self, x: f32, y: f32) -> Point {
+        Point::new(f64::from(x), -f64::from(y)) + self.at
+    }
+}
+
+impl OutlinePen for PathPen<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.path.move_to(self.on_page(x, y));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.path.line_to(self.on_page(x, y));
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.path.quad_to(self.on_page(cx, cy), self.on_page(x, y));
+    }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        let (a, b) = (self.on_page(ax, ay), self.on_page(bx, by));
+        self.path.curve_to(a, b, self.on_page(x, y));
+    }
+    fn close(&mut self) {
+        self.path.close_path();
     }
 }
 

@@ -19,6 +19,7 @@ use crate::kernels::ColorMapper;
 use crate::scene::{
     ClipPath, Color, FillRule, Group, LineCap, LineJoin, MarkerNode, Node, PathNode, Scene, Stroke,
 };
+use crate::text::text_outline;
 
 /// A scene under construction, with a stack of open groups.
 #[derive(Clone)]
@@ -56,12 +57,14 @@ impl SceneBuilder {
         transform: Affine,
         clip: Option<ClipPath>,
         opacity: f32,
+        raster: bool,
     ) {
         self.stack.push(Group {
             name,
             transform,
             clip,
             opacity,
+            raster,
             children: Vec::new(),
         });
     }
@@ -349,7 +352,8 @@ fn layered(out: &mut SceneBuilder, parts: Vec<(Color, BezPath)>, stroke: &Stroke
     let alpha = parts.iter().map(|(c, _)| c.a).max().unwrap_or(0);
     let grouped = parts.len() > 1 && (1..255).contains(&alpha);
     if grouped {
-        out.begin_group(None, Affine::IDENTITY, None, f32::from(alpha) / 255.0);
+        let opacity = f32::from(alpha) / 255.0;
+        out.begin_group(None, Affine::IDENTITY, None, opacity, false);
     }
     for (mut color, geometry) in parts {
         if grouped {
@@ -606,6 +610,41 @@ pub fn polygons(
             closed(out, pts, tf, paint.for_item(fills, k, sealed));
         }
         start = end;
+    }
+}
+
+/// A band of `color` around the letters and lines of a text, `width` points to each
+/// side of them, to set it off from what is behind.
+pub fn halo(out: &mut SceneBuilder, text: &[Node], color: Color, width: f64) {
+    let around = |line: f64| {
+        Some(Stroke {
+            cap: LineCap::Round,
+            join: LineJoin::Round,
+            ..Stroke::new(color, line + 2.0 * width)
+        })
+    };
+    let mut whole = BezPath::new();
+    for node in text {
+        match node {
+            Node::Text(t) => whole.extend(text_outline(t)),
+            Node::Path(p) => {
+                // The bar of a fraction or the sign of a root.
+                let line = p.stroke.as_ref().map_or(0.0, |s| s.width);
+                out.push(PathNode {
+                    fill: p.fill.map(|_| color),
+                    stroke: around(line),
+                    ..p.clone()
+                });
+            }
+            _ => {}
+        }
+    }
+    if !whole.elements().is_empty() {
+        out.push(PathNode {
+            fill: Some(color),
+            stroke: around(0.0),
+            ..PathNode::new(whole)
+        });
     }
 }
 

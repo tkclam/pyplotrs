@@ -13,6 +13,8 @@ Derive variants with ``replace``::
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, get_args, get_origin, get_type_hints
 
@@ -23,7 +25,7 @@ from .colormaps import get as get_colormap
 from .colormaps import palette as _palette
 from .colors import RGBA, ColorLike, contrast, over, to_rgba
 
-__all__ = ["Theme", "dark", "default", "get_theme", "grayscale", "set_theme"]
+__all__ = ["Theme", "dark", "default", "get_theme", "grayscale", "set_theme", "theme_context"]
 
 # Okabe & Ito (2008): distinguishable under the common color-vision deficiencies.
 # Yellow comes last: a yellow line is faint on white, and any darker yellow is
@@ -221,6 +223,22 @@ def set_theme(theme: Theme | str | None = None, **changes: Any) -> Theme:
     base = default if theme is None and not changes else resolve(theme)
     _current = base.replace(**changes) if changes else base
     return _current
+
+
+@contextmanager
+def theme_context(theme: Theme | str | None = None, **changes: Any) -> Iterator[Theme]:
+    """Like `set_theme`, but only for the figures made in a ``with`` block::
+
+    with pp.theme_context("dark", line_width=2):
+        fig, ax = pp.subplots()
+    """
+    global _current
+    before = _current
+    _current = resolve(theme).replace(**changes)
+    try:
+        yield _current
+    finally:
+        _current = before
 
 
 def get_theme() -> Theme:

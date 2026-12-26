@@ -221,7 +221,7 @@ MODULE = {
     "subplots_adjust": FIGURE["subplots_adjust"],
     "rcParams": "use pp.set_theme(font_family=..., line_width=...)",
     "rc": "use pp.set_theme(font_family=..., line_width=...)",
-    "rc_context": "use pp.subplots(theme=...)",
+    "rc_context": "use pp.theme_context(line_width=...)",
     "rcdefaults": "use pp.set_theme()",
     "style": "use pp.set_theme('dark') or pp.subplots(theme='dark')",
     "cycler": "use pp.set_theme(palette=[...])",
@@ -302,6 +302,8 @@ OPTIONS: dict[str, tuple[str, ...]] = {
 
 #: Options with no counterpart by another name.
 NOTES = {
+    "rasterized": "set it on the mark, mark.rasterized = True",
+    "path_effects": "Axes.text(x, y, text, halo='w') draws a band around the letters",
     "fmt": "use linestyle=, marker= and color= instead of a format string",
     "cax": "Figure.colorbar(mark, ax=[...]) puts it beside those axes",
     "bbox_inches": "the page is saved whole; choose its size with pp.subplots(figsize=...)",

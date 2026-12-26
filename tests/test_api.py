@@ -221,7 +221,7 @@ def test_figures_check_their_options():
         lambda: fig.colorbar(points, shrink=0): "shrink must be more than 0",
         lambda: fig.colorbar(points, formatter="%d"): "a place for the number",
         lambda: fig.legend("left"): "loc must be 'right' or 'bottom'",
-        lambda: fig.to_bytes("jpg"): "format must be 'png', 'pdf', 'svg' or 'html'",
+        lambda: fig.to_bytes("jpg"): "format must be 'png', 'pdf', 'svg', 'tiff' or 'html'",
         lambda: fig.to_bytes(dpi=0): "dpi must be more than 0",
         lambda: pp.set_theme(title_weight="heavy"): "title_weight must be 'normal' or 'bold'",
         lambda: pp.set_theme(line_width=-1): "line_width must be 0 or more",
@@ -346,7 +346,8 @@ def test_every_hint_names_what_exists(owner, name, hint):
         if not any(p.kind is p.VAR_POSITIONAL for p in params.values()):
             assert len(call.args) <= len(args), hint
         for k in call.keywords:
-            known = pp.Theme.__dataclass_fields__ if path == "pp.set_theme" else params
+            themes = path in ("pp.set_theme", "pp.theme_context")
+            known = pp.Theme.__dataclass_fields__ if themes else params
             assert k.arg in known, hint
     for attribute in re.findall(r"attribute (\w+)|are in (\w+)", hint):
         obj = {pp.Axes: pp.subplots()[1], pp.Figure: pp.figure()}.get(owner)

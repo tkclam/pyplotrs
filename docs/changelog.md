@@ -15,6 +15,11 @@ and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
 - `scatter` takes a `size` or a `color` for each marker, on 2D and 3D axes.
 - `scatter(x, y, z, c=values)` and `line(x, y, z, c=values)` color 3D points, or a
   3D path along its length, and `ax.set(aspect="equal")` draws 3D space to scale.
+- `fig.save` writes TIFF files, and to open files and buffers with `format=`.
+- `mark.rasterized = True` holds a mark as pixels in PDF and SVG files, which keeps those
+  with very many points small.
+- `text(..., halo="w")` and `annotate` set the letters off from an image.
+- `with pp.theme_context("dark"):` sets the theme for a few figures.
 - `ax.swarmplot(groups)` draws every value as a point, beside the ones it would cover.
 - `contour(..., labels=True)` writes the levels into the lines.
 - `ax.inset_axes(bounds, zoom=True)` shows which part of the plot an inset magnifies.

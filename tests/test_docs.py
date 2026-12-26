@@ -1,6 +1,7 @@
 """The documentation: every example runs, and the reference covers every public name."""
 
 import inspect
+import io
 import pathlib
 import pkgutil
 import re
@@ -33,7 +34,7 @@ def namespace() -> dict:
         "x": x, "y": 2 + np.sin(x), "t": x, "v": np.cos(x), "e": [0.1, 0.2, 0.3],
         "z": z, "X": X, "Y": Y, "Z": z, "im": ax.imshow(z), "a": a, "b": b,
         "control": a, "drug_a": b, "drug_b": c, "names": ["a", "b", "c"], "h": [1, 2, 3],
-        "theta": x, "r": x, "headings": x, "anomaly": z - 0.5, "f": lambda i: fig,
+        "theta": x, "r": x, "headings": x, "buffer": io.BytesIO(), "anomaly": z - 0.5, "f": lambda i: fig,
         "labels": rng.integers(0, 3, (6, 8)), "n": 3,
     }  # fmt: skip
 

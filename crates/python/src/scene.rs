@@ -541,8 +541,10 @@ impl Scene {
     // -- text --------------------------------------------------------------
 
     /// Draw `s` (which may contain `$...$` math) with its left end at `x` and
-    /// its baseline at `y`.
-    #[pyo3(signature = (x, y, s, size, color, *, bold=false, italic=false))]
+    /// its baseline at `y`. `halo` draws a band of a color and a width around the
+    /// letters first, and with `letters=false` only that.
+    #[pyo3(signature = (x, y, s, size, color, *, bold=false, italic=false, halo=None,
+                        letters=true))]
     #[allow(clippy::too_many_arguments)]
     fn text(
         &mut self,
@@ -553,6 +555,8 @@ impl Scene {
         color: Rgba,
         bold: bool,
         italic: bool,
+        halo: Option<(Rgba, f64)>,
+        letters: bool,
     ) -> PyResult<()> {
         let size = crate::convert::size("font size", size)?;
         rect("text position", (x, y, 0.0, 0.0))?;
@@ -566,8 +570,18 @@ impl Scene {
             crate::convert::color(color),
         )
         .map_err(value_err)?;
-        for node in nodes {
-            self.builder.push(node);
+        if let Some((color, width)) = halo {
+            draw::halo(
+                &mut self.builder,
+                &nodes,
+                crate::convert::color(color),
+                width,
+            );
+        }
+        if letters {
+            for node in nodes {
+                self.builder.push(node);
+            }
         }
         Ok(())
     }
@@ -670,9 +684,10 @@ impl Scene {
 
     /// Open a group with an affine `(a, b, c, d, e, f)` transform, an optional
     /// clip (`clip=(x, y, w, h)`, `clip_circle=(cx, cy, r)` or a polygon
-    /// `clip_path=(xs, ys)`) and opacity. `name` says what it holds.
+    /// `clip_path=(xs, ys)`) and opacity. `name` says what it holds, and with
+    /// `raster` PDF and SVG files hold it as pixels.
     #[pyo3(signature = (transform=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0), *, clip=None, clip_circle=None,
-                        clip_path=None, opacity=1.0, name=None))]
+                        clip_path=None, opacity=1.0, name=None, raster=false))]
     #[allow(clippy::too_many_arguments)]
     fn begin_group(
         &mut self,
@@ -682,6 +697,7 @@ impl Scene {
         clip_path: Option<(F64s, F64s)>,
         opacity: f32,
         name: Option<String>,
+        raster: bool,
     ) -> PyResult<()> {
         let (a, b, c, d, e, f) = transform;
         let transform = Affine::new([a, b, c, d, e, f]);
@@ -699,7 +715,8 @@ impl Scene {
             (None, None, Some(r)) => Some(ir::ClipPath::rect(rect("clip", r)?)),
             (None, None, None) => None,
         };
-        self.builder.begin_group(name, transform, clip, opacity);
+        self.builder
+            .begin_group(name, transform, clip, opacity, raster);
         Ok(())
     }
 
@@ -720,7 +737,9 @@ impl Scene {
         alt: Option<&str>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = py
-            .detach(|| self.with_scene(|s| pdf::render_pdf(s, title, alt, dpi)))
+            .detach(|| {
+                self.with_scene(|s| pdf::render_pdf(&*render::flatten(s, dpi)?, title, alt, dpi))
+            })
             .map_err(value_err)?;
         Ok(PyBytes::new(py, &bytes))
     }
@@ -728,8 +747,33 @@ impl Scene {
     /// SVG document text. `dpi` sets the resolution of embedded images; `title`
     /// and `alt` become the document's title and description.
     #[pyo3(signature = (*, dpi=VECTOR_IMAGE_PPI, title=None, alt=None))]
-    fn to_svg(&self, py: Python<'_>, dpi: f64, title: Option<&str>, alt: Option<&str>) -> String {
-        py.detach(|| self.with_scene(|s| svg::render_svg(s, title, alt, dpi)))
+    fn to_svg(
+        &self,
+        py: Python<'_>,
+        dpi: f64,
+        title: Option<&str>,
+        alt: Option<&str>,
+    ) -> PyResult<String> {
+        py.detach(|| {
+            self.with_scene(|s| Ok(svg::render_svg(&*render::flatten(s, dpi)?, title, alt, dpi)))
+        })
+        .map_err(|e: String| value_err(e))
+    }
+
+    /// TIFF bytes at `dpi`, compressed without loss, with the options of `to_png`.
+    #[pyo3(signature = (*, dpi=300.0, transparent=false, title=None, alt=None))]
+    fn to_tiff<'py>(
+        &self,
+        py: Python<'py>,
+        dpi: f64,
+        transparent: bool,
+        title: Option<&str>,
+        alt: Option<&str>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = py
+            .detach(|| self.with_scene(|s| raster::render_tiff(s, dpi, transparent, title, alt)))
+            .map_err(value_err)?;
+        Ok(PyBytes::new(py, &bytes))
     }
 
     /// PNG bytes at `dpi`; white background unless `transparent`. `title` and

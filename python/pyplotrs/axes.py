@@ -2233,6 +2233,8 @@ class Axes(AxesBase):
         ha: HAlign = "left",
         va: VAlign = "baseline",
         rotation: float = 0.0,
+        halo: Color = None,
+        halowidth: float = 1.5,
         alpha: float = 1.0,
         coords: Literal["data", "axes"] = "data",
         zorder: float = 2.0,
@@ -2243,7 +2245,8 @@ class Axes(AxesBase):
         points, ``weight`` ``"normal"`` or ``"bold"``, and ``style`` ``"normal"`` or
         ``"italic"``. ``ha`` (``"left"``, ``"center"``, ``"right"``) and ``va`` (``"baseline"``,
         ``"bottom"``, ``"center"``, ``"top"``) say which part of the text is at the point.
-        ``rotation`` is in degrees, counter-clockwise.
+        ``rotation`` is in degrees, counter-clockwise. ``halo`` is the color of a band
+        ``halowidth`` points wide around the letters, which sets them off from an image.
 
         For ``color``, ``alpha`` and ``zorder``, see `Axes`.
         """
@@ -2260,6 +2263,8 @@ class Axes(AxesBase):
                 va,
                 rotation,
                 coords,
+                halo=None if halo is None else self.theme.color(halo),
+                halowidth=halowidth,
             ),
             None,
             zorder,
@@ -2277,13 +2282,16 @@ class Axes(AxesBase):
         color: Color = None,
         ha: HAlign = "center",
         va: VAlign = "center",
+        halo: Color = None,
+        halowidth: float = 1.5,
         alpha: float = 1.0,
         zorder: float = 2.0,
     ) -> Annotation:
         """Text at ``xytext`` with an arrow pointing at ``xy`` (both data coordinates).
 
         Without ``xytext`` the text ``s`` sits at ``xy`` itself, and ``arrow=False``
-        leaves the arrow out. ``fontsize``, ``ha`` and ``va`` are those of `text`.
+        leaves the arrow out. ``fontsize``, ``ha``, ``va``, ``halo`` and
+        ``halowidth`` are those of `text`.
 
         For ``color``, ``alpha`` and ``zorder``, see `Axes`.
         """
@@ -2297,6 +2305,8 @@ class Axes(AxesBase):
             va=va,
             target=target,
             arrow=arrow and xytext is not None,
+            halo=None if halo is None else self.theme.color(halo),
+            halowidth=halowidth,
         )
         return self._add(art, None, zorder, alpha)
 

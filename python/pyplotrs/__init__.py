@@ -24,7 +24,7 @@ from .axes import Axes
 from .colormaps import Colormap
 from .figure import Figure, figure, subplot_mosaic, subplots
 from .text import Span, bold, italic, mark, plain, rich, strike, underline
-from .theme import Theme, get_theme, set_theme
+from .theme import Theme, get_theme, set_theme, theme_context
 
 __all__ = [
     "Animation",
@@ -52,6 +52,7 @@ __all__ = [
     "strike",
     "subplot_mosaic",
     "subplots",
+    "theme_context",
     "themes",
     "ticker",
     "underline",

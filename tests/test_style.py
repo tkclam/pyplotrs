@@ -193,3 +193,19 @@ def test_a_palette_can_be_named():
     assert theme.palette == pp.colormaps.palette("tab10")
     with pytest.raises(ValueError, match="unknown palette 'red'"):
         pp.themes.default.replace(palette="red")
+
+
+def test_a_theme_for_a_few_figures():
+    before = pp.get_theme()
+    with pp.theme_context("dark", line_width=3) as theme:
+        inside = pp.figure().theme
+        with pp.theme_context(line_width=5):
+            assert (pp.get_theme().line_width, pp.get_theme().palette) == (5, theme.palette)
+        assert pp.get_theme() is theme
+    assert inside is theme and inside.line_width == 3
+    assert pp.get_theme() is before
+    with pytest.raises(KeyError), pp.theme_context("grayscale"):
+        raise KeyError
+    assert pp.get_theme() is before
+    with pytest.raises(ValueError, match="unknown theme"), pp.theme_context("drak"):
+        pass

@@ -944,7 +944,9 @@ class Axes3D(AxesBase):
         since = canvas.scene.count()  # what the legend must keep clear of
         marks = sorted(self._artists, key=lambda a: a.zorder)
         parts = [part for m in marks for part in _pieces(m, self._box())]  # type: ignore[arg-type]
-        canvas.scene.solids(parts, self.elev, self.azim, frame)
+        # The marks hide parts of each other, so one alone cannot be pixels.
+        with canvas.group(raster=any(m.rasterized for m in marks)):
+            canvas.scene.solids(parts, self.elev, self.azim, frame)
 
         for t in letters:
             left, top, wide, high = t.box

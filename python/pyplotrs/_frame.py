@@ -1236,7 +1236,7 @@ def part_name(a: Artist) -> str:
 
 def _draw_artist(canvas: Canvas, a: Artist, view: View) -> None:
     # Not `Canvas.group`: there can be thousands of these.
-    canvas.scene.begin_group(name=part_name(a))
+    canvas.scene.begin_group(name=part_name(a), raster=a.rasterized)
     a.draw(canvas, view)
     canvas.scene.end_group()
 

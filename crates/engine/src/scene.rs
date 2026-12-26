@@ -330,6 +330,9 @@ pub struct Group {
     pub transform: Affine,
     pub clip: Option<ClipPath>,
     pub opacity: f32,
+    /// Whether vector formats hold it as pixels, as they do for marks of very many
+    /// points.
+    pub raster: bool,
     pub children: Vec<Node>,
 }
 
@@ -340,6 +343,7 @@ impl Default for Group {
             transform: Affine::IDENTITY,
             clip: None,
             opacity: 1.0,
+            raster: false,
             children: Vec::new(),
         }
     }

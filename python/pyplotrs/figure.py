@@ -19,7 +19,7 @@ import os
 import textwrap
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload
+from typing import IO, TYPE_CHECKING, Any, Literal, TypedDict, Unpack, get_args, overload
 
 from . import _check, _data, _frame, _hints, _legend
 from ._canvas import Canvas
@@ -43,6 +43,7 @@ HSPACE = 14.0
 TIGHT = 8.0  # the same, where a shared axis has no labels in between
 SUPTITLE_GAP = 6.0
 LEGEND_GAP = 10.0
+Format = Literal["png", "pdf", "svg", "tiff", "html"]
 MIN_PLOT = 10.0  # no plot is drawn smaller than this, whatever the page
 SMALL_PLOT = 40.0  # the smallest plot worth suggesting
 INLINE_DPI = 192.0  # in notebooks: twice the 96 pixels per inch of a web page
@@ -717,7 +718,7 @@ class Figure(_hints.Strict):
 
     def to_bytes(
         self,
-        format: Literal["png", "pdf", "svg", "html"] = "png",
+        format: Format = "png",
         *,
         dpi: float | None = None,
         transparent: bool = False,
@@ -727,11 +728,11 @@ class Figure(_hints.Strict):
     ) -> bytes:
         """The figure as a file's bytes. See `save`.
 
-        ``format`` is ``"png"``, ``"pdf"``, ``"svg"`` or ``"html"``. ``dpi``, ``transparent``,
+        ``format`` is ``"png"``, ``"pdf"``, ``"svg"``, ``"tiff"`` or ``"html"``. ``dpi``, ``transparent``,
         ``tagged``, ``title`` and ``alt`` are those of `save`.
         """
         dpi = _check.positive("dpi", self.theme.dpi if dpi is None else dpi)
-        _check.choice("format", format, ("png", "pdf", "svg", "html"))
+        _check.choice("format", format, get_args(Format))
         if format == "html":
             return self._html(title, alt, transparent, dpi).encode()
         if any(not isinstance(ax, AxesBase) for ax in self.axes):
@@ -739,6 +740,8 @@ class Figure(_hints.Strict):
         scene = self._render(transparent).scene
         if format == "png":
             return scene.to_png(dpi=dpi, transparent=transparent, title=title, alt=alt)
+        if format == "tiff":
+            return scene.to_tiff(dpi=dpi, transparent=transparent, title=title, alt=alt)
         if format == "pdf":
             auto_title, auto_alt = self._description()
             if tagged or alt:  # accessible files need both
@@ -748,19 +751,23 @@ class Figure(_hints.Strict):
 
     def save(
         self,
-        path: str | os.PathLike[str],
+        path: str | os.PathLike[str] | IO[bytes],
         *,
+        format: Format | None = None,
         dpi: float | None = None,
         transparent: bool = False,
         tagged: bool = False,
         title: str | None = None,
         alt: str | None = None,
     ) -> None:
-        """Save to ``path``; the extension picks the format.
+        """Save to ``path``; the extension picks the format, unless ``format`` does, as
+        it has to if ``path`` is an open file or a buffer.
 
         * ``.pdf``: vector, with real (selectable, editable) embedded text.
         * ``.svg``: vector, with real text and embedded fonts.
         * ``.png``: raster at ``dpi``.
+        * ``.tif`` or ``.tiff``: the same, compressed without loss, for journals that ask
+          for it.
         * ``.html``: a self-contained page; interactive for 3D figures.
 
         ``dpi`` also sets the resolution of images embedded in vector output.
@@ -771,16 +778,28 @@ class Figure(_hints.Strict):
         makes the file accessible to screen readers; ``tagged=True`` alone
         describes the figure by its labels.
         """
-        ext = os.path.splitext(os.fspath(path))[1].lower().lstrip(".")
-        fmt = {"htm": "html"}.get(ext, ext)
-        if fmt not in ("png", "pdf", "svg", "html"):
-            raise ValueError(
-                f"cannot tell the format of {os.fspath(path)!r}; use .pdf, .svg, .png or .html"
-            )
+        stream = None if isinstance(path, (str, os.PathLike)) else path
+        if format is None:
+            if stream is not None:
+                raise ValueError("save() to an open file needs format=, such as format='pdf'")
+            ext = os.path.splitext(os.fspath(path))[1].lower().lstrip(".")  # type: ignore[arg-type]
+            known: Any = {"htm": "html", "tif": "tiff"}.get(ext, ext)
+            if known not in get_args(Format):
+                raise ValueError(
+                    f"cannot tell the format of {os.fspath(path)!r}; "  # type: ignore[arg-type]
+                    "use .pdf, .svg, .png, .tiff or .html"
+                )
+            format = known
+        elif stream is not None and not hasattr(stream, "write"):
+            raise TypeError(f"save() takes a path or an open file, got {type(path).__name__}")
+        assert format is not None
         data = self.to_bytes(
-            fmt, dpi=dpi, transparent=transparent, tagged=tagged, title=title, alt=alt
-        )  # type: ignore[arg-type]
-        with open(path, "wb") as f:
+            format, dpi=dpi, transparent=transparent, tagged=tagged, title=title, alt=alt
+        )
+        if stream is not None:
+            stream.write(data)
+            return
+        with open(path, "wb") as f:  # type: ignore[arg-type]
             f.write(data)
 
     def _html(self, title: str | None, alt: str | None, transparent: bool, dpi: float) -> str:

@@ -100,6 +100,9 @@ Every entry on the right runs as written, given an `ax`, or a 3D `ax3`, and your
 | `fig.colorbar(im, ax=ax, label="mV")` | `fig.colorbar(im, label="mV")` |
 | `fig.colorbar(im, ax=axs, extend="max")` | `fig.colorbar(im, ax=axs, extend="max")`; by default the ends show by themselves whether there are values beyond |
 | `fig.savefig("f.png", dpi=300)` | `fig.save("f.png", dpi=300)` |
+| `fig.savefig(buffer, format="pdf")` | `fig.save(buffer, format="pdf")` |
+| `ax.scatter(x, y, rasterized=True)` | `ax.scatter(x, y).rasterized = True` |
+| `ax.text(1, 2, "a", path_effects=[withStroke(...)])` | `ax.text(1, 2, "a", halo="w")` |
 | `fig.tight_layout()` | not needed |
 | `plt.show()` | not needed in a notebook; elsewhere, save and open the file |
 
@@ -143,6 +146,7 @@ Every entry on the right runs as written, given an `ax`, or a 3D `ax3`, and your
 | `ax.axis("off")` | `ax.set(frame=False)` |
 | `ax.spines[["top", "right"]].set_visible(False)` | `pp.subplots(theme=pp.themes.default.replace(spines=("left", "bottom")))` |
 | `plt.rcParams["font.sans-serif"]` | `pp.set_theme(font_family=("Helvetica", "Arial"))` |
+| `with plt.style.context("dark_background"):` | `with pp.theme_context("dark"): fig, ax = pp.subplots()` |
 | `plt.rcParams["mathtext.fontset"] = "stix"` | `pp.set_theme(math_fontset="stix")` |
 
 ### Polar axes

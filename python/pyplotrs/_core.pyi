@@ -229,6 +229,8 @@ class Scene:
         *,
         bold: bool = False,
         italic: bool = False,
+        halo: tuple[_RGBA, float] | None = None,
+        letters: bool = True,
     ) -> None: ...
     def measure(
         self, s: str, size: float, *, bold: bool = False, italic: bool = False
@@ -255,6 +257,7 @@ class Scene:
         clip_path: tuple[_Floats, _Floats] | None = None,
         opacity: float = 1.0,
         name: str | None = None,
+        raster: bool = False,
     ) -> None: ...
     def end_group(self) -> None: ...
     def to_pdf(
@@ -267,6 +270,14 @@ class Scene:
     def to_svg(
         self, *, dpi: float = 200.0, title: str | None = None, alt: str | None = None
     ) -> str: ...
+    def to_tiff(
+        self,
+        *,
+        dpi: float = 300.0,
+        transparent: bool = False,
+        title: str | None = None,
+        alt: str | None = None,
+    ) -> bytes: ...
     def to_png(
         self,
         *,

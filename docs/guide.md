@@ -208,6 +208,9 @@ Contours take a `norm`, or `vmin` and `vmax`, to color each level by its value:
 `x` and `y` may be unevenly spaced, or 2D for a curvilinear grid. For
 `pcolormesh` they are the centers of the cells or their edges, one more.
 
+On an image, `ax.text(x, y, "soma", color="k", halo="w")` sets the letters off from what
+is behind them.
+
 ## Scale bars and significance brackets
 
 Scale bars stand in for axes on traces and images:
@@ -254,6 +257,9 @@ one per figure, or set the default:
 ```python
 fig, ax = pp.subplots(theme="dark")
 pp.set_theme(font_family=("Helvetica", "Arial"), tick_direction="in")
+
+with pp.theme_context("dark"):  # only for the figures made here
+    fig, ax = pp.subplots()
 mine = pp.themes.default.replace(grid=True, title_weight="bold")
 ```
 
@@ -274,6 +280,7 @@ when none of yours is installed; `theme.resolved_font` tells which one is used.
 | `.pdf` | vector; real embedded text |
 | `.svg` | vector; real text and embedded fonts; parts are named for editing |
 | `.png` | raster at `dpi` (default 200) |
+| `.tiff` | the same for journals that ask for it, compressed without loss |
 | `.html` | self-contained page; interactive for 3D figures |
 
 `title=` and `alt=` describe the figure to screen readers in every format. With
@@ -282,11 +289,20 @@ when none of yours is installed; `theme.resolved_font` tells which one is used.
 
 `dpi` also sets the resolution of images inside vector files, and
 `transparent=True` drops the background. `fig.to_bytes("png")` returns the
-data instead of writing a file. In a notebook a figure displays itself;
+data instead of writing a file, and `fig.save(buffer, format="png")` writes to an
+open file or a buffer. In a notebook a figure displays itself;
 [in a script](recipes.md#look-at-a-figure-without-a-notebook), save it and open
 the file.
 
 ## Large data
+
+A scatter plot of very many points makes a large PDF or SVG file that opens slowly.
+Hold just that mark as pixels, and all else stays sharp:
+
+```python
+ax.scatter(x, y, size=2).rasterized = True
+fig.save("many.pdf", dpi=300)  # the resolution of the pixels
+```
 
 Lines with millions of points save quickly in every format, because points that
 would not change the drawing are left out (`simplify=False` keeps them all). A

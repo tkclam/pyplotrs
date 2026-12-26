@@ -1,5 +1,6 @@
 """Files: structure of each format, and that all formats show the same picture."""
 
+import io
 import math
 import re
 import shutil
@@ -322,3 +323,153 @@ def test_a_dark_page_reaches_every_format():
     code = "#{:02x}{:02x}{:02x}".format(*dark)
     assert code in fig.to_bytes("svg").decode() and code in fig.to_bytes("html").decode()
     assert frame(ax)[0] > 0
+
+
+# -- TIFF, open files, and marks held as pixels --------------------------------------------------
+
+
+@pytest.mark.parametrize("transparent", [False, True])
+def test_tiff_has_the_pixels_of_the_png(transparent):
+    image = pytest.importorskip("PIL.Image")
+    fig = busy()
+    look = {"dpi": 150, "transparent": transparent, "alt": "waves and bars", "title": "Fig. 1"}
+    tiff = image.open(io.BytesIO(fig.to_bytes("tiff", **look)))
+    png = image.open(io.BytesIO(fig.to_bytes("png", **look)))
+    assert tiff.mode == ("RGBA" if transparent else "RGB")
+    assert tiff.tobytes() == png.convert(tiff.mode).tobytes()
+    assert tiff.info["dpi"] == (150, 150)
+    assert tiff.info["compression"] == "tiff_lzw"
+    assert (tiff.tag_v2[270], tiff.tag_v2[269]) == ("waves and bars", "Fig. 1")
+
+
+def test_the_directory_of_a_tiff_is_in_order():
+    data = busy().to_bytes("tiff", dpi=72, alt="a")
+    magic, at = struct.unpack("<4sI", data[:8])
+    assert magic == b"II*\0" and at % 2 == 0
+    (n,) = struct.unpack_from("<H", data, at)
+    tags = [struct.unpack_from("<H", data, at + 2 + 12 * i)[0] for i in range(n)]
+    assert tags == sorted(set(tags))
+    assert len(data) == at + 2 + 12 * n + 4
+
+
+@pytest.mark.parametrize("name", ["f.tif", "f.tiff", "f.TIFF"])
+def test_the_extension_of_a_tiff(tmp_path, name):
+    busy().save(tmp_path / name)
+    assert (tmp_path / name).read_bytes()[:4] == b"II*\0"
+
+
+@pytest.mark.parametrize("fmt", ["png", "pdf", "svg", "tiff", "html"])
+def test_figures_are_saved_to_open_files(tmp_path, fmt):
+    fig = busy()
+    buffer = io.BytesIO()
+    fig.save(buffer, format=fmt, dpi=72)
+    assert buffer.getvalue() == fig.to_bytes(fmt, dpi=72)
+    with open(tmp_path / "f", "wb") as f:
+        fig.save(f, format=fmt, dpi=72)
+    fig.save(tmp_path / "other.name", format=fmt, dpi=72)  # it goes before the extension
+    assert (tmp_path / "f").read_bytes() == (tmp_path / "other.name").read_bytes()
+
+
+def test_what_cannot_be_saved_to():
+    fig, _ = pp.subplots()
+    with pytest.raises(ValueError, match="needs format="):
+        fig.save(io.BytesIO())
+    with pytest.raises(TypeError, match="takes a path or an open file, got int"):
+        fig.save(3, format="png")
+    with pytest.raises(ValueError, match=r"use \.pdf, \.svg, \.png, \.tiff or \.html"):
+        fig.save("figure.docx")
+    with pytest.raises(ValueError, match="format must be"):
+        fig.save("figure.png", format="docx")
+
+
+def many(rasterized):
+    fig, ax = pp.subplots(figsize=(200, 160))
+    xs = [i % 97 for i in range(3000)]
+    marks = ax.scatter(xs, [i % 89 for i in range(3000)], color="r", size=3)
+    marks.rasterized = rasterized
+    ax.line([0, 96], [0, 88], color="b")
+    return fig
+
+
+def test_rasterized_marks_are_pixels_in_vector_files():
+    sharp, held = many(False), many(True)
+    assert held.to_bytes("png") == sharp.to_bytes("png")
+    blue = [s for s in shapes(held) if s.stroke == (0, 0, 255, 255)]
+    assert len(blue) == 1  # the rest stays as it is
+    assert not [s for s in shapes(held) if s.fill == RED]
+    (image,) = [s for s in shapes(held) if s.kind == "image"]
+    left, top, right, bottom = image.bounds
+    x0, y0 = page(held.axes[0], 0, 88)
+    x1, y1 = page(held.axes[0], 96, 0)
+    assert (left, top) == pytest.approx((x0 - 1.5, y0 - 1.5), abs=0.5)
+    assert (right, bottom) == pytest.approx((x1 + 1.5, y1 + 1.5), abs=0.5)
+    assert len(held.to_bytes("svg", dpi=72)) < len(sharp.to_bytes("svg")) / 2
+    small, large = (len(held.to_bytes("pdf", dpi=dpi)) for dpi in (72, 300))
+    assert small < large
+
+
+@pytest.mark.skipif(shutil.which("pdftocairo") is None, reason="needs pdftocairo")
+@pytest.mark.parametrize("dpi", [200, 288])
+def test_rasterized_marks_stay_in_place(tmp_path, dpi):
+    # Not with pdftoppm, which moves every image to whole pixels of its own.
+    def pixels(fig):
+        fig.save(tmp_path / "f.pdf", dpi=dpi)
+        subprocess.run(
+            ["pdftocairo", "-r", "144", "-png", "-singlefile", tmp_path / "f.pdf", tmp_path / "f"],
+            check=True,
+            capture_output=True,
+        )
+        return b"".join(map(bytes, decode_png((tmp_path / "f.png").read_bytes())[2]))
+
+    a, b = pixels(many(False)), pixels(many(True))
+    assert len(a) == len(b)
+    assert sum(abs(p - q) > 100 for p, q in zip(a, b, strict=True)) < 0.001 * len(a)
+
+
+def test_rasterized_marks_in_other_axes():
+    fig, axs = pp.subplots(1, 2, projection="polar")
+    for ax in axs:
+        ax.scatter([0, 1], [1, 2], color="r").rasterized = True
+        ax.bar([2], [1], color="r").rasterized = True
+    assert len([s for s in shapes(fig) if s.kind == "image"]) == 4
+    fig, ax = pp.subplots(projection="3d")
+    dots = ax.scatter([0, 1], [0, 1], [0, 1], color="r")
+    ax.surface([[0, 1]] * 2, [[0, 0], [1, 1]], [[0, 1], [1, 0]], color="b")
+    same = fig.to_bytes("png")
+    dots.rasterized = True  # the surface can hide it, so they are one image
+    assert len([s for s in shapes(fig) if s.kind == "image"]) == 1
+    assert fig.to_bytes("png") == same
+    fig, ax = pp.subplots()
+    ax.scatter([], []).rasterized = True  # nothing to hold
+    ax.scatter([5], [5]).rasterized = True
+    ax.set(xlim=(0, 1), ylim=(0, 1))
+    assert not [s for s in shapes(fig) if s.kind == "image"]
+
+
+# -- text over images ----------------------------------------------------------------------------
+
+
+def test_a_halo_goes_around_the_letters():
+    blue = (0, 0, 255, 255)
+
+    def ink(**options):
+        fig, ax = pp.subplots(figsize=(200, 160))
+        ax.text(0.5, 0.5, "soma $x^2$\n_two_", color="r", coords="axes", fontsize=30, **options)
+        _, _, rows = decode_png(fig.to_bytes("png", dpi=144))
+        at = [(x, y) for y, row in enumerate(rows) for x in range(len(row) // 4)]
+        return ({p for p in at if pixel(rows, *p) == c} for c in (RED, blue))
+
+    letters, none = ink()
+    same, near = ink(halo="b", halowidth=3)
+    assert not none and near
+    assert same == letters  # the halo covers no letter
+    wide = max(min(math.dist(p, q) for q in letters) for p in list(near)[::97])
+    assert 4 < wide < 9  # 3 points are 6 pixels
+
+
+def test_a_halo_fades_with_its_text():
+    fig, ax = pp.subplots()
+    text = ax.annotate("a", (0, 0), (1, 1), halo="b", alpha=0.5)
+    assert (0, 0, 255, 128) in {s.stroke for s in shapes(fig)}
+    text.halo = None
+    assert (0, 0, 255, 128) not in {s.stroke for s in shapes(fig)}

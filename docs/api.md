@@ -25,6 +25,7 @@ the [artist](#artists) they create, and `set` returns the axes.
 `pp.themes.default`, `pp.themes.dark` and `pp.themes.grayscale` are built in.
 
 ::: pyplotrs.set_theme
+::: pyplotrs.theme_context
 ::: pyplotrs.get_theme
 ::: pyplotrs.Theme
 

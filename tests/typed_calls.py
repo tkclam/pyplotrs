@@ -4,6 +4,7 @@ Lines that end in ``# error`` must be refused, and every other line accepted.
 """
 
 import datetime as dt
+import io
 from typing import assert_type
 
 import numpy as np
@@ -45,6 +46,11 @@ ax.bar(x, x, yerr=([1, 2], [3, 4]), capsize=3)
 ax.fill_between(x, x, where=[True, False])
 ax.hist(x, "auto", weights=x)
 ax.hist(x, bins="fd")  # error
+ax.text(0, 0, "a", halo="white", halowidth=2).rasterized = True
+fig.save(io.BytesIO(), format="tiff")
+fig.save("a.pdf", format="docx")  # error
+with pp.theme_context("dark", line_width=2) as theme:
+    assert_type(theme, pp.Theme)
 ax.swarmplot({"a": x}, color=["red"], size=3).marker = "s"
 ax.contour(x, labels=True, formatter="{x:.1f}")
 ax.inset_axes((0, 0, 1, 1), zoom=True)

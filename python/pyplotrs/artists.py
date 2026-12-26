@@ -238,6 +238,10 @@ class Artist:
     zorder: float = field(default=0.0, kw_only=True)
     #: Clip to the plot area.
     clip: bool = field(default=True, kw_only=True)
+    #: Hold it as pixels in PDF and SVG files, which keeps them small if it has very
+    #: many points. ``save(dpi=...)`` says how fine. In 3D axes, where marks hide parts
+    #: of each other, one such mark makes pixels of all.
+    rasterized: bool = field(default=False, kw_only=True)
 
     #: Attributes that are used up when the mark is made.
     _FIXED: ClassVar[frozenset[str]] = frozenset()
@@ -1669,6 +1673,9 @@ class Text(Artist):
     rotation: float = 0.0
     coords: Literal["data", "axes"] = "data"
     clip: bool = field(default=False, kw_only=True)
+    #: The color of a band around the letters, and its width in points.
+    halo: OptionalColorAttr = field(default=NONE, kw_only=True)
+    halowidth: float = field(default=1.5, kw_only=True)
 
     def anchor(self, view: View) -> tuple[float, float]:
         if self.coords == "axes":
@@ -1689,6 +1696,7 @@ class Text(Artist):
                 ha=self.ha,
                 va=self.va,
                 rotation=self.rotation,
+                halo=self.halo and (with_alpha(self.halo, self.alpha), self.halowidth),
             )
 
 

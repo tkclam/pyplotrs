@@ -951,6 +951,24 @@ pub fn render_png(scene: &Scene, dpi: f64, transparent: bool) -> Result<Vec<u8>,
     encode_png_with_dpi(pixmap, dpi, transparent)
 }
 
+/// Render `scene` to a TIFF at `dpi`, like [`render_png`], with its `title` and `alt` text.
+pub fn render_tiff(
+    scene: &Scene,
+    dpi: f64,
+    transparent: bool,
+    title: Option<&str>,
+    alt: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let pixmap = render_pixmap(scene, dpi / 72.0, transparent)?;
+    let width = pixmap.width() as usize;
+    let data = if transparent {
+        pixmap.take_demultiplied()
+    } else {
+        pixmap.take()
+    };
+    super::tiff::encode(&data, width, !transparent, dpi, title, alt)
+}
+
 /// Encode a pixmap as PNG with a `pHYs` chunk for `dpi`. Transparent pixmaps
 /// are un-premultiplied first. Filtering and compression run in parallel.
 fn encode_png_with_dpi(pixmap: Pixmap, dpi: f64, transparent: bool) -> Result<Vec<u8>, String> {

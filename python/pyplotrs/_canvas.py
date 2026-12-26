@@ -331,9 +331,11 @@ class Canvas:
         ha: HAlign = "left",
         va: VAlign = "baseline",
         rotation: float = 0.0,
+        halo: tuple[RGBA, float] | None = None,
     ) -> Extent:
         """Draw a label anchored at ``(x, y)``; ``rotation`` is degrees
-        counter-clockwise about the anchor. Returns its extent."""
+        counter-clockwise about the anchor, and ``halo`` the color and width of a
+        band around the letters. Returns its extent."""
         color = self.theme.text_color if color is None else color
         lines, ext = self._typeset(s, size, weight == "bold", style == "italic")
         if not (abs(x) <= FAR and abs(y) <= FAR):
@@ -348,19 +350,42 @@ class Canvas:
             t = math.radians(rotation)
             c, s_ = math.cos(t), math.sin(t)
             with self.group((c, -s_, s_, c, x, y)):
-                self._draw_lines(0.0, dy, lines, color, ha)
+                self._draw_lines(0.0, dy, lines, color, ha, halo)
         else:
-            self._draw_lines(x, y + dy, lines, color, ha)
+            self._draw_lines(x, y + dy, lines, color, ha, halo)
         return ext
 
-    def _draw_lines(self, x: float, y: float, lines: list[_Line], color: RGBA, ha: HAlign) -> None:
+    def _draw_lines(
+        self,
+        x: float,
+        y: float,
+        lines: list[_Line],
+        color: RGBA,
+        ha: HAlign,
+        halo: tuple[RGBA, float] | None = None,
+    ) -> None:
         """Draw ``lines`` below each other, the first with its baseline at
         ``y``, each aligned with ``x`` by ``ha``."""
+        places = []
         for i, line in enumerate(lines):
             if i:
                 y += lines[i - 1].extent.depth + line.extent.ascent
             w = line.extent.width
-            self._draw_line(x - {"left": 0.0, "center": w / 2, "right": w}[ha], y, line, color)
+            places.append((x - {"left": 0.0, "center": w / 2, "right": w}[ha], y, line))
+        if halo is not None:  # of all lines first, so that it covers none
+            for left, base, line in places:
+                self._draw_halo(left, base, line, halo)
+        for left, base, line in places:
+            self._draw_line(left, base, line, color)
+
+    def _draw_halo(self, x: float, y: float, line: _Line, halo: tuple[RGBA, float]) -> None:
+        for r, w in zip(line.runs, line.widths, strict=True):
+            if r.text:
+                self.scene.text(
+                    x, y, r.text, r.size, halo[0],
+                    bold=r.bold, italic=r.italic, halo=halo, letters=False,
+                )  # fmt: skip
+            x += w
 
     def _draw_line(self, x: float, y: float, line: _Line, color: RGBA) -> None:
         # Panels first, then glyphs, then rules, so later runs never cover
@@ -412,9 +437,11 @@ class Canvas:
         clip_path: tuple[list[float], list[float]] | None = None,
         opacity: float = 1.0,
         name: str | None = None,
+        raster: bool = False,
     ) -> Iterator[None]:
         """Draw inside a transformed, clipped and/or translucent group. A
-        ``name`` makes it easy to find in an editor: SVG uses it for the id."""
+        ``name`` makes it easy to find in an editor: SVG uses it for the id. With
+        ``raster``, PDF and SVG files hold it as pixels."""
         self.scene.begin_group(
             transform,
             clip=clip,
@@ -422,6 +449,7 @@ class Canvas:
             clip_path=clip_path,
             opacity=opacity,
             name=name,
+            raster=raster,
         )
         try:
             yield

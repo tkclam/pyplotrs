@@ -409,16 +409,20 @@ class PolarAxes(AxesBase):
         ha: HAlign = "center",
         va: VAlign = "center",
         rotation: float = 0.0,
+        halo: Color = None,
+        halowidth: float = 1.5,
         alpha: float = 1.0,
         zorder: float = 2.0,
     ) -> Text:
         """``text`` centered on ``(theta, r)``, with ``theta`` in radians.
 
-        For ``fontsize``, ``weight``, ``style``, ``ha``, ``va`` and ``rotation``, see
-        `Axes.text`, and for ``color``, ``alpha`` and ``zorder``, `Axes`.
+        For ``fontsize``, ``weight``, ``style``, ``ha``, ``va``, ``rotation``, ``halo``
+        and ``halowidth``, see `Axes.text`, and for ``color``, ``alpha`` and ``zorder``, `Axes`.
         """
         ink = self._ink(color, alpha)
         art = Text(0.0, 0.0, as_label(text), fontsize, ink, weight, style, ha, va, rotation)
+        art.halo = None if halo is None else self.theme.color(halo)
+        art.halowidth = halowidth
         at = [_check.finite("theta", theta)], [_check.finite("r", r)]
         self._marks.append(_PolarMark(art, *map(data.f64, at)))
         return self._add(art, None, zorder, alpha)
@@ -523,13 +527,13 @@ class PolarAxes(AxesBase):
             theta, r, counts = _outlines(art)
             xs, ys = self._unit(theta, r, rmin, 0.0)
             look = {"fill": art.color, "fills": art.fills, "stroke": art.edgecolor}
-            with canvas.group(name=part_name(art)):
+            with canvas.group(name=part_name(art), raster=art.rasterized):
                 canvas.polygons(xs, ys, counts, view.tf, width=art.edgewidth, **look)
             return
         area = isinstance(art, Band)
         xs, ys = self._unit(m.theta, m.r, rmin, 0.0 if area else math.nan)
         if area:  # filled as a closed polygon
-            with canvas.group(name=part_name(art)):
+            with canvas.group(name=part_name(art), raster=art.rasterized):
                 canvas.path(xs, ys, view.tf, fill=art.color, close=True)
             return
         art = copy.copy(art)  # the mark itself stays as it is
