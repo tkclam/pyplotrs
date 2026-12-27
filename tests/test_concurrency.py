@@ -38,7 +38,10 @@ if __name__ == "__main__":
 )
 def test_a_forked_pool_saves_after_its_parent_has():
     run = subprocess.run(
-        [sys.executable, "-W", "ignore", "-c", FORKED], capture_output=True, text=True, timeout=90
+        [sys.executable, "-W", "ignore", "-c", FORKED],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=90,
     )
     assert run.returncode == 0, run.stderr[-2000:]
 

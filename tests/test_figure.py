@@ -123,7 +123,9 @@ def test_pdf_text_is_selectable(tmp_path):
     ax.set(title="Membrane potential", xlabel="time (s)")
     fig.save(tmp_path / "f.pdf")
     text = subprocess.run(
-        ["pdftotext", str(tmp_path / "f.pdf"), "-"], capture_output=True, text=True
+        ["pdftotext", "-enc", "UTF-8", str(tmp_path / "f.pdf"), "-"],
+        capture_output=True,
+        encoding="utf-8",
     ).stdout
     assert "Membrane potential" in text and "time (s)" in text
 
@@ -134,7 +136,7 @@ def test_tagged_pdf_and_html(tmp_path):
     pdf = fig.to_bytes("pdf", tagged=True)
     assert b"/StructTreeRoot" in pdf
     fig.save(tmp_path / "f.html")
-    page = (tmp_path / "f.html").read_text()
+    page = (tmp_path / "f.html").read_text(encoding="utf-8")
     assert page.startswith("<!DOCTYPE html>") and 'aria-label="Growth; size versus day"' in page
 
 

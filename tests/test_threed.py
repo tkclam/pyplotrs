@@ -356,7 +356,7 @@ def test_tick_labels_stand_outside_the_box():
         (edge,), (center,) = (expected(fig, 30, -60, [q]) for q in (p, (5, 0, 150)))
         out = [b - a for a, b in zip(edge, at, strict=True)]
         away = [b - a for a, b in zip(center, edge, strict=True)]
-        assert 10 < math.hypot(*out) < 60 and math.sumprod(out, away) > 0, label
+        assert 10 < math.hypot(*out) < 60 and out[0] * away[0] + out[1] * away[1] > 0, label
 
 
 def test_grid_lines_run_across_the_panes_at_the_ticks():

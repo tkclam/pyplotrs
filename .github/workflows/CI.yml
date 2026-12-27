@@ -110,7 +110,7 @@ jobs:
             uv venv --python "$python" "$env"
             uv pip install --python "$env" pyplotrs --no-index --find-links dist
             uv run --no-project --python "$env" python -c "$SMOKE"
-            uv pip install --python "$env" pytest numpy
+            uv pip install --python "$env" pytest numpy tzdata
             uv run --no-project --python "$env" python -m pytest -q
           done
       - name: Test the wheel on Alpine
@@ -120,7 +120,7 @@ jobs:
             docker run --rm -e SMOKE -v "$PWD:/io" -w /io "python:$python-alpine" sh -ec '
               pip install --root-user-action=ignore --no-index --find-links dist pyplotrs
               python -c "$SMOKE"
-              pip install --root-user-action=ignore pytest numpy
+              pip install --root-user-action=ignore pytest numpy tzdata
               python -m pytest -q'
           done
 

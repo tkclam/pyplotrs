@@ -143,7 +143,9 @@ def test_old_addresses_lead_to_existing_pages(tmp_path):
     linked = "installation quickstart tutorial guide/figure-and-axes guide/performance api/figure"
     for old in [*linked.split(), "about/license"]:
         assert "http-equiv" in (tmp_path / old / "index.html").read_text(encoding="utf-8")
-    assert "url=../../guide/#saving" in (tmp_path / "guide/saving/index.html").read_text()
+    assert "url=../../guide/#saving" in (tmp_path / "guide/saving/index.html").read_text(
+        encoding="utf-8"
+    )
     assert (ROOT / "docs/migrating-from-matplotlib.md").exists()  # same address as before
 
 

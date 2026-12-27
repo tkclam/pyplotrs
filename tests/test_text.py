@@ -158,7 +158,11 @@ def test_pdf_text_reads_in_order(tmp_path):
     fig, ax = pp.subplots(figsize=(400, 260))
     ax.set(title=pp.rich("Growth ", pp.bold("+42%"), " over ", pp.italic("6 months")), ylabel="up")
     fig.save(tmp_path / "t.pdf")
-    run = subprocess.run(["pdftotext", tmp_path / "t.pdf", "-"], capture_output=True, text=True)
+    run = subprocess.run(
+        ["pdftotext", "-enc", "UTF-8", tmp_path / "t.pdf", "-"],
+        capture_output=True,
+        encoding="utf-8",
+    )
     assert "Growth +42% over 6 months" in " ".join(run.stdout.split())
     assert "up" in run.stdout.split()
 

@@ -104,7 +104,7 @@ def main() -> int:
         ["cargo", "metadata", "--format-version", "1", "--all-features"],
         cwd=ROOT,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
     )
     if cargo.returncode:
         print(cargo.stderr, file=sys.stderr)

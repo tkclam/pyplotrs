@@ -486,7 +486,7 @@ def test_figures_can_be_copied_before_and_after_drawing(draw):
 
 
 def test_the_guide_marks_the_groups_it_names():
-    guide = (Path(__file__).parents[1] / "docs/guide.md").read_text()
+    guide = (Path(__file__).parents[1] / "docs/guide.md").read_text(encoding="utf-8")
     code = next(c for c in re.findall(r"```python\n(.*?)```", guide, re.S) if "ax.bracket(" in c)
     fig, ax = pp.subplots()
     exec(code, {"ax": ax, "control": [1, 2, 3], "drug_a": [2, 3, 4], "drug_b": [4, 5, 6]})

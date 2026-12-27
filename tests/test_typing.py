@@ -18,12 +18,14 @@ CALLS = Path(__file__).with_name("typed_calls.py")
 def test_a_type_checker_finds_typos_and_accepts_the_rest():
     pytest.importorskip("pyright")
     command = [sys.executable, "-m", "pyright", "--outputjson", "--pythonpath", sys.executable]
-    done = subprocess.run([*command, str(CALLS)], capture_output=True, text=True, timeout=300)
+    done = subprocess.run(
+        [*command, str(CALLS)], capture_output=True, encoding="utf-8", timeout=300
+    )
     found: dict[int, str] = {}
     for d in json.loads(done.stdout)["generalDiagnostics"]:
         if d["severity"] == "error":
             found.setdefault(d["range"]["start"]["line"] + 1, d["message"])
-    lines = CALLS.read_text().splitlines()
+    lines = CALLS.read_text(encoding="utf-8").splitlines()
     wrong = {i for i, line in enumerate(lines, 1) if line.endswith("# error")}
     accepted = [lines[i - 1] for i in sorted(wrong - set(found))]
     refused = [f"{lines[i - 1]}  -> {found[i]}" for i in sorted(set(found) - wrong)]

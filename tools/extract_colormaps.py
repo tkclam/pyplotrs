@@ -356,7 +356,9 @@ def main() -> None:
             for n in sorted(categorical)
         },
     }
-    MANIFEST_JSON.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    MANIFEST_JSON.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
 
     print(f"continuous: {len(names)} names, {len(blob)} bytes -> {CONTINUOUS_BIN}")
     print(f"categorical: {len(categorical)} palettes -> {CATEGORICAL_RS}")

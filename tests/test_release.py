@@ -153,7 +153,7 @@ def test_workflows_run_actions_by_their_commit():
     uses = [
         u
         for f in ROOT.glob(".github/workflows/*.yml")
-        for u in re.findall(r"uses: (.*)", f.read_text())
+        for u in re.findall(r"uses: (.*)", f.read_text(encoding="utf-8"))
     ]
     assert len(uses) > 10
     assert [u for u in uses if not re.fullmatch(r"[\w./-]+@[0-9a-f]{40}  # v\d+", u)] == []

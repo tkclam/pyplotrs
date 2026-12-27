@@ -17,12 +17,12 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def test_version_comes_from_cargo():
-    cargo = tomllib.loads((ROOT / "Cargo.toml").read_text())
+    cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     assert pp.__version__ == cargo["workspace"]["package"]["version"]
 
 
 def test_stub_matches_extension():
-    tree = ast.parse((ROOT / "python/pyplotrs/_core.pyi").read_text())
+    tree = ast.parse((ROOT / "python/pyplotrs/_core.pyi").read_text(encoding="utf-8"))
     stubbed = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
     runtime = {n for n in dir(_core) if not n.startswith("_")}
     assert stubbed == runtime
@@ -40,7 +40,7 @@ def test_third_party_notices_are_current():
     if not shutil.which("cargo"):
         pytest.skip("needs cargo")
     check = [sys.executable, "tools/gen_third_party_notices.py", "--check"]
-    run = subprocess.run(check, cwd=ROOT, capture_output=True, text=True)
+    run = subprocess.run(check, cwd=ROOT, capture_output=True, encoding="utf-8")
     if run.returncode == 2:
         pytest.skip(f"cargo cannot resolve the dependencies: {run.stderr}")
     assert run.returncode == 0, run.stderr

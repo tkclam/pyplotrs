@@ -207,7 +207,7 @@ def test_far_vertices_do_not_kill_the_process(draw):
         for fmt in ("png", "pdf", "svg"):
             fig.to_bytes(fmt, dpi=72)
     """
-    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, encoding="utf-8")
     assert run.returncode == 0, run.stderr[-500:]
 
 

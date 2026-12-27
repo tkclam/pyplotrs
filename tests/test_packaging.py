@@ -11,8 +11,8 @@ import pytest
 import pyplotrs as pp
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())
-CARGO = tomllib.loads((ROOT / "Cargo.toml").read_text())
+PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+CARGO = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
 LICENSES = {p for g in PROJECT["project"]["license-files"] for p in ROOT.glob(g)}
 SOURCES = sorted((ROOT / "python/pyplotrs").glob("*.py"))
 EXAMPLES = sorted((ROOT / "examples").glob("*.py"))
@@ -51,7 +51,9 @@ def test_the_package_is_typed_and_versioned_once():
     assert PROJECT["project"]["dynamic"] == ["version"] and "version" not in PROJECT["project"]
     assert CARGO["workspace"]["package"]["publish"] is False
     for crate in CARGO["workspace"]["members"]:
-        package = tomllib.loads((ROOT / crate / "Cargo.toml").read_text())["package"]
+        package = tomllib.loads((ROOT / crate / "Cargo.toml").read_text(encoding="utf-8"))[
+            "package"
+        ]
         for field in ("version", "rust-version", "publish", "license"):
             assert package[field] == {"workspace": True}, (crate, field)
 

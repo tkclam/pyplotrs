@@ -182,7 +182,9 @@ def test_bad_layouts_are_rejected(figure):
 def test_oversized_arguments_raise_ordinary_errors(code):
     """In a process of its own, because the failure is losing the process."""
     src = f"import pyplotrs as pp; f, a = pp.subplots()\ntry: {code}\nexcept Exception: print('ok')"
-    run = subprocess.run([sys.executable, "-c", src], capture_output=True, text=True, timeout=60)
+    run = subprocess.run(
+        [sys.executable, "-c", src], capture_output=True, encoding="utf-8", timeout=60
+    )
     assert (run.returncode, run.stdout.strip()) == (0, "ok")
 
 
