@@ -13,7 +13,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 pyplotrs-engine = { path = "../engine" }
-pyo3 = { version = "0.28", features = ["abi3-py311"] }
+pyo3 = { version = "0.29", features = ["abi3-py311"] }
 
 [lints]
 workspace = true

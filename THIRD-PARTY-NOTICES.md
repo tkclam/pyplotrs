@@ -57,7 +57,7 @@ Apache-2.0, copyright The Rust Project Contributors.
 `color_quant 1.1.0`, `core_maths 0.1.1`, `float-cmp 0.9.0`, `fontconfig-parser 0.5.8`, `fontdb 0.23.0`, `imagesize 0.14.0`, `libm 0.2.16`, `rustybuzz 0.20.1`, `simd-adler32 0.3.9`, `strict-num 0.1.1`, `synstructure 0.13.2`
 
 ### MIT OR Apache-2.0
-`arrayvec 0.7.6`, `base64 0.22.1`, `bitflags 2.13.0`, `bumpalo 3.20.3`, `by_address 1.2.1`, `cfg-if 1.0.4`, `crc32fast 1.5.0`, `euclid 0.22.14`, `fdeflate 0.3.7`, `flate2 1.1.9`, `font-types 0.11.3`, `gif 0.14.2`, `hashbrown 0.17.1`, `heck 0.5.0`, `image-webp 0.2.4`, `itoa 1.0.18`, `krilla 0.8.2`, `libc 0.2.186`, `log 0.4.32`, `memmap2 0.9.10`, `num-traits 0.2.19`, `once_cell 1.21.4`, `palette 0.7.7`, `palette_derive 0.7.7`, `palette_math 0.7.7`, `pdf-writer 0.15.0`, `png 0.18.1`, `polycool 0.4.0`, `proc-macro2 1.0.106`, `pyo3 0.28.3`, `pyo3-build-config 0.28.3`, `pyo3-ffi 0.28.3`, `pyo3-macros 0.28.3`, `pyo3-macros-backend 0.28.3`, `quote 1.0.45`, `read-fonts 0.39.2`, `roxmltree 0.20.0`, `skrifa 0.42.1`, `smallvec 1.15.2`, `stable_deref_trait 1.2.1`, `subsetter 0.2.6`, `syn 2.0.117`, `ttf-parser 0.25.1`, `unicode-script 0.5.8`, `weezl 0.1.12`, `write-fonts 0.48.1`, `xmp-writer 0.3.3`
+`arrayvec 0.7.6`, `base64 0.22.1`, `bitflags 2.13.0`, `bumpalo 3.20.3`, `by_address 1.2.1`, `cfg-if 1.0.4`, `crc32fast 1.5.0`, `euclid 0.22.14`, `fdeflate 0.3.7`, `flate2 1.1.9`, `font-types 0.11.3`, `gif 0.14.2`, `hashbrown 0.17.1`, `heck 0.5.0`, `image-webp 0.2.4`, `itoa 1.0.18`, `krilla 0.8.2`, `libc 0.2.186`, `log 0.4.32`, `memmap2 0.9.12`, `num-traits 0.2.19`, `once_cell 1.21.4`, `palette 0.7.7`, `palette_derive 0.7.7`, `palette_math 0.7.7`, `pdf-writer 0.15.0`, `png 0.18.1`, `polycool 0.4.0`, `proc-macro2 1.0.106`, `pyo3 0.29.3`, `pyo3-build-config 0.29.3`, `pyo3-ffi 0.29.3`, `pyo3-macros 0.29.3`, `pyo3-macros-backend 0.29.3`, `quote 1.0.45`, `read-fonts 0.39.2`, `roxmltree 0.20.0`, `skrifa 0.42.1`, `smallvec 1.15.2`, `stable_deref_trait 1.2.1`, `subsetter 0.2.6`, `syn 2.0.117`, `ttf-parser 0.25.1`, `unicode-script 0.5.8`, `weezl 0.1.12`, `write-fonts 0.48.1`, `xmp-writer 0.3.3`
 
 ### MIT OR Apache-2.0 OR Zlib
 `tinyvec_macros 0.1.1`, `zune-core 0.5.1`, `zune-jpeg 0.5.15`
@@ -1424,7 +1424,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### memmap2 0.9.10
+### memmap2 0.9.12
 
 ```text
 Copyright (c) 2020 Yevhenii Reizner
@@ -1590,7 +1590,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### pyo3 0.28.3, pyo3-build-config 0.28.3, pyo3-ffi 0.28.3, pyo3-macros 0.28.3, pyo3-macros-backend 0.28.3
+### pyo3 0.29.3, pyo3-build-config 0.29.3, pyo3-ffi 0.29.3, pyo3-macros 0.29.3, pyo3-macros-backend 0.29.3
 
 ```text
 Copyright (c) 2023-present PyO3 Project and Contributors.  https://github.com/PyO3
