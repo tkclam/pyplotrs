@@ -579,7 +579,7 @@ fn image_pixmap(im: &ImageNode, grid: Option<(u32, u32)>) -> Option<Pixmap> {
     let size = IntSize::from_wh(w, h)?;
     // tiny-skia wants premultiplied RGBA; round rather than truncate so pixels
     // match the PDF and SVG output.
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0 {
         let a = p[3] as u16;
         p[0] = ((p[0] as u16 * a + 127) / 255) as u8;
         p[1] = ((p[1] as u16 * a + 127) / 255) as u8;
@@ -1128,7 +1128,7 @@ mod tests {
         assert_eq!(da.len(), db.len());
         let mut total = 0u64;
         let mut non_white = 0usize;
-        for (pa, pb) in da.chunks_exact(4).zip(db.chunks_exact(4)) {
+        for (pa, pb) in da.as_chunks::<4>().0.iter().zip(db.as_chunks::<4>().0) {
             let d = (0..3)
                 .map(|k| (pa[k] as i32 - pb[k] as i32).unsigned_abs())
                 .max()
@@ -1448,7 +1448,14 @@ mod tests {
     /// tiny-skia draws nothing for a line with over a million dashes.
     #[test]
     fn lines_with_too_many_dashes_are_solid() {
-        let ink = |pm: &Pixmap| pm.data().chunks_exact(4).filter(|p| p[0] != 255).count();
+        let ink = |pm: &Pixmap| {
+            pm.data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] != 255)
+                .count()
+        };
         let zigzag = (0..200_000).map(|i| Point::new(20.0, if i % 2 == 0 { 0.0 } else { 30.0 }));
         let mut stroke = crate::scene::Stroke::new(Color::BLACK, 2.0);
         stroke.dash = Some(vec![1.0, 1.0]);

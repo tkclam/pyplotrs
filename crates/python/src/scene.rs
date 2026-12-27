@@ -524,8 +524,8 @@ impl Scene {
         view: (f64, f64, f64, f64),
     ) -> PyResult<()> {
         let page = page(tf, view);
-        let rgba = fills.0.chunks_exact(4);
-        let colors: Vec<_> = rgba.map(|c| color((c[0], c[1], c[2], c[3]))).collect();
+        let rgba = fills.0.as_chunks().0.iter();
+        let colors: Vec<_> = rgba.map(|&[r, g, b, a]| color((r, g, b, a))).collect();
         let nodes = py
             .detach(|| {
                 let field = Field::new(&values, width, height, &xs, &ys)?;

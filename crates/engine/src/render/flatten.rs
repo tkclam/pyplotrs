@@ -72,9 +72,11 @@ fn image(
     let (width, height) = (pixmap.width() as usize, pixmap.height() as usize);
     let data = pixmap.take_demultiplied();
     let inked = |row: usize| {
-        let row = &data[row * width * 4..(row + 1) * width * 4];
-        let first = row.chunks_exact(4).position(|p| p[3] > 0)?;
-        let last = row.chunks_exact(4).rposition(|p| p[3] > 0)?;
+        let row = data[row * width * 4..(row + 1) * width * 4]
+            .as_chunks::<4>()
+            .0;
+        let first = row.iter().position(|p| p[3] > 0)?;
+        let last = row.iter().rposition(|p| p[3] > 0)?;
         Some((first, last + 1))
     };
     let (mut rows, mut columns) = (None, (width, 0));

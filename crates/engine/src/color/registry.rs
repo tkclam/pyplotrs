@@ -70,9 +70,7 @@ pub fn continuous_table(name: &str) -> Option<[[u8; 3]; 256]> {
 fn read_table(offset: usize) -> [[u8; 3]; 256] {
     let bytes = &CONTINUOUS_BLOB[offset..offset + 256 * 3];
     let mut table = [[0u8; 3]; 256];
-    for (i, chunk) in bytes.chunks_exact(3).enumerate() {
-        table[i] = [chunk[0], chunk[1], chunk[2]];
-    }
+    table.copy_from_slice(bytes.as_chunks().0);
     table
 }
 

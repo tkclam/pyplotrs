@@ -112,8 +112,8 @@ pub fn compress(rgba: &[u8], width: u32, height: u32, opaque: bool) -> Result<Ve
     }
     let filtered = if opaque {
         let mut rgb = vec![0; pixels * 3];
-        for (to, from) in rgb.chunks_exact_mut(3).zip(rgba.chunks_exact(4)) {
-            to.copy_from_slice(&from[..3]);
+        for (to, &[r, g, b, _]) in rgb.as_chunks_mut().0.iter_mut().zip(rgba.as_chunks().0) {
+            *to = [r, g, b];
         }
         filter_scanlines::<3>(&rgb, width as usize)
     } else {
@@ -262,7 +262,7 @@ impl Colors {
     /// Whether at most half of the pixels in row `y` are the first of their color.
     fn are_few<const BPP: usize>(&mut self, row: &[u8], y: usize) -> bool {
         let mut fresh = 0;
-        for pixel in row.chunks_exact(BPP) {
+        for pixel in row.as_chunks::<BPP>().0 {
             let color = pixel.iter().fold(0, |all, &v| all << 8 | u32::from(v));
             let slot = &mut self.0[(color.wrapping_mul(0x9E37_79B1) >> 20) as usize];
             let entry = (y as u64 + 1) << 32 | u64::from(color);
@@ -453,7 +453,11 @@ mod tests {
 
     /// The bytes of an opaque image without its alpha channel.
     fn rgb(rgba: &[u8]) -> Vec<u8> {
-        rgba.chunks_exact(4).flat_map(|p| p[..3].to_vec()).collect()
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| p[..3].to_vec())
+            .collect()
     }
 
     /// The color type and pixels another implementation reads from `png`.
@@ -584,7 +588,7 @@ mod tests {
         (0..n)
             .map(|i| {
                 let mut v = image(w, h);
-                for px in v.chunks_exact_mut(4) {
+                for px in v.as_chunks_mut::<4>().0 {
                     px[2] = px[2].wrapping_add((i * 37) as u8);
                 }
                 v

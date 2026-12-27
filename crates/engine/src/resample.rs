@@ -283,7 +283,7 @@ fn paint_quads(
                 }
             }
             cuts.sort_unstable_by(f64::total_cmp);
-            for span in cuts.chunks_exact(2).filter(|c| c[1].is_finite()) {
+            for span in cuts.as_chunks::<2>().0.iter().filter(|c| c[1].is_finite()) {
                 let line = row * dw as usize;
                 out[line + sample(span[0], sx)..line + sample(span[1], sx)].fill(value);
             }
@@ -369,7 +369,7 @@ fn resample<const N: usize>(
     let mut out = vec![0u8; dw * dh * 4];
     let empty = || vec![[0.0f32; N]; dw];
     let store = |line: &[[f32; N]], row: &mut [u8]| {
-        for (pixel, value) in row.chunks_exact_mut(4).zip(line) {
+        for (pixel, value) in row.as_chunks_mut::<4>().0.iter_mut().zip(line) {
             put(pixel, *value);
         }
     };
@@ -740,7 +740,7 @@ mod tests {
 
     /// Which entry of the two-tone table each pixel shows; `None` where clear.
     fn tones(rgba: &[u8]) -> Vec<Option<bool>> {
-        let px = rgba.chunks_exact(4);
+        let px = rgba.as_chunks::<4>().0.iter();
         px.map(|p| (p[3] > 0).then_some(p[0] == 255)).collect()
     }
 
@@ -793,7 +793,7 @@ mod tests {
         // Averaged, every pixel is still fully covered.
         image.nearest = false;
         let (out, ..) = image.pixels(Some((50, 40)));
-        assert!(out.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
 
     #[test]
