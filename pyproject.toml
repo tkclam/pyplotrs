@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.9,<2"]
+requires = ["maturin>=1.17.1,<2"]
 build-backend = "maturin"
 
 [project]
@@ -38,7 +38,7 @@ Issues = "https://github.com/tkclam/pyplotrs/issues"
 
 [dependency-groups]
 dev = [
-    "maturin>=1.9",
+    "maturin>=1.17.1",
     "pytest>=8",
     "numpy>=1.26",
     "ruff>=0.8",
