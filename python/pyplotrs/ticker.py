@@ -1,353 +1,268 @@
-"""Tick-label formatters.
+"""Tick label formatters.
 
-A ``Formatter`` turns a tick's numeric position into its label string. Pass
-an instance to [`Axes.set`][pyplotrs.axes.Axes.set] via ``xformatter=``/``yformatter=`` (or
-to a colorbar); the active [`Scale`][pyplotrs.scales.Scale] locates the tick
-*positions* and the formatter decides how each is written. Labels may contain
-``$...$`` math (e.g. ``LogFormatter`` emits ``$10^{k}$``), which flows
-through the same editable-text pipeline as every other label.
+Anything that turns a number into a label works as a formatter:
 
-Formatters that render a *number* sign it with ``MINUS`` (see
-``fix_minus``). The ones that hand back a string you supplied -
-``FixedFormatter``, ``FuncFormatter``, ``StrMethodFormatter``,
-``DateFormatter`` - pass it through untouched, so ``"%Y-%m-%d"`` keeps its
-hyphens.
+* a format string: ``"{x:.1f} ms"``
+* any callable: ``lambda v: f"{v / 1000:g}k"``
+* one of the classes here: ``Percent()``, ``Eng("Hz")``, ``Scientific()``,
+  ``Date("%b %Y")``.
+
+Labels may contain ``$...$`` math.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Callable, ClassVar
+from collections.abc import Callable, Sequence
+from itertools import pairwise
+from typing import ClassVar
 
-from ._util import _auto_repr
+__all__ = ["MINUS", "Date", "Eng", "Formatter", "Percent", "Scientific", "get"]
 
-__all__ = [
-    "Formatter", "ScalarFormatter", "FuncFormatter", "StrMethodFormatter",
-    "PercentFormatter", "EngFormatter", "LogFormatter", "FixedFormatter",
-    "DateFormatter", "fix_minus", "MINUS",
-]
-
-#: U+2212 MINUS SIGN: the sign a negative number is set with. Unlike the ASCII
-#: hyphen-minus it is drawn on the math axis and is as wide as ``+`` (and about
-#: as wide as a digit), so negative labels line up in a tick column instead of
-#: carrying a short, low dash. The math engine already writes every binary minus
-#: this way, so plain tick labels using ``-`` would read differently from the
-#: ``$10^{-3}$`` labels on a log axis.
 MINUS = "−"
 
-_UNICODE_MINUS = True
+FormatterLike = str | Callable[[float], str]
 
 
-def fix_minus(s: str) -> str:
-    """Replace the sign in a *numeric* label with a real ``MINUS``.
-
-    Only apply this to strings pyplotrs formatted from a number - never to user
-    text, category names, or ``strftime`` output, where a hyphen is a hyphen.
-    Math (``$...$``) is likewise left alone: the math engine maps ``-`` to
-    U+2212 itself, and feeding it a pre-substituted glyph would lose the binary
-    operator's spacing. Disabled by [`pyplotrs.set_unicode_minus`][pyplotrs.set_unicode_minus].
-    """
-    return s.replace("-", MINUS) if _UNICODE_MINUS else s
+def fix_minus(s: str, minus: bool = True) -> str:
+    """Sign a numeric label with U+2212 rather than a hyphen."""
+    return s.replace("-", MINUS) if minus else s
 
 
-def _fmt_g(value: float) -> str:
-    """A compact number: integers without a trailing ``.0``, else ``%g``.
+# -- exact decimals ------------------------------------------------------------
+#
+# A tick is a whole number times a power of ten. Its position is the float
+# nearest to that decimal, and its label is the decimal itself, written with
+# integer arithmetic: a label can not be off by a rounding error.
 
-    ASCII-signed - callers that emit the result as plain text pass it through
-    ``fix_minus``; callers that embed it in math must not.
-    """
-    if value == int(value) and abs(value) < 1e16:
-        return str(int(value))
-    return f"{value:g}"
+#: ``(n, e)``, meaning ``n x 10^e``.
+Exact = tuple[int, int]
+
+
+def value(d: Exact) -> float:
+    """The float nearest to ``n x 10^e``."""
+    n, e = d
+    return float(n * 10**e) if e >= 0 else n / 10**-e
+
+
+def _parse(v: float) -> Exact:
+    """The shortest decimal that reads back as ``v``."""
+    mantissa, _, e = repr(float(v)).partition("e")
+    whole, _, frac = mantissa.partition(".")
+    return _trim(int(whole + frac), int(e or 0) - len(frac))
+
+
+def _trim(n: int, e: int) -> Exact:
+    while n and n % 10 == 0:
+        n, e = n // 10, e + 1
+    return (n, e) if n else (0, 0)
+
+
+def _decade(d: Exact) -> int:
+    """``k`` for a value of ``1..10 x 10^k``."""
+    return len(str(abs(d[0]))) - 1 + d[1]
+
+
+def exact(values: Sequence[float], linear: bool = True) -> list[Exact]:
+    """Tick positions chosen by the user, or computed, as decimals. One that is
+    not a short decimal (0.1 + 0.2, or a third) is rounded far below the
+    distance to its neighbors. ``linear``: a value that is tiny next to that
+    distance is a zero with rounding noise."""
+    gap = min((b - a for a, b in pairwise(sorted(set(values)))), default=math.inf)
+    out = []
+    for v in values:
+        d = _parse(v)
+        if abs(d[0]) >= 10**12:
+            if linear and gap < math.inf and abs(v) < 1e-12 * gap:
+                d = (0, 0)
+            else:
+                near = min(gap, abs(v)) or abs(v)
+                d = _parse(round(float(v), 3 - math.floor(math.log10(near))))
+        out.append(d)
+    return out
+
+
+def _digits(n: int, e: int) -> str:
+    """``n x 10^e`` written out, with ``-e`` decimals."""
+    if e >= 0:
+        return str(n * 10**e)
+    s = str(abs(n)).zfill(1 - e)
+    return f"{'-' * (n < 0)}{s[:e]}.{s[e:]}"
+
+
+def power(n: int, e: int) -> str:
+    """``n x 10^e`` as math, without the dollar signs: ``m\\times10^{k}``."""
+    if n == 0:
+        return "0"
+    s = str(abs(n)).rstrip("0")
+    m = f"{s[0]}.{s[1:]}" if s[1:] else s
+    ten = f"10^{{{_decade((n, e))}}}"
+    return "-" * (n < 0) + (ten if m == "1" else f"{m}\\times{ten}")
+
+
+def _width(math_text: str) -> int:
+    return len(math_text.replace("\\times", "x").translate(dict.fromkeys(map(ord, "^{}"))))
+
+
+def write(ticks: Sequence[Exact], minus: bool = True, longest: int = 10) -> list[str]:
+    """Labels that each give the whole value, all in one notation: written out,
+    or as ``m x 10^k`` if that is shorter and the others would be longer than
+    ``longest`` characters."""
+    plain = [_digits(n, e) for n, e in ticks]
+    powers = [power(n, e) for n, e in ticks]
+    size = max((len(s.lstrip("-")) for s in plain), default=0)
+    if size > max([longest, *(_width(s.lstrip("-")) for s in powers)]):
+        return [f"${s}$" if s != "0" else s for s in powers]
+    return [fix_minus(s, minus) for s in plain]
+
+
+def plain(v: float, minus: bool = True) -> str:
+    """One value, in full."""
+    return write(exact([v]), minus)[0] if math.isfinite(v) else fix_minus(str(v), minus)
+
+
+# Ticks crowded far from zero (1000000.00, 1000000.05, ...) or very large/small
+# are labeled relative to a shared term written once at the end of the axis.
+
+_OFFSET_DIGITS = 4
+_POWER_LIMITS = (-5, 6)
+
+
+def share(ticks: Sequence[Exact], minus: bool = True) -> tuple[list[str], str]:
+    """Labels with one number of decimals, and the multiplier and offset lifted
+    out of them (``""`` for none). ``label x multiplier + offset`` is the tick."""
+    if len(ticks) < 2:
+        return write(ticks, minus), ""
+    e = min(e for _, e in ticks)
+    ints = [n * 10 ** (own - e) for n, own in ticks]
+    lo, hi = min(ints), max(ints)
+    far, span = max(-lo, hi), _decade((hi - lo, 0))
+    offset = 0
+    if (lo > 0 or hi < 0) and _decade((far, 0)) - span >= _OFFSET_DIGITS:
+        unit = 10 ** (span + 1)
+        offset = far // unit * unit * (1 if hi > 0 else -1)
+    rest = [n - offset for n in ints]
+    k = max(_decade((n, e)) for n in rest)
+    if _POWER_LIMITS[0] <= k < _POWER_LIMITS[1]:
+        k = 0
+    parts = [f"$\\times10^{{{k}}}$"] if k else []
+    if offset:
+        sign = "+" if offset > 0 else fix_minus("-", minus)
+        parts.append(sign + write([_trim(abs(offset), e)], minus)[0])
+    return [fix_minus(_digits(n, e - k), minus) for n in rest], " ".join(parts)
+
+
+# -- formatters ----------------------------------------------------------------
 
 
 class Formatter:
-    """Base formatter: subclasses implement ``__call__``. Calling a formatter
-    with a tick value (and optional integer position) returns its label."""
+    """Base class for the built-in formatters. Subclasses define `labels`, or
+    ``__call__`` to label one value at a time."""
+
+    def __call__(self, value: float, minus: bool = True) -> str:
+        return self.labels([value], minus)[0]
+
+    def labels(self, values: Sequence[float], minus: bool = True) -> list[str]:
+        """Labels for all ticks of an axis, with the digits needed to tell them
+        apart."""
+        return [self(v, minus) for v in values]
 
     def __repr__(self) -> str:
-        return _auto_repr(self)
+        args = ", ".join(f"{k}={v!r}" for k, v in vars(self).items())
+        return f"{type(self).__name__}({args})"
 
 
-    def __call__(self, value: float, pos: int | None = None) -> str:
-        return fix_minus(_fmt_g(value))
+class _Signed(float):
+    """A number that a format string writes with a true minus sign."""
 
-    def format_ticks(self, values) -> list[str]:
-        """Label a whole sequence of tick positions (some formatters use the set,
-        e.g. to choose a shared offset/exponent)."""
-        return [self(v, i) for i, v in enumerate(values)]
+    def __format__(self, spec: str) -> str:
+        return fix_minus(super().__format__(spec))
 
 
-class ScalarFormatter(Formatter):
-    """Plain decimal formatting. With ``scientific=True`` values outside
-    ``10**-power_limits[0] .. 10**power_limits[1]`` render in ``$m×10^{k}$``
-    mantissa/exponent form."""
-
-    def __init__(self, scientific: bool = False,
-                 power_limits: tuple[int, int] = (-5, 6)) -> None:
-        self.scientific = scientific
-        self.power_limits = power_limits
-
-    def __call__(self, value: float, pos: int | None = None) -> str:
-        if value == 0:
-            return "0"
-        if self.scientific:
-            exp = math.floor(math.log10(abs(value)))
-            if exp < self.power_limits[0] or exp >= self.power_limits[1]:
-                mant = value / (10.0 ** exp)
-                m = _fmt_g(round(mant, 6))  # math: the engine signs it itself
-                return f"${m}\\times10^{{{exp}}}$" if m != "1" else f"$10^{{{exp}}}$"
-        return fix_minus(_fmt_g(value))
-
-
-class FixedFormatter(Formatter):
-    """Return labels from a fixed list by tick index (a fallback ``""`` past the
-    end). Used to back ``set(xticklabels=...)``."""
-
-    def __init__(self, labels) -> None:
-        self.labels = [str(s) for s in labels]
-
-    def __call__(self, value: float, pos: int | None = None) -> str:
-        if pos is not None and 0 <= pos < len(self.labels):
-            return self.labels[pos]
-        return ""
-
-
-class FuncFormatter(Formatter):
-    """Delegate to ``func(value, pos)`` (or ``func(value)``)."""
-
-    def __init__(self, func: Callable) -> None:
-        self.func = func
-
-    def __call__(self, value: float, pos: int | None = None) -> str:
-        try:
-            return str(self.func(value, pos))
-        except TypeError:
-            return str(self.func(value))
-
-
-class StrMethodFormatter(Formatter):
-    """Format via ``fmt.format(x=value, pos=pos)`` (e.g. ``"{x:.2f}"``)."""
+class Template(Formatter):
+    """``fmt.format(x=value)``, e.g. ``"{x:.2f}"``."""
 
     def __init__(self, fmt: str) -> None:
         self.fmt = fmt
 
-    def __call__(self, value: float, pos: int | None = None) -> str:
-        return self.fmt.format(value, x=value, pos=pos)
+    def labels(self, values: Sequence[float], minus: bool = True) -> list[str]:
+        number = _Signed if minus else float
+        return [self.fmt.format(number(v), x=number(v)) for v in values]
 
 
-class PercentFormatter(Formatter):
-    """Format as a percentage: ``value / xmax * 100`` with ``symbol`` appended.
-    ``decimals=None`` auto-picks a sensible precision."""
+class Scientific(Formatter):
+    """Values outside ``10**lo .. 10**hi`` as ``m × 10^k``."""
 
-    def __init__(self, xmax: float = 1.0, decimals: int | None = None,
-                 symbol: str = "%") -> None:
-        self.xmax = float(xmax)
-        self.decimals = decimals
-        self.symbol = symbol
+    def __init__(self, limits: tuple[int, int] = (-3, 4)) -> None:
+        self.limits = limits
 
-    def __call__(self, value: float, pos: int | None = None) -> str:
-        pct = value / self.xmax * 100.0
+    def labels(self, values: Sequence[float], minus: bool = True) -> list[str]:
+        lo, hi = self.limits
+        return [
+            fix_minus(_digits(*d), minus)
+            if d[0] == 0 or lo <= _decade(d) < hi
+            else f"${power(*d)}$"
+            for d in exact(values)
+        ]
+
+
+class Percent(Formatter):
+    """``value / xmax`` as a percentage."""
+
+    def __init__(self, xmax: float = 1.0, decimals: int | None = None, symbol: str = "%") -> None:
+        self.xmax, self.decimals, self.symbol = float(xmax), decimals, symbol
+
+    def labels(self, values: Sequence[float], minus: bool = True) -> list[str]:
+        percent = [v / self.xmax * 100.0 for v in values]
         if self.decimals is None:
-            s = _fmt_g(round(pct, 3))
+            numbers = [_digits(*d) for d in exact(percent)]
         else:
-            s = f"{pct:.{self.decimals}f}"
-        return f"{fix_minus(s)}{self.symbol}"
+            numbers = [f"{p:.{self.decimals}f}" for p in percent]
+        return [fix_minus(s, minus) + self.symbol for s in numbers]
 
 
-class EngFormatter(Formatter):
-    """Engineering notation: scale by a power of 1000 and append an SI prefix
-    (``k``, ``M``, ``m``, ``µ`` …), then ``unit``."""
+class Eng(Formatter):
+    """Engineering notation with an SI prefix: ``1.5 kHz``, ``20 µs``."""
 
-    #: Shared lookup, not per-instance state - `ClassVar` says so, and keeps a
-    #: type checker from reading it as a mutable default on every instance.
-    _PREFIX: ClassVar[dict[int, str]] = {
-        -8: "y", -7: "z", -6: "a", -5: "f", -4: "p", -3: "n", -2: "µ", -1: "m",
-        0: "", 1: "k", 2: "M", 3: "G", 4: "T", 5: "P", 6: "E", 7: "Z", 8: "Y",
-    }
+    _PREFIXES: ClassVar[str] = "yzafpnµm kMGTPEZY"
 
-    def __init__(self, unit: str = "", places: int | None = None,
-                 sep: str = " ") -> None:
-        self.unit = unit
-        self.places = places
-        self.sep = sep
+    def __init__(self, unit: str = "", places: int | None = None, sep: str = " ") -> None:
+        self.unit, self.places, self.sep = unit, places, sep
 
-    def __call__(self, value: float, pos: int | None = None) -> str:
-        if value == 0:
-            exp3 = 0
-        else:
-            exp3 = int(math.floor(math.log10(abs(value)) / 3.0))
-        exp3 = max(-8, min(8, exp3))
-        mant = value / (10.0 ** (3 * exp3))
-        if self.places is None:
-            m = _fmt_g(round(mant, 6))
-        else:
-            m = f"{mant:.{self.places}f}"
-        prefix = self._PREFIX[exp3]
-        tail = f"{self.sep}{prefix}{self.unit}" if (prefix or self.unit) else ""
-        return f"{fix_minus(m)}{tail}"
+    def labels(self, values: Sequence[float], minus: bool = True) -> list[str]:
+        out = []
+        for n, e in exact(values):
+            k = max(-8, min(8, _decade((n, e)) // 3)) if n else 0
+            m = _trim(n, e - 3 * k)
+            number = _digits(*m) if self.places is None else f"{value(m):.{self.places}f}"
+            suffix = self._PREFIXES[k + 8].strip() + self.unit
+            out.append(fix_minus(number, minus) + (self.sep + suffix if suffix else ""))
+        return out
 
 
-class LogFormatter(Formatter):
-    """Label decades as ``$10^{k}$`` math; non-decade ticks get ``""`` (unless
-    ``label_minor`` is set, which writes them plainly)."""
-
-    def __init__(self, base: float = 10.0, label_minor: bool = False) -> None:
-        self.base = base
-        self.label_minor = label_minor
-
-    def __call__(self, value: float, pos: int | None = None) -> str:
-        if value <= 0:
-            return ""
-        exp = math.log(value, self.base)
-        rexp = round(exp)
-        if abs(exp - rexp) < 1e-6:
-            return f"$10^{{{rexp}}}$" if self.base == 10.0 else f"${_fmt_g(self.base)}^{{{rexp}}}$"
-        return fix_minus(_fmt_g(value)) if self.label_minor else ""
-
-
-class DateFormatter(Formatter):
-    """Format a day-number tick (see [`pyplotrs.scales.date2num`][pyplotrs.scales.date2num]) with a
-    ``strftime`` pattern, e.g. ``DateFormatter("%Y-%m")``."""
+class Date(Formatter):
+    """A day-number tick (see `pyplotrs.scales.date2num`) via ``strftime``. On a
+    date axis with a time zone, times are shown in that zone."""
 
     def __init__(self, fmt: str = "%Y-%m-%d") -> None:
         self.fmt = fmt
 
-    def __call__(self, value: float, pos: int | None = None) -> str:
-        from . import scales as _scales
-        return _scales.num2date(value).strftime(self.fmt)
+    def labels(self, values: Sequence[float], minus: bool = True) -> list[str]:
+        from .scales import num2date
+
+        return [num2date(v).strftime(self.fmt) for v in values]
 
 
-def get(formatter):
-    """Resolve a formatter argument: a ``Formatter``, a ``str`` format
-    template (``"{x:.2f}"``), a callable, or ``None``."""
-    if formatter is None or isinstance(formatter, Formatter):
+def get(formatter: FormatterLike | None) -> Callable[..., str] | None:
+    """A formatter from a format string, a callable, or ``None``."""
+    if formatter is None or callable(formatter):
         return formatter
     if isinstance(formatter, str):
-        return StrMethodFormatter(formatter)
-    if callable(formatter):
-        return FuncFormatter(formatter)
-    raise TypeError(f"expected a Formatter, format string, callable, or None; "
-                    f"got {type(formatter).__name__}")
+        return Template(formatter)
+    raise TypeError(f"expected a format string or callable, got {type(formatter).__name__}")
 
 
-# -- shared offset / multiplier ---------------------------------------------
-
-#: Extra decimal digits a tick label may carry before an axis is better served
-#: by factoring a common term out of every label. Four is the point at which
-#: "0.0000002" and "1000000.05" stop being readable as numbers.
-_OFFSET_DIGITS = 4
-
-#: Decade range left as plain decimals. Outside it, a common power of ten is
-#: factored out into the axis' corner text. Matches ``ScalarFormatter``'s
-#: default ``power_limits``.
-_POWER_LIMITS = (-5, 6)
-
-
-def _decade(v: float) -> int:
-    """``floor(log10(|v|))``, and 0 for a value with no magnitude to speak of."""
-    v = abs(v)
-    if v == 0.0 or not math.isfinite(v):
-        return 0
-    return int(math.floor(math.log10(v)))
-
-
-def factor_out(values) -> tuple[float, int]:
-    """A shared ``(offset, exponent)`` to lift out of a set of tick values.
-
-    Returns the additive offset and the power of ten that, removed from every
-    tick, leave labels a reader can take in at a glance. ``(0.0, 0)`` means
-    leave them alone, which is the answer for any ordinary axis.
-
-    Two independent decisions:
-
-    * **Offset** - when the ticks are crowded far from zero, so that almost
-      every digit printed is the same on every label. ``1000000.00``,
-      ``1000000.05``, ``1000000.10`` carry two digits of information and eight
-      of noise; factoring out ``1000000`` leaves ``0.00 0.05 0.10`` and puts
-      the constant in the corner once.
-    * **Exponent** - when what remains is very large or very small, so the
-      labels would be a run of zeros either way.
-
-    This is what an axis has always needed and never had. Its absence is why a
-    nanometer axis could only be labeled by printing ten decimal places, and
-    why a long tick label ran off the page instead of being short.
-    """
-    vals = [float(v) for v in values if math.isfinite(v)]
-    if len(vals) < 2:
-        return 0.0, 0
-    lo, hi = min(vals), max(vals)
-    span = hi - lo
-    if span <= 0.0:
-        return 0.0, 0
-
-    offset = 0.0
-    # An offset only helps when every tick sits on the same side of zero: a set
-    # straddling zero already has zero as its natural reference, and shifting
-    # it would make the labels harder to read, not easier.
-    if lo > 0.0 or hi < 0.0:
-        span_dec = _decade(span)
-        far_dec = _decade(max(abs(lo), abs(hi)))
-        if far_dec - span_dec >= _OFFSET_DIGITS:
-            # Round the offset itself to the span's own decade, so the corner
-            # text is a round number and the residual labels stay small.
-            step = 10.0 ** (span_dec + 1)
-            offset = math.floor(lo / step) * step
-
-    residual = max(abs(lo - offset), abs(hi - offset))
-    exponent = _decade(residual)
-    if _POWER_LIMITS[0] <= exponent < _POWER_LIMITS[1]:
-        exponent = 0
-    return offset, exponent
-
-
-def offset_label(offset: float, exponent: int) -> str:
-    """The corner text for a ``(offset, exponent)`` pair, or ``""`` for none.
-
-    Written as math so the exponent is a real superscript and shares the
-    typesetting of a ``$10^{-9}$`` log label. The sign of the offset is
-    explicit - a reader has to know whether to add or subtract it.
-    """
-    parts = []
-    if exponent:
-        parts.append(f"$\\times10^{{{exponent}}}$")
-    if offset:
-        sign = "+" if offset > 0 else MINUS
-        mag = abs(offset)
-        dec = _decade(mag)
-        if _POWER_LIMITS[0] <= dec < _POWER_LIMITS[1]:
-            parts.append(f"{sign}{_fmt_g(mag)}")
-        else:
-            mant = mag / (10.0 ** dec)
-            m = _fmt_g(round(mant, 6))
-            body = f"10^{{{dec}}}" if m == "1" else f"{m}\\times10^{{{dec}}}"
-            parts.append(f"${sign}{body}$")
-    return " ".join(parts)
-
-
-def apply_offset(values, offset: float, exponent: int) -> list[str]:
-    """Label ``values`` with ``offset`` and ``10**exponent`` already removed.
-
-    The residuals share a decimal place count, chosen from the *step* between
-    them, so the column lines up the way a table of numbers should.
-    """
-    scale = 10.0 ** exponent
-    res = [(float(v) - offset) / scale for v in values]
-    if len(res) >= 2:
-        steps = [abs(b - a) for a, b in zip(res, res[1:]) if b != a]
-        step = min(steps) if steps else 0.0
-    else:
-        step = 0.0
-    decimals = 0
-    if step > 0.0:
-        # Enough places to tell one tick from the next, and no more.
-        decimals = max(0, -_decade(step))
-        if round(step, decimals) == 0.0:
-            decimals += 1
-    out = []
-    for v in res:
-        s = f"{v:.{decimals}f}"
-        if s.startswith("-") and all(c in "0." for c in s[1:]):
-            s = s[1:]  # no "-0.00"
-        out.append(fix_minus(s))
-    return out
+def format_ticks(formatter: Callable[..., str], values: list[float], minus: bool) -> list[str]:
+    if isinstance(formatter, Formatter):
+        return formatter.labels(values, minus)
+    return [str(formatter(v)) for v in values]

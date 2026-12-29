@@ -1,43 +1,79 @@
-"""MkDocs build hooks (declared under ``hooks:`` in ``mkdocs.yml``).
+"""MkDocs hooks: tidy the docstrings, and keep the 0.1 addresses working.
 
-## Why a hook exists at all
-
-The notebooks under ``docs/notebooks/`` link to each other the way a notebook
-has to: ``[plot types](03_plot_types.ipynb)``, a plain relative path to the file
-next door. That is the only spelling that works in the two places a notebook is
-read outside this site — on GitHub, and in the reader's own Jupyter — and those
-are not places a documentation URL would resolve.
-
-MkDocs rewrites such links in ordinary Markdown pages, because it knows the
-target is a page in the nav. It does not rewrite them inside a notebook, which
-``mkdocs-jupyter`` hands over as already-rendered HTML. Left alone, every
-cross-link in every notebook is a 404 on the site while being correct
-everywhere else.
-
-So the links stay written for the file system, and this rewrites them for the
-site on the way out: one substitution, applied only to notebook pages.
+The 0.1.0 README on PyPI links to pages of its time. Each becomes a small page
+that sends the reader on to where its content is now.
 """
 
-from __future__ import annotations
+import html
+from pathlib import Path
 
-import re
+REPOSITORY = "https://github.com/tkclam/pyplotrs/blob/main/"
 
-#: `href="04_layout_and_composition.ipynb"` - a sibling notebook, by file name.
-_SIBLING = re.compile(r'href="([0-9]{2}_[a-z0-9_]+)\.ipynb"')
+#: Old address: the page, and heading, that covers it now.
+REDIRECTS = {
+    "installation": "index.md#install",
+    "quickstart": "guide.md#figures-and-axes",
+    "tutorial": "recipes.md",
+    "notebooks": "guide.md",
+    "notebooks/01_quickstart": "guide.md#figures-and-axes",
+    "notebooks/02_from_matplotlib": "migrating-from-matplotlib.md",
+    "notebooks/03_plot_types": "guide.md#plotting",
+    "notebooks/04_layout_and_composition": "guide.md#figures-and-axes",
+    "notebooks/05_styling_and_color": "guide.md#themes",
+    "notebooks/06_text_and_math": "guide.md#text-and-math",
+    "notebooks/07_animation": "guide.md#polar-3d-and-animation",
+    "notebooks/08_output_and_performance": "guide.md#saving",
+    "guide/figure-and-axes": "guide.md#figures-and-axes",
+    "guide/layout": "guide.md#figures-and-axes",
+    "guide/plot-types": "guide.md#plotting",
+    "guide/scales-and-ticks": "guide.md#configuring-an-axes",
+    "guide/styling-and-themes": "guide.md#themes",
+    "guide/colormaps-and-images": "guide.md#colormaps-and-colorbars",
+    "guide/math-and-annotations": "guide.md#text-and-math",
+    "guide/polar": "guide.md#polar-3d-and-animation",
+    "guide/3d": "guide.md#polar-3d-and-animation",
+    "guide/animation": "guide.md#polar-3d-and-animation",
+    "guide/saving": "guide.md#saving",
+    "guide/performance": "guide.md#large-data",
+    "api/figure": "api.md#figures",
+    "api/norms": "api.md#norms",
+    "api/scales": "api.md#scales",
+    "api/ticker": "api.md#tick-labels",
+    "api/colormaps": "api.md#colors-and-colormaps",
+    "api/palettes": "api.md#colors-and-colormaps",
+    "api/color": "api.md#colors-and-colormaps",
+    "api/text": "api.md#text",
+    "api/themes": "api.md#themes",
+    "api/animation": "api.md#animation",
+    "about/changelog": "changelog.md",
+    "about/contributing": REPOSITORY + "CONTRIBUTING.md",
+    "about/security": REPOSITORY + "SECURITY.md",
+    "about/license": REPOSITORY + "THIRD-PARTY-NOTICES.md",
+}
+
+PAGE = """<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Moved</title>
+<link rel="canonical" href="{url}">
+<meta http-equiv="refresh" content="0; url={url}">
+<p>This page has moved to <a href="{url}">{url}</a>.</p>
+</html>
+"""
 
 
-def on_post_page(output: str, page, config) -> str:
-    """Point notebook-to-notebook links at the rendered pages."""
-    if not page.file.src_uri.startswith("notebooks/"):
-        return output
-    if not page.file.src_uri.endswith(".ipynb"):
-        return output
+def on_page_content(content, **_):
+    """Docstrings announce code with ``::``, which Markdown shows as it is."""
+    return content.replace("::</p>", ":</p>")
 
-    # With `use_directory_urls` (the default) a notebook renders to
-    # `notebooks/<stem>/index.html`, so a sibling is one level up and one down.
-    # With it off, pages are flat `notebooks/<stem>.html`.
-    if config.get("use_directory_urls", True):
-        replacement = r'href="../\1/"'
-    else:
-        replacement = r'href="\1.html"'
-    return _SIBLING.sub(replacement, output)
+
+def on_post_build(config, **_):
+    for old, new in REDIRECTS.items():
+        if not new.startswith("https://"):
+            page, _, heading = new.partition(".md")
+            new = "../" * (old.count("/") + 1) + ("" if page == "index" else page + "/") + heading
+        target = Path(config["site_dir"], old, "index.html")
+        if target.exists():
+            raise ValueError(f"{old} is a page again; remove its redirect")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(PAGE.format(url=html.escape(new)), encoding="utf-8")

@@ -1,212 +1,557 @@
-"""The 3D projection layer.
+"""3D plots: the projection, depth order, clipping and the browser export."""
 
-`PLAN.md` specified a `pyplotrs-3d` crate that was never built: the camera and
-the per-vertex projection lived in Python, and a 60x60 surface spent about a
-quarter of its save there, growing with vertex count. The crate exists now and
-`_core.project3d` maps a whole mark's vertices in one pass.
-
-The camera math is tested in Rust (`crates/pyplotrs-3d`); these tests pin the
-Python side: that the batch projection agrees with the point-by-point one it
-replaced, and that the depth-sorting contract is what it claims to be.
-"""
-
-from __future__ import annotations
-
+import json
 import math
+import re
+from itertools import pairwise
+from pathlib import Path
+
+import pytest
 
 import pyplotrs as pp
-import pytest
-from pyplotrs import _pyplotrs_core as _core
-from pyplotrs import threed as _threed
+from pyplotrs._canvas import MARKERS
+from pyplotrs.axes3d import Camera
+
+from .conftest import decode_png, pixel
+from .drawn import RED, red, shapes, texts
+
+VIEWER = Path(pp.__file__).with_name("viewer3d.js")
+LIMITS = {"xlim": (0, 10), "ylim": (-1, 1), "zlim": (100, 200)}
+POINTS = [(0, -1, 100), (10, -1, 100), (0, 1, 100), (0, -1, 200), (3, 0.5, 160), (10, 1, 200)]
 
 
-def _helix(n=400, turns=3):
-    t = [i * turns * 2 * math.pi / n for i in range(n)]
-    return ([math.cos(v) for v in t],
-            [math.sin(v) for v in t],
-            [v / (turns * 2 * math.pi) for v in t])
+def screen(elev, azim, p):
+    """Where a point of the unit cube lands on a screen facing the camera."""
+    e, a = math.radians(elev), math.radians(azim)
+    x, y, z = p
+    u = -math.sin(a) * x + math.cos(a) * y
+    v = math.cos(e) * z - math.sin(e) * (math.cos(a) * x + math.sin(a) * y)
+    depth = math.cos(e) * (math.cos(a) * x + math.sin(a) * y) + math.sin(e) * z
+    return u, v, depth
 
 
-# -- the batch projection agrees with the camera it replaced ------------------
-
-def test_project3d_matches_the_python_camera():
-    """`threed.Camera3D` is still the reference for the axis chrome, so the
-    Rust batch path has to agree with it exactly or marks and chrome drift."""
-    elev, azim = 30.0, -60.0
-    cam = _threed.Camera3D(elev, azim)
-    frame = dict(xmin=0.0, xspan=2.0, ymin=-1.0, yspan=4.0, zmin=0.0, zspan=1.0,
-                 ccx=120.0, ccy=90.0, scx=0.05, scy=-0.1, scale=44.0)
-    xs = [0.0, 1.0, 2.0, 0.5]
-    ys = [-1.0, 0.0, 3.0, 1.0]
-    zs = [0.0, 0.5, 1.0, 0.25]
-
-    dxs, dys, dzs = _core.project3d(xs, ys, zs, elev, azim, *frame.values())
-
-    for i in range(len(xs)):
-        nx = (xs[i] - frame["xmin"]) / frame["xspan"] - 0.5
-        ny = (ys[i] - frame["ymin"]) / frame["yspan"] - 0.5
-        nz = (zs[i] - frame["zmin"]) / frame["zspan"] - 0.5
-        sx, sy, depth = cam.view((nx, ny, nz))
-        ex = frame["ccx"] + (sx - frame["scx"]) * frame["scale"]
-        ey = frame["ccy"] - (sy - frame["scy"]) * frame["scale"]
-        assert dxs[i] == pytest.approx(ex)
-        assert dys[i] == pytest.approx(ey)
-        assert dzs[i] == pytest.approx(depth)
+def unit(p):
+    spans = LIMITS.values()
+    return tuple((v - lo) / (hi - lo) - 0.5 for v, (lo, hi) in zip(p, spans, strict=True))
 
 
-def test_cube_bbox_matches_the_python_corners():
-    for elev, azim in [(30.0, -60.0), (0.0, 0.0), (75.0, 120.0)]:
-        cam = _threed.Camera3D(elev, azim)
-        sxs = [cam.view(c)[0] for c in _threed.CUBE_CORNERS]
-        sys_ = [cam.view(c)[1] for c in _threed.CUBE_CORNERS]
-        got = _core.cube_screen_bbox(elev, azim)
-        assert got[0] == pytest.approx(min(sxs))
-        assert got[1] == pytest.approx(max(sxs))
-        assert got[2] == pytest.approx(min(sys_))
-        assert got[3] == pytest.approx(max(sys_))
+CORNERS = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]
+VIEWS = [(30, -60), (0, -90), (0, 0), (89, -90), (-20, 135), (60, 200)]
 
 
-def test_project3d_handles_an_empty_mark():
-    dxs, dys, dzs = _core.project3d([], [], [], 30.0, -60.0,
-                                    0.0, 1.0, 0.0, 1.0, 0.0, 1.0,
-                                    0.0, 0.0, 0.0, 0.0, 1.0)
-    assert list(dxs) == list(dys) == list(dzs) == []
+def cube(fig):
+    """The outline of the cube on the page: that of its three far faces."""
+    xs, ys = zip(*(p for s in shapes(fig)[:3] for p in s.points), strict=True)
+    return min(xs), min(ys), max(xs), max(ys)
 
 
-# -- depth sorting ------------------------------------------------------------
-
-def test_line_depthsort_defaults_on():
-    import inspect
-    sig = inspect.signature(pp.Axes3D.plot).parameters
-    assert sig["depthsort"].default is True
-
-
-def test_depthsort_off_emits_one_path_per_line(tmp_path):
-    """The whole point of the escape hatch: a dense 3D line costs one stroked
-    path per *segment* when sorted, and exactly one when not."""
-    import re
-    hx, hy, hz = _helix(300)
-
-    def paths(depthsort):
-        fig, ax = pp.subplots(figsize=(260, 200), projection="3d")
-        ax.plot(hx, hy, hz, depthsort=depthsort)
-        out = tmp_path / f"ds_{depthsort}.svg"
-        fig.save(str(out))
-        return len(re.findall(r"<path", out.read_text(encoding="utf-8")))
-
-    many, one = paths(True), paths(False)
-    assert many > 250, f"sorted line should emit a path per segment, got {many}"
-    assert one < many - 200, f"unsorted line should collapse to one path, got {one}"
+def expected(fig, elev, azim, points):
+    """Page positions, given where the cube is and that it is drawn to scale."""
+    us, vs, _ = zip(*(screen(elev, azim, c) for c in CORNERS), strict=True)
+    left, top, right, bottom = cube(fig)
+    k = (right - left) / (max(us) - min(us))
+    assert k > 0 and bottom - top == pytest.approx(k * (max(vs) - min(vs)), abs=0.01)
+    cx, cy = (left + right) / 2, (top + bottom) / 2
+    mid = (max(us) + min(us)) / 2, (max(vs) + min(vs)) / 2
+    out = []
+    for p in points:
+        u, v, _ = screen(elev, azim, unit(p))
+        out.append((cx + k * (u - mid[0]), cy - k * (v - mid[1])))
+    return out
 
 
-def test_depthsort_changes_occlusion(tmp_path):
-    """A line passing behind a surface must be hidden when sorted and drawn
-    over it when not - that is the tradeoff the flag buys."""
-    hx, hy, hz = _helix(300)
-    k = 12
-    X = [[-1.2 + 2.4 * j / (k - 1) for j in range(k)] for _ in range(k)]
-    Y = [[-1.2 + 2.4 * i / (k - 1)] * k for i in range(k)]
-    Z = [[0.5] * k for _ in range(k)]
-
-    def render(depthsort):
-        fig, ax = pp.subplots(figsize=(240, 200), projection="3d")
-        ax.surface(X, Y, Z)
-        ax.plot(hx, hy, hz, depthsort=depthsort, color="C3")
-        out = tmp_path / f"occl_{depthsort}.png"
-        fig.save(str(out))
-        return out.read_bytes()
-
-    assert render(True) != render(False)
-
-
-@pytest.mark.parametrize("ext", ["png", "svg", "pdf"])
-def test_unsorted_line_renders_everywhere(ext, tmp_path):
-    hx, hy, hz = _helix(120)
-    fig, ax = pp.subplots(figsize=(240, 200), projection="3d")
-    ax.plot(hx, hy, hz, depthsort=False)
-    fig.save(str(tmp_path / f"u.{ext}"))
-
-
-def test_line3d_alpha_reaches_the_colour():
-    """`Axes3D.plot` took an `alpha` and dropped it: the color came from
-    `_next_color`, which does not fold opacity in."""
+@pytest.mark.parametrize(("elev", "azim"), VIEWS)
+@pytest.mark.parametrize("mark", ["scatter", "line", "quiver"])
+def test_points_are_projected_onto_the_page(mark, elev, azim):
     fig, ax = pp.subplots(projection="3d")
-    ax.plot([0, 1], [0, 1], [0, 1], alpha=0.4)
-    assert ax._marks3[0]["color"][3] < 255
-
-
-# -- every 3D mark takes alpha/label, same contract as the 2D marks -----------
-
-@pytest.mark.parametrize("kind", [
-    "bar3d", "wireframe", "contour3d", "quiver3d", "voxels",
-])
-def test_3d_mark_alpha_reaches_the_colour(kind):
-    """`surface`/`bar3d`/`wireframe`/`contour3d`/`quiver3d`/`voxels` all used
-    `_next_color`, which drops opacity - the same bug `plot` had, just never
-    checked on the marks Phase 7a restored."""
-    fig, ax = pp.subplots(projection="3d")
-    if kind == "bar3d":
-        ax.bar3d([0], [0], [0], [1], [1], [1], alpha=0.4)
-    elif kind == "wireframe":
-        ax.plot_wireframe([[0, 1]], [[0, 1]], [[0, 1]], alpha=0.4)
-    elif kind == "contour3d":
-        ax.contour3d([[0, 1], [1, 2]], [[0, 0], [1, 1]], [[0, 1], [1, 2]], alpha=0.4)
-    elif kind == "quiver3d":
-        ax.quiver3d([0], [0], [0], [1], [1], [1], alpha=0.4)
-    elif kind == "voxels":
-        ax.voxels([[[True]]], alpha=0.4)
-    m = ax._marks3[0]
-    color = m["colors"][0] if kind == "contour3d" else m["color"]
-    assert color[3] < 255
-
-
-@pytest.mark.parametrize("kind", ["surface", "trisurf"])
-def test_colormapped_3d_mark_label_reaches_the_legend(kind, tmp_path):
-    """`surface(..., label=...)` and `plot_trisurf(..., label=...)` followed by
-    `legend()` raised `KeyError('color')`: the shared `_legend_entries` fell
-    through to the branch that reads `m["color"]`, which colormapped 3D marks
-    never set. They now carry a swatch color (the colormap's midpoint) for
-    exactly this."""
-    k = 4
-    X = [[-1.0 + 2.0 * j / (k - 1) for j in range(k)] for _ in range(k)]
-    Y = [[-1.0 + 2.0 * i / (k - 1)] * k for i in range(k)]
-    Z = [[X[i][j] + Y[i][j] for j in range(k)] for i in range(k)]
-    fig, ax = pp.subplots(figsize=(240, 200), projection="3d")
-    if kind == "surface":
-        ax.surface(X, Y, Z, label="surf")
+    ax.set(elev=elev, azim=azim, **LIMITS)
+    xs, ys, zs = zip(*POINTS, strict=True)
+    want = expected(fig, elev, azim, POINTS)
+    if mark == "scatter":
+        ax.scatter(xs, ys, zs, color=RED)
+        got = [s.points[0] for s in red(fig)]
+        pairs = [[p] for p in want]
+    elif mark == "line":
+        ax.line(xs, ys, zs, color=RED)
+        got = [r for s in red(fig) for r in s.runs]
+        pairs = [[a, b] for a, b in pairwise(want)]
     else:
-        xs = [v for r in X for v in r]
-        ys = [v for r in Y for v in r]
-        zs = [v for r in Z for v in r]
-        ax.plot_trisurf(xs, ys, zs, label="tri")
+        ax.quiver([0], [-1], [100], [3], [1.5], [60], color=RED)
+        shaft, head = red(fig)
+        assert math.dist(head.points[0], want[4]) < 0.05
+        assert math.dist(want[0], want[4]) == pytest.approx(
+            math.dist(*shaft.points) + math.dist(shaft.points[1], want[4]), abs=0.05
+        )
+        got = [[want[0], shaft.points[0]]]
+        pairs = [[want[0], want[0]]]
+    got = [g if isinstance(g, list) else [g] for g in got]
+    for pair in pairs:
+        assert any(
+            all(math.dist(a, b) < 0.05 for a, b in zip(g, order, strict=True))
+            for g in got
+            for order in (pair, pair[::-1])
+        ), pair
+    assert len(got) == len(pairs)
+
+
+def test_surface_cells_join_their_corners():
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(elev=30, azim=-60, **LIMITS)
+    ax.surface([0, 10], [-1, 1], [[100, 150], [150, 200]], color=RED, cmap=None)
+    corners = [(0, -1, 100), (10, -1, 150), (10, 1, 200), (0, 1, 150)]
+    (cell,) = [s for s in shapes(fig) if s.fill == RED]
+    for p in expected(fig, 30, -60, corners):
+        assert min(math.dist(p, q) for q in cell.points) < 0.05
+
+
+@pytest.mark.parametrize(("elev", "azim"), [(30, -60), (30, 120), (-30, -60)])
+def test_what_is_nearer_is_drawn_last(elev, azim):
+    fig, ax = pp.subplots(projection="3d")
+    ax.scatter([0, 1, 0, 1], [0, 0, 1, 1], [0, 0, 0, 1], color=RED)
+    ax.bar3d([0], [0], [0], 0.3, 0.3, 0.3, color="b")
+    ax.set(elev=elev, azim=azim, xlim=(0, 1), ylim=(0, 1), zlim=(0, 1))
+    where = {
+        tuple(round(v, 1) for v in p): screen(elev, azim, [c - 0.5 for c in q])[2]
+        for q in [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 1)]
+        for p in [corner(fig, elev, azim, q)]
+    }
+    order = [tuple(round(v, 1) for v in s.points[0]) for s in red(fig)]
+    depths = [where[min(where, key=lambda k: math.dist(k, p))] for p in order]
+    assert depths == sorted(depths)
+
+
+def corner(fig, elev, azim, p):
+    x, y, z = p
+    return expected(fig, elev, azim, [(10 * x, 2 * y - 1, 100 + 100 * z)])[0]
+
+
+def test_a_surface_hides_what_is_behind_it():
+    def reds(z):
+        fig, ax = pp.subplots(projection="3d", figsize=(150, 150))
+        ax.surface([0, 0.5, 1], [0, 0.5, 1], [[0.5] * 3] * 3, color="b")
+        ax.scatter([0.5], [0.5], [z], color=RED, size=12)
+        ax.set(elev=60, azim=-60, xlim=(0, 1), ylim=(0, 1), zlim=(0, 1))
+        _, _, rows = decode_png(fig.to_bytes("png", dpi=72))
+        return sum(pixel(rows, x, y)[:2] == (255, 0) for y in range(150) for x in range(150))
+
+    assert reds(0.9) > 60 and reds(0.1) == 0
+
+
+def test_tick_labels_name_the_limits():
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(xlabel="along", ylabel="across", zlabel="up", title="cube", **LIMITS)
+    drawn = [s for s, _ in texts(fig)]
+    assert {"along", "across", "up", "cube"} <= set(drawn)
+    # The z axis meets the y axis at 100, where one label must do.
+    assert {"0.0", "10.0", "125", "200"} <= set(drawn)
+    # At this view x grows to the right along the front, and z upward.
+    at = dict(texts(fig))
+    assert at["2.5"][0] < at["10.0"][0] and at["200"][1] < at["125"][1]
+
+
+@pytest.mark.parametrize("mark", ["scatter", "line", "surface", "wireframe", "bar3d"])
+def test_alpha_and_label_reach_every_3d_mark(mark):
+    fig, ax = pp.subplots(projection="3d")
+    kw = {"color": RED, "alpha": 0.4, "label": "k"}
+    if mark in ("surface", "wireframe"):
+        getattr(ax, mark)([0, 1], [0, 1], [[0, 1], [1, 2]], **kw)
+    elif mark == "bar3d":
+        ax.bar3d([0], [0], [0], 1, 1, 1, **kw)
+    else:
+        getattr(ax, mark)([0, 1], [0, 1], [0, 1], **kw)
     ax.legend()
-    entries = ax._legend_entries()
-    assert len(entries) == 1
-    assert entries[0]["color"][3] == 255  # opaque by default, not dropped
-    fig.save(str(tmp_path / f"{kind}_legend.png"))  # must not raise
+    paints = [c for s in shapes(fig) for c in (s.fill, s.stroke) if c and c[:3] == RED[:3]]
+    assert paints and all(c[3] == 102 for c in paints)
+    assert "k" in dict(texts(fig))
 
 
-# -- the vertex-heavy marks still draw the same picture -----------------------
+def test_limits_cover_every_mark():
+    _, ax = pp.subplots(projection="3d")
+    ax.bar3d([0], [0], [0], 4, 2, 10)
+    ax.quiver([1], [1], [1], [-3], [0], [0])
+    assert ax.get_xlim() == pytest.approx((-2.3, 4.3))
+    assert ax.get_ylim() == pytest.approx((-0.1, 2.1))
+    assert ax.get_zlim() == pytest.approx((-0.5, 10.5))
+    ax.set(zlim=(0, 1))
+    assert ax.get_zlim() == (0, 1)
 
-@pytest.mark.parametrize("kind", ["surface", "wireframe", "scatter", "line", "trisurf"])
-def test_vertex_heavy_marks_render(kind, tmp_path):
-    k = 10
-    X = [[-2 + 4 * j / (k - 1) for j in range(k)] for _ in range(k)]
-    Y = [[-2 + 4 * i / (k - 1)] * k for i in range(k)]
-    Z = [[math.sin(X[i][j]) * math.cos(Y[i][j]) for j in range(k)] for i in range(k)]
-    fig, ax = pp.subplots(figsize=(240, 200), projection="3d")
-    if kind == "surface":
-        ax.surface(X, Y, Z)
-    elif kind == "wireframe":
-        ax.plot_wireframe(X, Y, Z)
-    elif kind == "scatter":
-        ax.scatter([v for r in X for v in r], [v for r in Y for v in r],
-                   [v for r in Z for v in r])
-    elif kind == "line":
-        ax.plot(*_helix(120))
+
+def test_limits_may_leave_an_end_automatic():
+    _, ax = pp.subplots(projection="3d")
+    ax.line([0, 10], [1, 1], [0.3, 0.1 + 0.2])
+    ax.set(xlim=(2, None), ylim=(None, 5))
+    assert ax.get_xlim() == pytest.approx((2, 10.5))
+    assert ax.get_ylim()[0] < 1 and ax.get_ylim()[1] == 5
+    lo, hi = ax.get_zlim()
+    assert hi - lo > 0.01  # a rounding error is not a range to zoom into
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"xlim": 5}, "xlim must be a pair"),
+        ({"zlim": (0, math.nan)}, "must be finite"),
+        ({"ylim": ("a", 1)}, "ylim must be a number"),
+        ({"elev": math.inf}, "elev must be finite"),
+        ({"azim": "left"}, "azim must be a number"),
+    ],
+)
+def test_settings_are_checked(settings, message):
+    _, ax = pp.subplots(projection="3d")
+    with pytest.raises((TypeError, ValueError), match=message):
+        ax.set(**settings)
+
+
+def test_points_without_a_height_are_left_out():
+    def drawn(z, **kw):
+        fig, ax = pp.subplots(projection="3d")
+        ax.scatter([0, 1, 2, 3], [0, 1, 2, 3], z, color=RED)
+        ax.set(xlim=(-1, 4), ylim=(-1, 4), zlim=(-1, 4))
+        return [s.points[0] for s in red(fig)]
+
+    whole, holes = drawn([0, 1, 2, 3]), drawn([0, math.nan, 2, math.inf])
+    assert len(whole) == 4 and len(holes) == 2
+    assert all(p in whole for p in holes)
+
+
+def test_an_arrow_shows_where_it_points():
+    def heads(elev, **limits):
+        fig, ax = pp.subplots(projection="3d")
+        ax.quiver([0], [0], [0], [0], [0], [1], color=RED, linewidth=0)
+        ax.set(elev=elev, azim=0, xlim=(-1, 1), ylim=(-1, 1), **{"zlim": (-1, 1), **limits})
+        return [s.bounds for s in red(fig)]
+
+    ((left, top, right, bottom),) = heads(0)  # across the view
+    assert (right - left, bottom - top) == pytest.approx((4.4, 5.0), abs=0.05)
+    ((left, top, right, bottom),) = heads(90)  # at the viewer
+    assert (right - left, bottom - top) == pytest.approx((4.4, 4.4), abs=0.05)
+    assert not heads(0, zlim=(-1, 0.5))  # the head is out of sight
+
+
+def test_data_outside_the_limits_stay_out():
+    fig, ax = pp.subplots(projection="3d")
+    ax.line([0, 3], [0, 0.5], [0, 0.5], color=RED)
+    ax.scatter([5], [0.5], [0.5], color=RED)
+    ax.set(xlim=(0, 1), ylim=(0, 1), zlim=(0, 1))
+    panes = [p for s in shapes(fig) if s.fill and len(s.points) == 4 for p in s.points]
+    right = max(x for x, _ in panes)
+    assert all(x <= right + 1 for s in red(fig) for x, _ in s.points)
+
+
+def test_looking_straight_down_keeps_the_azimuth():
+    a, b = Camera(90, 0), Camera(89.999, 0)
+    assert a.right == pytest.approx(b.right, abs=1e-3)
+
+
+# -- the interactive page --------------------------------------------------------------------
+
+
+def payload(fig):
+    html = fig.to_bytes("html").decode()
+    start = html.index("const FIG = ") + len("const FIG = ")
+    return html, json.JSONDecoder().raw_decode(html[start:])[0]
+
+
+def test_the_browser_page_holds_the_data_in_the_unit_cube():
+    fig, ax = pp.subplots(projection="3d")
+    ax.scatter([0, 10], [-1, 1], [100, 200], color=RED, label="pts")
+    ax.line([0, 5], [0, 0], [150, 200], color="b", linestyle="--")
+    ax.surface([0, 10], [-1, 1], [[100, 100], [200, 200]], cmap="gray")
+    ax.set(title="A </script> title", elev=12, azim=34, **LIMITS)
+    ax.legend()
+    html, fig3d = payload(fig)
+    assert html.count("</script>") == 1
+    assert "http://" not in html.replace("http://www.w3.org", "") and "https://" not in html
+    (view,) = fig3d["axes"]
+    points, line, surface = view["marks"]
+    assert [m["kind"] for m in view["marks"]] == ["pt", "seg", "poly"]
+    assert (view["elev"], view["azim"]) == (12, 34)
+    assert points["verts"] == [[-0.5] * 3, [0.5] * 3] and points["color"] == [255, 0, 0, 255]
+    assert line["verts"] == [[-0.5, 0, 0], [0, 0, 0.5]] and line["dash"]
+    assert surface["items"] == [[0, 1, 3, 2]]
+    assert surface["verts"][1] == [0.5, -0.5, -0.5]
+    assert [e["label"] for e in view["legend"]["entries"]] == ["pts"]
+    assert view["zticks"][0] == [-0.5, "100"] and view["zticks"][-1] == [0.5, "200"]
+
+
+@pytest.mark.parametrize("mark", ["bar3d", "quiver", "mixed"])
+def test_the_browser_page_leaves_nothing_out(mark):
+    fig, axs = pp.subplots(1, 2, projection="3d")
+    if mark == "bar3d":
+        axs[0].bar3d([0], [0], [0], 1, 1, 1)
+    elif mark == "quiver":
+        axs[0].quiver([0], [0], [0], [1], [1], [1])
     else:
-        xs = [v for r in X for v in r]
-        ys = [v for r in Y for v in r]
-        zs = [v for r in Z for v in r]
-        ax.plot_trisurf(xs[:40], ys[:40], zs[:40])
-    fig.save(str(tmp_path / f"{kind}.png"))
+        fig = pp.figure(nrows=1, ncols=2)
+        fig.add_axes(0, 0, projection="3d").scatter([0], [0], [0])
+        fig.add_axes(0, 1).line([0, 1], [0, 1])
+    assert payload(fig)[1]["axes"][0]["marks"]
+
+
+@pytest.mark.parametrize(("elev", "azim"), [v for v in VIEWS if v[0] not in (0, 89)])
+def test_the_panes_stand_behind_the_data(elev, azim):
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(elev=elev, azim=azim, **LIMITS)
+    panes = [s for s in shapes(fig) if s.fill and s.stroke and len(s.points) == 4]
+    faces = []
+    for axis in range(3):
+        depth = {}
+        for side in (-0.5, 0.5):
+            center = [0.0, 0.0, 0.0]
+            center[axis] = side
+            depth[side] = screen(elev, azim, center)[2]
+        faces.append((axis, min(depth, key=depth.get)))
+    want = [
+        {tuple(c > 0 for c in corner) for corner in CORNERS if corner[axis] == side}
+        for axis, side in faces
+    ]
+    got = []
+    for pane in panes:
+        near = [
+            min(CORNERS, key=lambda c: math.dist(corner(fig, elev, azim, [v + 0.5 for v in c]), p))
+            for p in pane.points
+        ]
+        got.append({tuple(v > 0 for v in c) for c in near})
+    assert len(got) == 3 and all(face in got for face in want)
+
+
+def test_boxes_stand_on_their_base():
+    fig, ax = pp.subplots(projection="3d")
+    ax.bar3d([2], [-0.5], [120], 3, 0.5, 40, color=(200, 100, 40))
+    ax.set(elev=30, azim=-60, **LIMITS)
+    faces = [s for s in shapes(fig) if s.fill == (200, 100, 40, 255)]
+    corners = [(x, y, z) for x in (2, 5) for y in (-0.5, 0) for z in (120, 160)]
+    drawn = {(round(x, 1), round(y, 1)) for s in faces for x, y in s.points}
+    want = expected(fig, 30, -60, corners)
+    assert len(faces) == 6 and all(min(math.dist(p, q) for q in drawn) < 0.1 for p in want)
+    assert all(min(math.dist(p, q) for q in want) < 0.1 for p in drawn)
+    # Each face joins the four corners that share one coordinate.
+    joined = {
+        frozenset(min(range(8), key=lambda i: math.dist(want[i], q)) for q in s.points)
+        for s in faces
+    }
+    sides = [(k, v) for k in range(3) for v in {c[k] for c in corners}]
+    assert joined == {frozenset(i for i in range(8) if corners[i][k] == v) for k, v in sides}
+    assert {s.stroke for s in faces} == {(130, 65, 26, 255)}  # darker edges tell faces apart
+
+
+def test_surface_cells_take_the_color_of_their_mean_height():
+    fig, ax = pp.subplots(projection="3d")
+    ax.surface([0, 1, 2], [0, 1], [[0, 4, 8], [2, 2, 8]], cmap="viridis")
+    cmap = pp.colormaps.get("viridis")
+    fills = {s.fill for s in shapes(fig) if s.fill and s.fill == s.stroke}
+    assert fills == {cmap(2 / 8), cmap(5.5 / 8)}
+
+
+def test_tick_labels_stand_outside_the_box():
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(elev=30, azim=-60, xlabel="along x", ylabel="along y", zlabel="along z", **LIMITS)
+    measure, size = fig._render().measure, ax.theme.axis_label_size
+    drawn = dict(texts(fig))
+    # Seen from here, x runs along the front left edge, y along the front right, z on the left.
+    for label, p in (("x", (5, -1, 100)), ("y", (10, 0, 100)), ("z", (0, -1, 150))):
+        x, y = drawn[f"along {label}"]
+        e = measure(f"along {label}", size)
+        at = (x + e.width / 2, y - (e.ascent - e.depth) / 2)
+        (edge,), (center,) = (expected(fig, 30, -60, [q]) for q in (p, (5, 0, 150)))
+        out = [b - a for a, b in zip(edge, at, strict=True)]
+        away = [b - a for a, b in zip(center, edge, strict=True)]
+        assert 10 < math.hypot(*out) < 60 and out[0] * away[0] + out[1] * away[1] > 0, label
+
+
+def test_grid_lines_run_across_the_panes_at_the_ticks():
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(elev=30, azim=-60, **LIMITS)
+    lines = {
+        frozenset((round(x, 1), round(y, 1)) for x, y in run)
+        for s in shapes(fig)
+        if s.stroke and not s.fill and s.width == 0.6
+        for run in s.runs
+    }
+    spans = [(0, 10), (-1, 1), (100, 200)]
+    ends = set()
+    for axis, (lo, hi) in enumerate(spans):
+        for v in pp.scales.Linear().ticks(lo, hi, 5):
+            for across in range(3):
+                if across == axis:
+                    continue
+                fixed = 3 - axis - across
+                # From here the far sides are the low x, the high y and the low z.
+                p = [0.0, 0.0, 0.0]
+                p[axis], p[fixed] = v[0], (0, 1, 100)[fixed]
+                pair = [[*p], [*p]]
+                pair[0][across], pair[1][across] = spans[across]
+                a, b = expected(fig, 30, -60, pair)
+                ends.add(
+                    frozenset(((round(a[0], 1), round(a[1], 1)), (round(b[0], 1), round(b[1], 1))))
+                )
+    assert len(ends) >= 18 and len(lines) == len(ends)
+    for line in lines:
+        assert any(all(min(math.dist(p, q) for q in end) < 0.2 for p in line) for end in ends), line
+
+
+@pytest.mark.parametrize("size", [(120, 400), (400, 120)])
+def test_the_box_fits_a_narrow_page(size):
+    fig, ax = pp.subplots(projection="3d", figsize=size)
+    ax.scatter([0, 10], [-1, 1], [100, 200], color=RED)
+    ax.set(elev=30, azim=-60, **LIMITS)
+    drawn = sorted(s.points[0] for s in red(fig))
+    want = sorted(expected(fig, 30, -60, [(0, -1, 100), (10, 1, 200)]))
+    assert all(math.dist(p, q) < 0.05 for p, q in zip(drawn, want, strict=True))
+    left, top, right, bottom = cube(fig)
+    assert 0 < left < right < size[0] and 0 < top < bottom < size[1]
+
+
+def page_of(fig):
+    return payload(fig)[1]["axes"][0]
+
+
+def panes(fig):
+    """The corners of the three far faces, those of the floor first."""
+    return [s.points[:4] for s in shapes(fig)[:5:2]]
+
+
+def edges(fig):
+    """How long the edges of the panes are that run along x, y and z, from the side."""
+    floor, side, back = panes(fig)
+    return math.dist(*floor[:2]), math.dist(*side[:2]), math.dist(*back[1:3])
+
+
+def test_equal_aspect_draws_one_unit_equally_long():
+    fig, ax = pp.subplots(projection="3d")
+    ax.scatter([0], [0], [0], color="b")
+    ax.set(xlim=(0, 40), ylim=(0, 20), zlim=(10, 20), aspect="equal")
+    ax.set(elev=0, azim=-90)  # from the front: x and z are seen at full length
+    x, _, z = edges(fig)
+    assert x == pytest.approx(4 * z, rel=1e-3)
+    ax.set(elev=0, azim=0)  # from the side: y and z
+    _, y, z = edges(fig)
+    assert y == pytest.approx(2 * z, rel=1e-3)
+    ax.set(aspect="auto")
+    _, y, z = edges(fig)
+    assert y == pytest.approx(z, rel=1e-3)
+    ax.set(aspect=(1, 3, 1))
+    _, y, z = edges(fig)
+    assert y == pytest.approx(3 * z, rel=1e-3)
+
+
+@pytest.mark.parametrize("aspect", ["equal", (3, 1, 2)])
+def test_a_box_that_is_no_cube_holds_its_points(aspect):
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(xlim=(0, 4), ylim=(0, 2), zlim=(0, 1), aspect=aspect, azim=-60, elev=30)
+    corners = [(x, y, z) for x in (0, 4) for y in (0, 2) for z in (0, 1)]
+    ax.scatter(*zip(*corners, strict=True), color=RED, size=1)
+    points = sorted(s.points[0] for s in red(fig))
+    drawn = {(round(x, 1), round(y, 1)) for pane in panes(fig) for x, y in pane}
+    # Every corner of the panes is one of the box; one of its eight belongs to no pane.
+    assert len(drawn) == 7
+    for p in drawn:
+        assert min(math.dist(p, q) for q in points) < 0.15
+    page = page_of(fig)
+    for i, half in enumerate(page["half"]):
+        assert {abs(v[i]) for v in page["marks"][0]["verts"]} == {round(half, 5)}
+    assert max(page["half"]) == 0.5
+
+
+def test_short_sides_have_fewer_ticks_but_two():
+    fig, ax = pp.subplots(projection="3d", figsize=(300, 300))
+    ax.set(xlim=(0, 10), ylim=(0, 10), zlim=(-1.55, 1.4), aspect="equal")
+    ticks = page_of(fig)
+    assert len(ticks["xticks"]) > len(ticks["zticks"]) >= 2
+
+
+@pytest.mark.parametrize(
+    ("aspect", "message"),
+    [
+        ("cube", "aspect must be 'auto' or 'equal'"),
+        ((1, 2), "three lengths"),
+        ((1, 0, 1), "more than 0"),
+        (2, "must be a list"),
+    ],
+)
+def test_the_aspect_is_checked(aspect, message):
+    _, ax = pp.subplots(projection="3d")
+    with pytest.raises((TypeError, ValueError), match=message):
+        ax.set(aspect=aspect)
+
+
+def test_points_take_the_color_of_their_value():
+    fig, ax = pp.subplots(projection="3d")
+    m = ax.scatter([0, 1, 2], [0, 0, 0], [0, 0, 0], c=[5, 7, 9], cmap="viridis", marker="s")
+    cm = pp.colormaps.get("viridis")
+    page = page_of(fig)["marks"][0]
+    want = [cm(0.0), cm(0.5), cm(1.0)]
+    assert [tuple(c) for c in page["colors"]] == want
+    assert m.norm.limits == (5, 9)
+    fig.colorbar(m, label="speed")
+    assert "speed" in [t for t, _ in texts(fig)]
+    m.values = [9, 7, 5]
+    assert [tuple(c) for c in page_of(fig)["marks"][0]["colors"]] == want[::-1]
+    m.color = "red"  # which leaves the colorbar nothing to show
+    assert page_of(fig)["marks"][0]["colors"] is None
+    assert "speed" not in [t for t, _ in texts(fig)]
+
+
+def test_points_may_each_have_a_size_and_a_color():
+    fig, ax = pp.subplots(projection="3d")
+    ax.set(xlim=(0, 3), elev=0, azim=-90)
+    m = ax.scatter(
+        [0, 1, 2, 3], [0] * 4, [0] * 4, size=[4, 8, math.nan, 12], color=["r", "g", "b", RED]
+    )
+    sized = [s for s in shapes(fig) if s.fill in map(ax.theme.color, "rgb") or s.fill == RED]
+    wide = {s.fill: max(x for x, _ in s.points) - min(x for x, _ in s.points) for s in sized}
+    assert wide == {
+        ax.theme.color("r"): pytest.approx(4, abs=0.05),
+        ax.theme.color("g"): pytest.approx(8, abs=0.05),
+        RED: pytest.approx(12, abs=0.05),
+    }
+    page = page_of(fig)["marks"][0]
+    assert page["sizes"][:2] == [4, 8]
+    assert page["sizes"][3] == 12
+    m.size = 5
+    assert page_of(fig)["marks"][0]["sizes"] is None
+
+
+def test_a_line_takes_the_colors_of_its_values():
+    fig, ax = pp.subplots(projection="3d")
+    ax.line([0, 1, 2], [0, 1, 2], [0, 1, 2], c=[0, 1, 2], cmap="viridis")
+    cm = pp.colormaps.get("viridis")
+    assert {s.stroke for s in shapes(fig)} >= {cm(0.25), cm(0.75)}
+    # Classes have no color in between, so it changes halfway.
+    fig, ax = pp.subplots(projection="3d")
+    norm = pp.norms.BoundaryNorm([-0.5, 0.5, 1.5])
+    ax.line([0, 1, 2], [0, 1, 2], [0, 1, 2], c=[0, 1, 1], norm=norm, cmap="viridis")
+    page = page_of(fig)["marks"][0]
+    low, high = (list(cm(norm(v))) for v in (0, 1))
+    assert page["colors"] == [low, high, high, high]
+    ends, middle = (page["verts"][0], page["verts"][2]), page["verts"][1]
+    assert middle == pytest.approx([(a + b) / 2 for a, b in zip(*ends, strict=True)], abs=1e-4)
+
+
+def test_values_must_match_the_points():
+    _, ax = pp.subplots(projection="3d")
+    with pytest.raises(ValueError, match="x and c of equal length; got x=3, c=2"):
+        ax.scatter([0, 1, 2], [0, 1, 2], [0, 1, 2], c=[1, 2])
+    with pytest.raises(ValueError, match="size needs one number or 3 values, got 2"):
+        ax.scatter([0, 1, 2], [0, 1, 2], [0, 1, 2], size=[1, 2])
+    with pytest.raises(ValueError, match="2 colors for 3 points"):
+        ax.scatter([0, 1, 2], [0, 1, 2], [0, 1, 2], color=["r", "b"])
+    with pytest.raises(ValueError, match="size must be 0 or more"):
+        ax.scatter([0, 1, 2], [0, 1, 2], [0, 1, 2], size=[1, -2, 1])
+
+
+@pytest.mark.parametrize("marker", MARKERS)
+def test_the_viewer_draws_the_markers_of_the_files(marker):
+    fig, ax = pp.subplots()
+    ax.scatter([1], [1], marker=marker, size=20)
+    svg = fig.to_bytes("svg").decode()
+    path = re.search(r'<path id="[^"]*-m0"[^>]* d="([^"]*)"', svg)[1]
+    drawn = [float(v) / 10 for v in re.findall(r"-?[\d.]+", path)]
+    table = re.search(
+        rf'^  "{re.escape(marker)}": (.*),$', VIEWER.read_text(encoding="utf-8"), re.M
+    )
+    if marker == "o":  # what is not in a table is a circle
+        assert table is None
+        return
+    want = [v for point in json.loads(table[1]) for v in point]
+    assert drawn == pytest.approx(want, abs=1e-3)

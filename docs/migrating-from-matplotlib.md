@@ -1,185 +1,185 @@
 # Coming from matplotlib
 
-pyplotrs deliberately looks like matplotlib where matplotlib got it right, and
-deliberately differs where a second try can do better. This page is the list of
-differences, so you can port a script without guessing.
+Most names are the same: `subplots`, `scatter`, `errorbar`, `imshow`, `twinx`,
+`colorbar` and `subplot_mosaic` do what you expect. This page lists what
+differs. Calling one of matplotlib's common names that does not exist here raises
+an error that says what to use instead.
 
-If a name exists in both libraries it means the same thing. The differences
-below are the ones worth knowing before you start.
+## What differs
 
-Throughout the documentation pyplotrs is imported as `pp`, and `plt` is left to
-mean `matplotlib.pyplot`. On this page in particular that is what lets the two
-libraries share a code block without a caption saying which is which.
+### Every figure is an object
 
-!!! tip "See it rather than read it"
-    The [coming-from-matplotlib notebook](notebooks/02_from_matplotlib.ipynb)
-    is this page with the pictures: ten plot types rendered by both libraries
-    from the same data, side by side, so the differences in the defaults are
-    visible rather than described.
+There is no current figure and no `plt.plot`. You hold the figure and its axes,
+and call methods on them:
 
-## The five that matter
-
-### 1. There is no pyplot state machine
-
-No current figure, no current axes, no `plt.plot(...)`, no `plt.show()`.
-`subplots` hands you objects and you hold onto them.
-
-```python
-# matplotlib
+```python title="matplotlib"
 import matplotlib.pyplot as plt
-plt.plot(xs, ys)
-plt.xlabel("x")
-plt.savefig("out.png")
 
-# pyplotrs
+plt.figure(figsize=(3.5, 2.8))
+plt.plot(x, y, "--", label="fit")
+plt.xlabel("time (s)")
+plt.xlim(0, 10)
+plt.legend()
+plt.savefig("fit.pdf")
+```
+
+```python title="pyplotrs"
 import pyplotrs as pp
-fig, ax = pp.subplots()
-ax.line(xs, ys)
-ax.set(xlabel="x")
-fig.save("out.png")
+
+fig, ax = pp.subplots(figsize=(3.5, 2.8), units="in")
+ax.line(x, y, linestyle="--", label="fit")
+ax.set(xlabel="time (s)", xlim=(0, 10))
+ax.legend()
+fig.save("fit.pdf")
 ```
 
-Everything follows from this: a function that builds a figure returns it, two
-figures never interfere, and threads are safe by construction.
+### One `set` for all axes settings
 
-### 2. `set(**kwargs)` replaces the setter family
+Labels, limits, scales, ticks, grid and aspect are arguments of one call,
+`ax.set(...)`. Read them back with `get_xlim()`, `get_xticks()` and so on, which
+report what will be drawn.
 
-There is no `set_xlabel` / `set_xlim` / `set_xscale` / `set_xticks`. One method
-writes an axes:
+### `line` for lines, `scatter` for markers
+
+`ax.line` also draws markers on its points (`marker="o"`), but there are no format
+strings such as `"r--o"`: write `color="r", linestyle="--", marker="o"`.
+
+### Sizes are in points
+
+- `figsize` is in points (72 to the inch) unless you pass `units="in"`, `"mm"` or
+  `"cm"`. The default, 250 x 200 points, is one journal column.
+- A marker's `size` is its **diameter** in points, not an area: matplotlib's
+  `s=36` is `size=6`.
+- `linewidth` is always a stroke in points, and `width` an extent in data units.
+  The short forms `lw`, `ls` and `ms` do not exist.
+
+### Colors follow the theme
+
+`"C0"`, `"C1"`, ... are the colors of the figure's theme, not of `tab10`. Named
+colors, hex strings, `"0.7"`, `"tab:blue"`, `("red", 0.5)` and tuples of 0-1
+fractions work as they do in matplotlib; a
+tuple of integers is 0-255 bytes, so write red as `(1.0, 0.0, 0.0)`.
+
+To keep matplotlib's colors:
 
 ```python
-ax.set(title="…", xlabel="x", ylabel="y", xlim=(0, 10),
-       yscale="log", xticks=[0, 5, 10], grid=True)
+pp.set_theme(palette=pp.colormaps.palette("tab10"))
 ```
 
-and the `get_*` accessors read it back, reporting the **effective** value —
-`get_xlim()` on an axes with no explicit limit returns the autoscaled range.
+### Themes instead of `rcParams`
 
-### 3. `line`, not `plot`
-
-The 2D line mark is [`line`][pyplotrs.axes.Axes.line]. (`plot` *is* the name on
-3D and polar axes, where it is unambiguous.) Marks return the axes, so calls
-chain.
-
-### 4. One name per concept, one unit per quantity
-
-- A stroke width is **`linewidth`** on every method that draws one. There is no
-  `lw` abbreviation, and `width` only ever means an extent in data units — a
-  bar's thickness, a rectangle's span.
-- Marker size is **`markersize`**, a *diameter in points*, on every mark
-  including `scatter`. matplotlib's `s` (an area in pt²) is accepted as `size=`,
-  so `size=36` and `markersize=6` agree.
-- `alpha` and `zorder` are accepted on every mark, not on a subset.
-
-### 5. `fig.save(path)`, format from the extension
+A [`Theme`][pyplotrs.Theme] holds every default. Pass one per figure, or change
+the default for the session:
 
 ```python
-fig.save("out.pdf")                     # not fig.savefig(...)
-fig.save("out.png", dpi=300)
-fig.save("out.html")                    # matplotlib has no equivalent
-fig.save("out.pdf", tagged=True)        # accessible, tagged PDF
+mine = pp.themes.default.replace(grid=True, tick_direction="in")
+fig, ax = pp.subplots(theme=mine)
+pp.set_theme(font_family=("Helvetica", "Arial"), axis_label_size=8)
 ```
+
+### Layout needs no call
+
+Room for titles, tick labels, colorbars and legends is measured before anything
+is drawn, so there is no `tight_layout` or `constrained_layout`, and plots in a
+grid line up.
 
 ## Translation table
 
+Every entry on the right runs as written, given an `ax`, or a 3D `ax3`, and your data.
+
+### Figures
+
 | matplotlib | pyplotrs |
 |---|---|
-| `plt.subplots(...)` | `pp.subplots(...)` — same signature, plus `theme=`, `units=` |
+| `plt.subplots(2, 2, sharex=True)` | `pp.subplots(2, 2, sharex=True)` |
+| `plt.subplots(figsize=(4, 3))` | `pp.subplots(figsize=(4, 3), units="in")` |
+| `plt.subplots(subplot_kw={"projection": "polar"})` | `pp.subplots(projection="polar")` |
+| `axs[0, 1]` | `axs[0][1]` |
+| `plt.subplot_mosaic("AB;CD")` | `pp.subplot_mosaic("AB;CD")` |
+| `fig.add_gridspec(2, 3)` and `fig.add_subplot(gs[0, :2])` | `pp.figure(nrows=2, ncols=3).add_axes(0, 0, colspan=2)` |
+| `fig.suptitle("Title")` | `fig.suptitle("Title")` |
+| `fig.colorbar(im, ax=ax, label="mV")` | `fig.colorbar(im, label="mV")` |
+| `fig.colorbar(im, ax=axs, extend="max")` | `fig.colorbar(im, ax=axs, extend="max")`; by default the ends show by themselves whether there are values beyond |
+| `ax.legend(bbox_to_anchor=(1.05, 1), loc="upper left")` | `ax.legend("outside right")` |
+| `fig.savefig("f.png", dpi=300)` | `fig.save("f.png", dpi=300)` |
+| `fig.savefig(buffer, format="pdf")` | `fig.save(buffer, format="pdf")` |
+| `ax.scatter(x, y, rasterized=True)` | `ax.scatter(x, y).rasterized = True` |
+| `ax.text(1, 2, "a", path_effects=[withStroke(...)])` | `ax.text(1, 2, "a", halo="w")` |
+| `fig.tight_layout()` | not needed |
+| `plt.show()` | not needed in a notebook; elsewhere, save and open the file |
+
+### Marks
+
+| matplotlib | pyplotrs |
+|---|---|
 | `ax.plot(x, y)` | `ax.line(x, y)` |
-| `ax.plot(x, y, "o")` | `ax.line(x, y, marker="o", linestyle="none")` or `ax.scatter(x, y)` |
-| `ax.scatter(x, y, s=36)` | `ax.scatter(x, y, markersize=6)` (or `size=36`) |
-| `ax.set_xlabel("x")` | `ax.set(xlabel="x")` |
-| `ax.set_xlim(0, 1)` | `ax.set(xlim=(0, 1))` |
-| `ax.set_xscale("log")` | `ax.set(xscale="log")` |
-| `ax.set_xticks([...])` | `ax.set(xticks=[...])` |
-| `ax.set_xticklabels([...])` | `ax.set(xticklabels=[...])` |
-| `ax.grid(True)` | `ax.set(grid=True)` |
-| `ax.tick_params(direction="in")` | `ax.set(tick_direction="in")` |
-| `ax.xaxis.set_major_formatter(f)` | `ax.set(xformatter=f)` |
-| `ax.margins(0.2)` | `ax.set(margin=0.2)` |
+| `ax.plot(x, y, "o", ms=4)` | `ax.scatter(x, y, size=4)` |
+| `ax.plot(x, y, "r--", lw=2)` | `ax.line(x, y, color="r", linestyle="--", linewidth=2)` |
+| `ax.semilogy(x, y)` | `ax.line(x, y)` and `ax.set(yscale="log")` |
+| `ax.scatter(x, y, s=36, c=v)` | `ax.scatter(x, y, size=6, c=v)` |
+| `LineCollection` colored by value | `ax.line(x, y, c=v, cmap="viridis")` |
+| `ax.errorbar(x, y, yerr=0.2, fmt="o")` | `ax.errorbar(x, y, yerr=0.2, marker="o")` |
+| `ax.bar(names, h, yerr=e, ecolor="k")` | `ax.bar(names, h, yerr=e, errorcolor="k")` |
+| `ax.fill_between(x, y, where=m, interpolate=True)` | `ax.fill_between(x, y, where=y > 2)` |
+| `ax.grouped_bar({"a": h, "b": h}, tick_labels=names)` | `ax.grouped_bar(names, {"a": h, "b": h})` |
+| `ax.boxplot([a, b], labels=["a", "b"])` | `ax.boxplot({"a": a, "b": b})` |
+| `sns.swarmplot(...)` | `ax.swarmplot({"a": a, "b": b})` |
+| `ax.clabel(ax.contour(Z))` | `ax.contour(Z, labels=True)` |
+| `ax.indicate_inset_zoom(ax.inset_axes(bounds))` | `ax.inset_axes((0.6, 0.6, 0.35, 0.35), zoom=True)` |
+| `ax.fill(x, y)` | `ax.polygon([(0, 0), (1, 0), (1, 1)])` |
+| `ax.add_patch(Rectangle((0, 0), 1, 2))` | `ax.rectangle((0, 0), 1, 2)` |
+| `ax.text(0.05, 0.9, "n = 5", transform=ax.transAxes)` | `ax.text(0.05, 0.9, "n = 5", coords="axes")` |
+| `ax.annotate("peak", (1, 2), (2, 3), arrowprops={})` | `ax.annotate("peak", (1, 2), (2, 3))` |
+
+### Axes settings
+
+| matplotlib | pyplotrs |
+|---|---|
+| `ax.set_title("a", loc="left")` | `ax.set(title="a", title_loc="left")`, or `ax.set(letter="a")` for a panel letter |
+| `ax.set_xlim(left=0)` | `ax.set(xlim=(0, None))` |
+| `ax.set_xticks([0, 1], ["off", "on"])` | `ax.set(xticks=[0, 1], xticklabels=["off", "on"])` |
+| `ax.xaxis.set_major_formatter("{x:.1f} s")` | `ax.set(xformatter="{x:.1f} s")` |
+| `ax.yaxis.set_major_formatter(PercentFormatter(1))` | `ax.set(yformatter=pp.ticker.Percent())` |
+| `ax.tick_params(axis="x", rotation=45)` | `ax.set(xtickrotation=45)` |
+| `ax.margins(0)` | `ax.set(margin=0)` |
 | `ax.invert_yaxis()` | `ax.set(yinverted=True)` |
 | `ax.set_aspect("equal")` | `ax.set(aspect="equal")` |
-| `fig.suptitle("…")` | `fig.set(suptitle="…")` |
-| `fig.savefig("f.png", dpi=300)` | `fig.save("f.png", dpi=300)` |
-| `fig.tight_layout()` | *not needed* — layout is solved before drawing |
-| `plt.style.use("seaborn")` | `pp.subplots(theme="dark")` or a `Theme` |
-| `rcParams["font.sans-serif"]` | `pp.set_font_family(...)` |
-| `rcParams["axes.unicode_minus"]` | `pp.set_unicode_minus(...)` |
-| `rcParams["mathtext.fontset"]` | `pp.set_mathtext_fontset(...)` (`"sans"`, `"stix"`) |
-| `ax.plot_surface(X, Y, Z)` | `ax.surface(X, Y, Z)` |
-| `ax.pcolor` / `pcolormesh` | same names |
-| `plt.show()` | — (a `Figure` displays itself in a notebook) |
+| `ax.secondary_xaxis("top", functions=(f, f_inverse))` | `ax.secondary_xaxis(lambda v: v / 60)` |
+| `ax.axis("off")` | `ax.set(frame=False)` |
+| `ax.spines[["top", "right"]].set_visible(False)` | `pp.subplots(theme=pp.themes.default.replace(spines=("left", "bottom")))` |
+| `plt.rcParams["font.sans-serif"]` | `pp.set_theme(font_family=("Helvetica", "Arial"))` |
+| `with plt.style.context("dark_background"):` | `with pp.theme_context("dark"): fig, ax = pp.subplots()` |
+| `plt.rcParams["mathtext.fontset"] = "stix"` | `pp.set_theme(math_fontset="stix")` |
 
-Colors, `label=`/`legend()`, `hlines` vs `axhline`, `fill_between`, `errorbar`,
-`imshow` + `colorbar`, `twinx`, `inset_axes`, `subplot_mosaic`, `GridSpec`
-slicing and the `where=` argument of `step` all behave as you expect.
+### Polar axes
 
-## Colors
+Here `axp` is a polar axes.
 
-Everything matplotlib accepts, plus one improvement:
+| matplotlib | pyplotrs |
+|---|---|
+| `ax.bar(theta, height, width=0.2)` | `axp.bar([0, 1, 2], [3, 1, 2], width=0.2)` |
+| `ax.set_theta_zero_location("N")` | `axp.set(theta_zero="N")` |
+| `ax.set_theta_direction(-1)` | `axp.set(theta_direction=-1)` |
+| `ax.set_thetagrids([0, 180], ["front", "back"])` | `axp.set(thetagrids=[0, 180], thetalabels=["front", "back"])` |
 
-```python
-ax.line(xs, ys, color="C2")             # index THIS theme's palette
-ax.line(xs, ys, color="steelblue")      # CSS/matplotlib color name
-ax.line(xs, ys, color="#4682b4")        # hex
-ax.line(xs, ys, color=(0.27, 0.51, 0.71))   # floats in 0–1, matplotlib style
-ax.line(xs, ys, color=(70, 130, 180))       # bytes in 0–255, the native form
-```
+### 3D axes
 
-`"C0".."Cn"` indexes the *active theme's* palette rather than a fixed global
-cycle, so restyling a figure moves every `"C3"` in it. The default palette is
-Okabe-Ito, which is colorblind-safe.
-
-Note that the indices do **not** line up with matplotlib's. Okabe-Ito leads with
-black, so `C0` is ink rather than tab10's blue, and a single unstyled line comes
-out black instead of blue. Ported code that names colors positionally needs its
-indices read once rather than trusted.
-
-## Figure size is in points
-
-`figsize` is `(width, height)` in **points**, not inches, so a figure can be
-reasoned about against its font scale. The default 250×200 pt is one journal
-column wide. Pass `units="in"` to keep matplotlib's numbers:
-
-```python
-pp.subplots(figsize=(4, 3), units="in")   # matplotlib's default-ish size
-pp.subplots(figsize=(89, 60), units="mm")
-```
-
-## Styling is a theme, not global config
-
-There is no `rcParams` and no `style.use`. A [`Theme`][pyplotrs.theme.Theme] is
-an immutable object you pass in, and `with_` derives a variant:
-
-```python
-mine = pp.themes.default.with_(grid=True, line_width=2.0, title_weight="bold")
-fig, ax = pp.subplots(theme=mine)
-```
-
-Because it is an argument rather than global state, two figures in one script
-can use different themes — and so can two threads.
-
-## What pyplotrs does that matplotlib does not
-
-- **PDF text stays editable.** Embedded, subsetted fonts rather than outlines,
-  so labels are selectable, extractable and re-typeable in Illustrator.
-  `tagged=True` writes accessible, tagged PDF.
-- **Self-contained HTML output**, with selectable text and — for 3D — an
-  interactive Canvas2D viewer, all offline.
-- **3D that stays vector.** Surfaces and lines project to editable 2D paths, not
-  a rasterized inset.
-- **`$...$` math without a LaTeX install**, typeset from the math font's
-  OpenType MATH table and left as real text in the output.
-- **The GIL is released during export**, so a `ThreadPoolExecutor` over figures
-  actually parallelizes.
+| matplotlib | pyplotrs |
+|---|---|
+| `ax.plot(x, y, v)` | `ax3.line(x, y, v)` |
+| `ax.plot_surface(X, Y, Z)` | `ax3.surface(X, Y, Z)` |
+| `ax.plot_wireframe(X, Y, Z)` | `ax3.wireframe(X, Y, Z)` |
+| `ax.scatter(x, y, v, c=t)` | `ax3.scatter(x, y, v, c=t)` |
+| `ax.view_init(elev=30, azim=-60)` | `ax3.set(elev=30, azim=-60)` |
+| `ax.set_aspect("equal")` | `ax3.set(aspect="equal")` |
+| `ax.set_box_aspect((2, 1, 1))` | `ax3.set(aspect=(2, 1, 1))` |
 
 ## What is not here
 
-- The pyplot state machine, interactive backends, `plt.show()`, and event/widget
-  handling. pyplotrs makes files, not windows.
-- `rcParams` and `style.use`.
-- The artist tree: there are no `Line2D` objects to fetch and mutate after the
-  fact. A mark is recorded when you call it and rendered at `save`.
-- matplotlib's long tail of specialized marks. The vocabulary is in
-  [plot types](guide/plot-types.md); if something you rely on is missing, an
-  issue is the right place for it.
+- `pyplot`'s current figure, `plt.show()`, interactive windows and widgets.
+  pyplotrs writes files and displays in notebooks.
+- `rcParams` and style sheets; use a theme.
+- Statistics such as means, fits and confidence intervals. Compute them with
+  NumPy or SciPy, and plot the result.
+- Many specialized marks. The [API reference](api.md) lists what there is; if
+  something you rely on is missing, please open an issue.

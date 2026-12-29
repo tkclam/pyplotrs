@@ -1,343 +1,212 @@
-"""What the library does when the caller is wrong.
+"""Wrong input fails at the call, says what was wrong, and leaves nothing behind."""
 
-The rest of the suite proves that correct input renders correctly. This file
-proves the complementary thing, which is the one a publication-quality library
-cannot get wrong: **incorrect input must fail loudly rather than produce a
-figure that looks deliberate.**
+import math
+import subprocess
+import sys
 
-Two failure modes are covered:
-
-* *silently wrong* - the call returns, a figure is written, and the numbers in
-  it are not the numbers that were passed. Mismatched array lengths were the
-  worst of these: the shorter array was truncated but the axis limits were
-  still folded from the longer one, so the figure carried a visible, wrong
-  claim about its own domain.
-* *unreadably wrong* - the call raises, but with an internal message
-  (``memoryview: unsupported format 1w``) or with a ``PanicException``, which
-  derives from ``BaseException`` and so escapes ``except Exception``.
-"""
-
-from __future__ import annotations
-
-import pyplotrs as pp
 import pytest
 
-# -- mismatched array lengths ------------------------------------------------
-#
-# Every mark taking parallel arrays. `ax.line([1,2,3,4,5], [10,20])` used to
-# draw a two-point line on an axis running to 5, and `get_xlim()` reported
-# `(0.8, 5.2)` - the padded range of the data that was thrown away.
+import pyplotrs as pp
+from pyplotrs import scales, ticker
 
-_MISMATCHED = [
-    ("line", lambda ax: ax.line([1, 2, 3, 4, 5], [10, 20])),
-    ("scatter", lambda ax: ax.scatter([1, 2, 3], [1, 2])),
-    ("bar", lambda ax: ax.bar([1, 2, 3], [1, 2])),
-    ("barh", lambda ax: ax.barh([1, 2, 3], [1, 2])),
-    ("step", lambda ax: ax.step([1, 2, 3], [1, 2])),
-    ("stem", lambda ax: ax.stem([1, 2, 3], [1, 2])),
-    ("fill_between", lambda ax: ax.fill_between([1, 2, 3], [1, 2])),
-    ("fill_betweenx", lambda ax: ax.fill_betweenx([1, 2, 3], [1, 2])),
-    ("errorbar", lambda ax: ax.errorbar([1, 2, 3], [1, 2])),
-    ("stackplot", lambda ax: ax.stackplot([1, 2, 3], [1, 2], [1, 2, 3])),
-    ("fill", lambda ax: ax.fill([1, 2, 3], [1, 2])),
-]
+Z = [[1.0, 2.0], [3.0, 4.0]]
+RAGGED = [[1.0, 2.0, 3.0], [1.0, 2.0], [1.0, 2.0, 3.0]]
 
-
-@pytest.mark.parametrize("name,call", _MISMATCHED, ids=[n for n, _ in _MISMATCHED])
-def test_mismatched_lengths_raise(name, call):
-    _fig, ax = pp.subplots()
-    with pytest.raises(ValueError, match="equal length"):
-        call(ax)
-
-
-@pytest.mark.parametrize("name,call", _MISMATCHED, ids=[n for n, _ in _MISMATCHED])
-def test_the_length_error_names_the_mark_and_both_lengths(name, call):
-    """A message has to say which call was wrong and by how much - the caller
-    has usually just built both arrays and needs to know which one is short."""
-    _fig, ax = pp.subplots()
-    with pytest.raises(ValueError) as excinfo:
-        call(ax)
-    message = str(excinfo.value)
-    assert name in message, f"{message!r} does not name the mark"
-    # Both offending lengths, so the caller can tell which array is short.
-    assert sum(c.isdigit() for c in message) >= 2, f"{message!r} omits the lengths"
-
-
-def test_equal_lengths_are_still_accepted():
-    """The guard must not reject the shapes that were always legal, including
-    the scalar-broadcast forms (`fill_between`'s `y2`, `errorbar`'s `yerr`)."""
-    _fig, ax = pp.subplots()
-    ax.line([1, 2, 3], [1, 2, 3])
-    ax.bar(["a", "b"], [1, 2])
-    ax.fill_between([1, 2, 3], [1, 2, 3], 0.0)
-    ax.errorbar([1, 2], [3, 4], yerr=0.5)
-    ax.stackplot([1, 2, 3], [1, 2, 3], [2, 3, 4])
-    assert len(ax._marks) >= 5
+#: Columns of unequal length. The figure must not silently use the shorter one.
+MISMATCHED = {
+    "line": lambda ax: ax.line([1, 2, 3], [1, 2]),
+    "line c": lambda ax: ax.line([1, 2, 3], [1, 2, 3], c=[1, 2]),
+    "scatter": lambda ax: ax.scatter([1, 2, 3], [1, 2]),
+    "scatter c": lambda ax: ax.scatter([1, 2, 3], [1, 2, 3], c=[1, 2]),
+    "step": lambda ax: ax.step([1, 2, 3], [1, 2]),
+    "stairs": lambda ax: ax.stairs([1, 2, 3], [1, 2]),
+    "stem": lambda ax: ax.stem([1, 2, 3], [1, 2]),
+    "errorbar": lambda ax: ax.errorbar([1, 2, 3], [1, 2]),
+    "errorbar yerr": lambda ax: ax.errorbar([1, 2, 3], [1, 2, 3], yerr=[1, 2]),
+    "errorbar xerr": lambda ax: ax.errorbar([1, 2, 3], [1, 2, 3], xerr=([1, 2], [1, 2, 3])),
+    "bar": lambda ax: ax.bar([1, 2, 3], [1, 2]),
+    "bar bottom": lambda ax: ax.bar([1, 2, 3], [1, 2, 3], bottom=[1, 2]),
+    "bar color": lambda ax: ax.bar([1, 2, 3], [1, 2, 3], color=["r", "g"]),
+    "barh": lambda ax: ax.barh([1, 2, 3], [1, 2]),
+    "fill_between": lambda ax: ax.fill_between([1, 2, 3], [1, 2]),
+    "fill_between y2": lambda ax: ax.fill_between([1, 2, 3], [1, 2, 3], [1, 2]),
+    "fill_betweenx": lambda ax: ax.fill_betweenx([1, 2, 3], [1, 2]),
+    "hlines": lambda ax: ax.hlines([1, 2, 3], [0, 1], 2),
+    "vlines": lambda ax: ax.vlines([1, 2, 3], 0, [1, 2]),
+    "quiver": lambda ax: ax.quiver([1, 2], [1, 2], [1], [1, 2]),
+    "streamplot": lambda ax: ax.streamplot([1, 2, 3], [1, 2], Z, Z),
+    "hist2d": lambda ax: ax.hist2d([1, 2, 3], [1, 2]),
+    "hexbin": lambda ax: ax.hexbin([1, 2, 3], [1, 2]),
+    "pcolormesh": lambda ax: ax.pcolormesh([1, 2, 3, 4], [1, 2], Z),
+    "contour": lambda ax: ax.contour([1, 2, 3, 4], [1, 2], Z),
+    "contourf": lambda ax: ax.contourf([1, 2], [1, 2, 3, 4], Z),
+    "violinplot": lambda ax: ax.violinplot([[1, 2], [2, 3]], positions=[1]),
+    "imshow ragged": lambda ax: ax.imshow(RAGGED),
+    "pcolormesh ragged": lambda ax: ax.pcolormesh(RAGGED),
+    "contour ragged": lambda ax: ax.contour(RAGGED),
+    "contourf ragged": lambda ax: ax.contourf(RAGGED),
+}
 
 
-def test_truncation_no_longer_corrupts_the_axis_limits():
-    """The specific figure the old behavior produced: two drawn points, an axis
-    running to five."""
-    _fig, ax = pp.subplots()
+@pytest.mark.parametrize("name", MISMATCHED)
+def test_mismatched_lengths_are_rejected(name):
+    _, ax = pp.subplots()
+    with pytest.raises(ValueError) as error:
+        MISMATCHED[name](ax)
+    assert not ax.artists and ax.get_xlim() == (0.0, 1.0)
+    if name not in ("violinplot", "streamplot"):
+        assert sum(c.isdigit() for c in str(error.value)) >= 2  # both lengths
+
+
+@pytest.mark.parametrize(
+    "draw",
+    [
+        lambda ax: ax.pie([1, 2, 3], labels=["a"]),
+        lambda ax: ax.stackplot([1, 2], [1, 2], [1, 2], labels=["a"]),
+        lambda ax: ax.stackplot([1, 2, 3], [1, 2, 3], [1, 2]),
+    ],
+    ids=["pie", "stackplot labels", "stackplot"],
+)
+def test_a_rejected_call_leaves_nothing_behind(draw):
+    _, ax = pp.subplots()
+    with pytest.raises((ValueError, IndexError)):
+        draw(ax)
+    assert not ax.artists
+
+
+OPTIONS = {
+    "linestyle": lambda ax: ax.line([0], [0], linestyle="dashdotted"),
+    "hlines linestyle": lambda ax: ax.hlines([0], 0, 1, linestyle="Solid"),
+    "marker": lambda ax: ax.scatter([0], [0], marker="%"),
+    "line marker": lambda ax: ax.line([0], [0], marker="circle"),
+    "color": lambda ax: ax.fill_between([0, 1], [0, 1], color="rde"),
+    "cmap": lambda ax: ax.imshow(Z, cmap="virids"),
+    "norm": lambda ax: ax.imshow(Z, norm="cubic"),
+    "where": lambda ax: ax.step([0], [0], where="after"),
+    "hist2d bins": lambda ax: ax.hist2d([1, 2], [1, 2], bins=0),
+    "axline": lambda ax: ax.axline((0, 0)),
+    "axline both": lambda ax: ax.axline((0, 0), (1, 1), slope=1),
+    "xscale": lambda ax: ax.set(xscale="cubic"),
+    "legend": lambda ax: ax.legend("top right"),
+}
+
+
+@pytest.mark.parametrize("name", OPTIONS)
+def test_unknown_options_are_rejected_at_the_call(name):
+    _, ax = pp.subplots()
+    with pytest.raises(ValueError, match=r"\S+ \S+"):
+        OPTIONS[name](ax)
+    assert not ax.artists
+
+
+SILENT = {
+    "imshow origin": lambda ax: ax.imshow(Z, origin="bottom"),
+    "text coords": lambda ax: ax.text(0, 0, "a", coords="figure"),
+    "text ha": lambda ax: ax.text(0, 0, "a", ha="middle"),
+    "histtype": lambda ax: ax.hist([1, 2], histtype="stepfilled"),
+    "hist bins": lambda ax: ax.hist([1, 2], bins=0),
+    "boxplot positions": lambda ax: ax.boxplot([[1, 2], [2, 3]], positions=[1]),
+    "alpha": lambda ax: ax.line([0], [0], alpha=50),
+    "linewidth": lambda ax: ax.line([0], [0], linewidth=-1),
+    "formatter": lambda ax: ax.set(xformatter="%.2f"),
+    "bracket": lambda ax: (ax.bar(["a", "b"], [1, 2]), ax.bracket("a", "c", 0.01)),
+}
+
+
+@pytest.mark.parametrize("name", SILENT)
+def test_every_option_is_checked(name):
     with pytest.raises(ValueError):
-        ax.line([1, 2, 3, 4, 5], [10, 20])
-    assert ax._marks == [], "a rejected call must not leave a partial mark behind"
+        SILENT[name](pp.subplots()[1])
 
 
-# -- input that used to panic across the FFI boundary ------------------------
-#
-# A Rust panic reaches Python as `pyo3_runtime.PanicException`, which derives
-# from BaseException. `except Exception` does not catch it, and the message
-# names a source file inside the extension rather than anything the caller did.
-
-def _ragged_grid():
-    return [[1.0, 2.0, 3.0, 4.0, 5.0], [1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0, 5.0]]
-
-
-@pytest.mark.parametrize("method", ["contour", "contourf"])
-def test_ragged_grid_raises_valueerror_not_panic(method):
-    _fig, ax = pp.subplots()
-    with pytest.raises(ValueError, match="same length"):
-        getattr(ax, method)(_ragged_grid())
+@pytest.mark.parametrize("mode", ["all", "none"])
+def test_sharing_modes(mode):
+    _, axs = pp.subplots(2, 2, sharex=mode)
+    for i, ax in enumerate(axs[0] + axs[1]):
+        ax.line([0, 10**i], [0, 1])
+    limits = {ax.get_xlim() for ax in axs[0] + axs[1]}
+    assert len(limits) == (1 if mode == "all" else 4)
 
 
-def test_ragged_grid_raises_for_contour3d():
-    _fig, ax = pp.subplots(projection="3d")
-    with pytest.raises(ValueError, match="same length"):
-        ax.contour3d([0, 1, 2, 3, 4], [0, 1, 2], _ragged_grid())
+def test_a_pie_needs_linear_axes():
+    _, (a, b) = pp.subplots(1, 2, sharey=True)
+    a.set(yscale="log")
+    with pytest.raises(ValueError, match="a linear y axis, not a log one"):
+        b.pie([1, 2])
+    assert not b.artists
 
 
-@pytest.mark.parametrize("bins", [0, -1])
-def test_hist2d_rejects_a_non_positive_bin_count(bins):
-    """`bins=0` reached the kernel and computed `nx - 1` in `usize`, which wraps
-    to 18446744073709551615 and indexes an empty buffer."""
-    _fig, ax = pp.subplots()
-    with pytest.raises(ValueError, match="bins"):
-        ax.hist2d([0.1, 0.5], [0.2, 0.6], bins=bins)
+@pytest.mark.parametrize("sizes", [[1, -2, 3], [1, math.nan], [math.inf, 1]])
+def test_pies_need_sizes(sizes):
+    with pytest.raises(ValueError, match="pie"):
+        pp.subplots()[1].pie(sizes)
 
 
-def test_colormap_rejects_a_non_finite_stop():
-    """Sorting the stops used `partial_cmp().unwrap()`, and NaN compares to
-    nothing, so a NaN position unwrapped a None."""
-    with pytest.raises(ValueError, match="finite"):
-        pp.Colormap("bad", stops=[(float("nan"), (0, 0, 0)), (1.0, (255, 255, 255))])
+@pytest.mark.parametrize(
+    ("args", "match"), [(([[1, 2, 3]] * 4,), "one-dim"), (([1, 2, 3], [1, 2]), r"height|bar")]
+)
+def test_messages_name_the_argument(args, match):
+    _, ax = pp.subplots()
+    with pytest.raises((TypeError, ValueError), match=match):
+        ax.line(*args) if len(args) == 1 else ax.bar(*args)
 
 
-def test_no_public_call_raises_baseexception_only():
-    """A blanket guard: whatever these calls do, `except Exception` must see it.
-
-    Written as a loop rather than a parametrize so that a new panic anywhere in
-    this set fails one obvious test rather than being read as an unrelated
-    parametrized case.
-    """
-    calls = [
-        lambda ax: ax.contour(_ragged_grid()),
-        lambda ax: ax.contourf(_ragged_grid()),
-        lambda ax: ax.hist2d([0.1, 0.5], [0.2, 0.6], bins=0),
-        lambda ax: ax.line([1, 2, 3], [1, 2]),
-    ]
-    for call in calls:
-        _fig, ax = pp.subplots()
-        try:
-            call(ax)
-        except Exception:
-            pass  # a normal, catchable error is the point
-        except BaseException as exc:  # pragma: no cover - the regression itself
-            pytest.fail(
-                f"{type(exc).__module__}.{type(exc).__name__} escapes "
-                f"`except Exception`: {exc}"
-            )
+@pytest.mark.parametrize(
+    "figure",
+    [
+        lambda: pp.subplots(figsize=(0, 100)),
+        lambda: pp.subplots(figsize=(math.nan, 100)),
+        lambda: pp.subplots(figsize=(3, 2), units="ft"),
+        lambda: pp.subplots(1, 2, width_ratios=[1, 2, 3]),
+        lambda: pp.subplots(2, 1, height_ratios=[1]),
+        lambda: pp.subplot_mosaic("AB\nA"),
+        lambda: pp.subplot_mosaic("AB\nBA"),
+    ],
+    ids=["figsize", "nan", "units", "widths", "heights", "ragged", "not a rectangle"],
+)
+def test_bad_layouts_are_rejected(figure):
+    with pytest.raises(ValueError):
+        figure()
 
 
-# -- degenerate numbers that used to be accepted silently --------------------
-
-@pytest.mark.parametrize("dpi", [0, -5, -0.1, float("nan"), float("inf")])
-def test_non_positive_dpi_raises(tmp_path, dpi):
-    """`dpi=-5` rendered at 72 dpi and said nothing, so you got a small figure
-    with no indication the argument had been discarded. The *upper* bound was
-    already guarded with a good message, so only the bottom was open."""
-    fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1])
-    with pytest.raises(ValueError, match="positive, finite"):
-        fig.save(str(tmp_path / "f.png"), dpi=dpi)
-
-
-def test_a_sane_dpi_still_works(tmp_path):
-    fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1])
-    for dpi in (72, 100.0, 300, 600):
-        out = tmp_path / f"d{dpi}.png"
-        fig.save(str(out), dpi=dpi)
-        assert out.stat().st_size > 0
-
-
-@pytest.mark.parametrize("linestyle", ["dashdotted", "densely dashed", "- -", "Solid", ""])
-def test_unknown_linestyle_raises(linestyle):
-    """An unrecognized name drew a solid line. `"dashdotted"` is a real
-    matplotlib spelling, so this was silently wrong rather than merely
-    unsupported."""
-    _fig, ax = pp.subplots()
-    with pytest.raises(ValueError, match="unknown linestyle"):
-        ax.line([0, 1], [0, 1], linestyle=linestyle)
-        _render(ax)
-
-
-def _render(ax):
-    """Force the draw pass, where style lookups happen."""
-    import tempfile
-    from pathlib import Path
-
-    with tempfile.TemporaryDirectory() as d:
-        ax._figure.save(str(Path(d) / "f.png"))
-
-
-@pytest.mark.parametrize("style", ["solid", "-", "dashed", "--", "dotted", ":",
-                                   "dashdot", "-.", "none", None])
-def test_known_linestyles_are_all_accepted(style):
-    _fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1], linestyle=style)
-    _render(ax)
-
-
-@pytest.mark.parametrize("marker", ["*", ".", ",", "p", "h", "circle", "O"])
-def test_unknown_marker_raises(marker):
-    """An unrecognized shape fell through to the circle branch, so `marker="*"`
-    - which matplotlib draws as a star - silently drew a dot."""
-    _fig, ax = pp.subplots()
-    with pytest.raises(ValueError, match="unknown marker"):
-        ax.scatter([0, 1], [0, 1], marker=marker)
-
-
-@pytest.mark.parametrize("marker", ["o", "s", "^", "v", "D", "+", "x"])
-def test_known_markers_are_all_accepted(marker):
-    _fig, ax = pp.subplots()
-    ax.scatter([0, 1], [0, 1], marker=marker)
-    _render(ax)
-
-
-@pytest.mark.parametrize("bins", [0, -3])
-def test_hist_rejects_a_non_positive_bin_count(bins):
-    _fig, ax = pp.subplots()
-    with pytest.raises(ValueError, match="bins"):
-        ax.hist([1.0, 2.0, 3.0], bins=bins)
-
-
-# -- reprs -------------------------------------------------------------------
-#
-# Not cosmetic: pyplotrs asks you to hold objects rather than call into a state
-# machine, so the notebook and the REPL are the primary surface, and every one
-# of these printed `<pyplotrs.scales.LogScale object at 0x7f...>`.
-
-def test_no_public_object_reprs_as_a_bare_address():
-    from pyplotrs import norms, scales, ticker
-
-    fig, ax = pp.subplots(2, 2)
-    objects = [
-        fig, ax[0][0], fig.add_gridspec(2, 2),
-        pp.subplots(projection="3d")[1], pp.subplots(projection="polar")[1],
-        pp.themes.default, pp.themes.default.with_(title_size=14),
-        pp.get_cmap("viridis"),
-        scales.LinearScale(), scales.LogScale(), scales.SymlogScale(),
-        scales.LogitScale(), scales.CategoricalScale(["a", "b"]), scales.DateScale(),
-        norms.Normalize(0, 1), norms.LogNorm(), norms.TwoSlopeNorm(0.0),
-        norms.BoundaryNorm([0, 1, 2]),
-        ticker.ScalarFormatter(), ticker.PercentFormatter(), ticker.EngFormatter(),
-        ticker.LogFormatter(), ticker.DateFormatter("%Y"),
-        ticker.FixedFormatter(["a"]), ticker.StrMethodFormatter("{x}"),
-        ticker.FuncFormatter(str),
-    ]
-    bare = [type(o).__name__ for o in objects if " object at 0x" in repr(o)]
-    assert not bare, f"these still repr as a bare address: {bare}"
-
-
-def test_the_theme_repr_names_a_builtin_and_stays_short():
-    """The dataclass-generated repr was ~1000 characters of raw RGBA tuples."""
-    assert repr(pp.themes.dark) == "<Theme 'dark'>"
-    derived = repr(pp.themes.default.with_(title_size=14))
-    assert "derived" in derived and len(derived) < 100, derived
-
-
-def test_the_figure_repr_reports_its_shape():
-    fig, axs = pp.subplots(2, 3, figsize=(400, 300))
-    axs[0][0].line([1, 2], [1, 2])
-    text = repr(fig)
-    assert "2x3" in text and "6 axes" in text and "1 mark" in text, text
-
-
-def test_the_axes_repr_reports_its_title_and_marks():
-    _fig, ax = pp.subplots()
-    ax.set(title="Damped sinusoids")
-    ax.line([1, 2], [1, 2])
-    ax.scatter([1], [1])
-    text = repr(ax)
-    assert "Damped sinusoids" in text and "2 marks" in text, text
-
-
-# -- arriving from matplotlib ------------------------------------------------
-#
-# pyplotrs renames deliberately: `plot` is `line`, and the whole `set_*` family
-# folds into one `set()`. Those are the API's argument, so the names are *not*
-# aliased. But `AttributeError: 'Axes' object has no attribute 'plot'` tells a
-# matplotlib user nothing, and that is the first thing most of them type.
-
-@pytest.mark.parametrize("name,expected", [
-    ("plot", "ax.line"),
-    ("set_xlabel", "ax.set(xlabel"),
-    ("set_title", "ax.set(title"),
-    ("set_xlim", "ax.set(xlim"),
-    ("set_xscale", "ax.set(xscale"),
-    ("grid", "ax.set(grid"),
-])
-def test_matplotlib_axes_names_explain_themselves(name, expected):
-    _fig, ax = pp.subplots()
-    with pytest.raises(AttributeError) as excinfo:
-        getattr(ax, name)
-    message = str(excinfo.value)
-    assert expected in message, message
-    assert "migrating-from-matplotlib" in message
-
-
-@pytest.mark.parametrize("name,expected", [
-    ("savefig", "fig.save"),
-    ("tight_layout", "layout is solved once"),
-    ("show", "pyplotrs makes files, not windows"),
-    ("gca", "there is no current figure"),
-])
-def test_matplotlib_figure_names_explain_themselves(name, expected):
-    fig, _ax = pp.subplots()
-    with pytest.raises(AttributeError) as excinfo:
-        getattr(fig, name)
-    assert expected in str(excinfo.value)
-
-
-def test_the_names_are_not_silently_aliased():
-    """The point is to explain the rename, not undo it. If `ax.plot` started
-    working, the one-name-per-concept rule would be decorative."""
-    _fig, ax = pp.subplots()
-    for name in ("plot", "set_xlabel", "set_title"):
-        assert not hasattr(ax, name), f"{name} should not exist, only explain"
-
-
-def test_an_ordinary_typo_still_gets_an_ordinary_error():
-    """The hook must not swallow every failed lookup into a matplotlib lecture."""
-    _fig, ax = pp.subplots()
-    missing = "definitely_not_a_method"  # via a variable: `ax.<literal>` is a
-    with pytest.raises(AttributeError) as excinfo:  # "useless expression" to
-        getattr(ax, missing)                        # the linter, and B009 to
-    assert "matplotlib" not in str(excinfo.value)   # the other spelling.
-
-
-def test_the_hint_table_names_only_absent_methods():
-    """A name that pyplotrs actually implements must not be listed as missing -
-    the hint would be unreachable, and wrong if it ever were reached."""
-    from pyplotrs._util import _MATPLOTLIB_EQUIVALENTS
-
-    _fig, ax = pp.subplots()
-    wrong = [
-        name for name in _MATPLOTLIB_EQUIVALENTS
-        if hasattr(ax, name) or hasattr(_fig, name)
-    ]
-    assert not wrong, (
-        f"{wrong} are implemented, so their hint can never fire - drop them "
-        f"from the table rather than leaving a message that contradicts the API"
+@pytest.mark.parametrize(
+    "code",
+    [
+        "a.hist2d([1, 2, 3], [1, 2, 3], bins=10**8)",
+        "a.hist([1, 2, 3], bins=10**13)",
+        "a.hexbin([1, 2], [1, 2], gridsize=10**9)",
+        "a.set(title='$' + '{' * 200000 + 'x' + '}' * 200000 + '$'); f.to_bytes('svg')",
+    ],
+    ids=["hist2d", "hist", "hexbin", "braces"],
+)
+def test_oversized_arguments_raise_ordinary_errors(code):
+    """In a process of its own, because the failure is losing the process."""
+    src = f"import pyplotrs as pp; f, a = pp.subplots()\ntry: {code}\nexcept Exception: print('ok')"
+    run = subprocess.run(
+        [sys.executable, "-c", src], capture_output=True, encoding="utf-8", timeout=60
     )
+    assert (run.returncode, run.stdout.strip()) == (0, "ok")
+
+
+# -- reprs and hints ------------------------------------------------------------------------------
+
+
+def test_objects_describe_themselves():
+    fig, axs = pp.subplots(2, 2)
+    _, polar = pp.subplots(projection="polar")
+    _, space = pp.subplots(projection="3d")
+    axs[0][0].line([1], [1])
+    line = axs[0][0].artists[0]
+    objects = [fig, axs[0][0], polar, space, line, pp.themes.dark, pp.colormaps.get("viridis")]
+    objects += [scales.Symlog(2), scales.Categorical(["a"]), ticker.Eng("V"), ticker.get("{x}")]
+    objects += [pp.animate(lambda i: fig, 3), pp.rich("a")]
+    assert not [o for o in objects if " object at 0x" in repr(o) or len(repr(o)) > 200]
+    assert "4 axes" in repr(fig)
+
+
+def test_a_typo_gets_an_ordinary_error():
+    fig, ax = pp.subplots()
+    for owner in (fig, ax):
+        with pytest.raises(AttributeError) as error:
+            owner.lien  # noqa: B018
+        assert "matplotlib" not in str(error.value)

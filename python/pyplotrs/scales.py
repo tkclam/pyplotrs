@@ -1,101 +1,92 @@
-"""Axis scales: the data-space -> transformed-space mapping that sits between
-raw data and the device transform.
+"""Axis scales: how data values map onto an axis, and where its ticks go.
 
-A ``Scale`` owns three things an axis needs: a monotonic ``transform`` (and
-its ``inverse``) used to position data, a tick *locator+formatter* (``ticks``),
-and an optional set of ``minor_ticks``. The figure draws marks by composing the
-scale transform with an affine device map, so the Rust fast paths stay valid:
-they only ever see an affine map over *transformed* space (see
-``Axes._draw``/``_draw_mark`` in ``pyplotrs._figure``).
+Pass a name or an instance to ``Axes.set``::
 
-``LinearScale`` is the default and is bit-for-bit identical to the previous
-linear-only behavior (its ``transform`` is the identity and its ``ticks`` defer
-to the Rust ``nice_ticks`` locator). Nonlinear scales (log, symlog, ...) override
-``transform``/``inverse``/``ticks`` and set ``is_identity = False`` so the figure
-knows to pre-transform mark coordinates before the affine fast path.
+    ax.set(yscale="log")
+    ax.set(xscale=pp.scales.Symlog(linthresh=1e-3))
+
+Each scale's ``code`` names the same transform in the Rust engine, so drawing
+never calls back into Python per point. That is why a subclass can change where
+ticks go, but not the transform.
 """
 
 from __future__ import annotations
 
-import datetime as _dt
+import calendar
+import datetime as dt
 import math
-from typing import Sequence
+from array import array
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any, ClassVar
 
-from . import _pyplotrs_core as _core
-from ._util import _auto_repr
-from .ticker import fix_minus
+from . import ticker
+from ._data import is_missing
+from .ticker import Exact, value
 
-#: The public surface of this module. Without it, `from ... import *`
-#: and every editor's completion list also offer `Sequence`, `math` and
-#: `annotations` - names that are imported here, not exported from here.
 __all__ = [
-    "CategoricalScale",
-    "DateScale",
-    "LinearScale",
-    "LogScale",
-    "LogitScale",
+    "Categorical",
+    "Date",
+    "Linear",
+    "Log",
+    "Logit",
     "Scale",
-    "SymlogScale",
+    "Symlog",
     "date2num",
     "get",
-    "is_datetime_like",
     "nice_ticks",
     "num2date",
 ]
 
-
 Tick = tuple[float, str]
 
-# Symlog parameters — must stay numerically identical to the Rust constants in
-# ``apply_scale`` (crates/pyplotrs-py/src/lib.rs).
-_SYMLOG_LINTHRESH = 1.0
-_SYMLOG_LINSCALE_ADJ = 1.0 / (1.0 - 1.0 / 10.0)
-_LN10 = math.log(10.0)
+
+def _nice(lo: float, hi: float, max_ticks: int) -> list[Exact]:
+    """The multiples in ``[lo, hi]`` of the smallest step from {1, 2, 2.5, 5} x
+    10^k that gives at most ``max_ticks``."""
+    room = max(max_ticks, 2) - 1
+    ulp = math.ulp(max(abs(lo), abs(hi)))
+    each = max(hi / room - lo / room, 4 * ulp)  # so that no two ticks are the same float
+    k = math.floor(math.log10(each)) - 1
+    m = next(m for m in (10, 20, 25, 50, 100, 200) if value((m, k)) >= each * (1 - 1e-9))
+    while m % 10 == 0:
+        m, k = m // 10, k + 1
+    # A limit a rounding error away from a tick still shows it.
+    slack = round((1e-9 + ulp / 2 / value((m, k))) * 10**12)
+
+    def steps(v: float) -> int:
+        """``floor(v / step + slack)``, exactly."""
+        p, q = v.as_integer_ratio()
+        p, q = p * 10 ** max(-k, 0), q * 10 ** max(k, 0) * m
+        return (p * 10**12 + q * slack) // (q * 10**12)
+
+    return [(i * m, k) for i in range(-steps(-lo), steps(hi) + 1)]
 
 
-def nice_ticks(lo: float, hi: float, max_ticks: int) -> list[Tick]:
-    """The Rust "nice numbers" auto-locator, signed for display.
-
-    Every caller of the locator goes through here rather than
-    ``_core.nice_ticks``: the Rust side formats with an ASCII hyphen (it is a
-    pure function with no view of the display setting) and this is where that
-    becomes a real [`MINUS`][pyplotrs.ticker.MINUS]. Doing it before the labels
-    reach the layout engine keeps the pre-measured extents honest - a minus is
-    nearly twice the width of a hyphen.
-    """
-    return [(v, fix_minus(s)) for v, s in _core.nice_ticks(lo, hi, max_ticks)]
+def nice_ticks(lo: float, hi: float, max_ticks: int = 7, minus: bool = True) -> list[Tick]:
+    """Round-number ticks covering ``[lo, hi]``, labeled to the step's precision."""
+    lo, hi = min(lo, hi), max(lo, hi)
+    if not (math.isfinite(lo) and math.isfinite(hi)) or lo == hi:
+        return [(lo, ticker.plain(lo, minus))]
+    ticks = _nice(lo, hi, max_ticks)
+    return list(zip(map(value, ticks), ticker.write(ticks, minus), strict=True))
 
 
 class Scale:
-    """Base axis scale. Subclasses override ``transform``/``inverse``/``ticks``.
+    """An axis scale. A subclass may place other ticks, by overriding ``ticks``, but
+    keeps the transform of the scale it derives from."""
 
-    ``is_identity`` is a fast-path flag: when ``True`` the figure may skip the
-    per-point ``transform`` pass entirely (the device map is already affine in
-    data space), preserving the Rust polyline/marker fast paths. ``code`` names
-    the transform for the Rust fast paths (``add_line_xform``/
-    ``add_markers_xform``), which apply it per point in Rust — see
-    ``apply_scale`` in ``crates/pyplotrs-py/src/lib.rs``.
-    """
+    name: ClassVar[str] = "linear"
+    #: What a limit must be to exist on this scale.
+    domain: ClassVar[str] = "finite"
 
-    def __repr__(self) -> str:
-        # Every subclass gets this: the scale's own name plus whatever
-        # parameters it was constructed with (`base`, `linthresh`, the
-        # categorical mapping's size).
-        return _auto_repr(self)
+    def __init_subclass__(cls) -> None:
+        if "ticks" in vars(cls) and "locate" not in vars(cls):
+            cls.locate = Scale.locate  # use these ticks, not an inherited locate
 
-
-    #: Human-readable scale name, mirroring matplotlib's ``set_xscale`` strings.
-    name = "scale"
-    #: Rust ``apply_scale`` selector. Must equal a branch handled there.
-    code = "linear"
-    #: Whether ``transform`` is the identity (lets the figure skip transforming).
-    is_identity = False
-    #: Whether tick labels may have a shared offset/multiplier factored out of
-    #: them (see [`pyplotrs.ticker.factor_out`][pyplotrs.ticker.factor_out]).
-    #: Off by default, and deliberately opt-in: a log axis already labels in
-    #: powers of ten, and a categorical or date axis labels with strings that
-    #: are not numbers at all. Only a plain numeric axis wants it.
-    supports_offset = False
+    @property
+    def code(self) -> str:
+        """The transform's name in the Rust engine."""
+        return "linear"
 
     def transform(self, v: float) -> float:
         return v
@@ -103,526 +94,524 @@ class Scale:
     def inverse(self, t: float) -> float:
         return t
 
-    # -- autoscaling hooks --------------------------------------------------
-    #
-    # A scale does *not* compute its own view range. `Axes._ranges` owns that:
-    # it folds every mark's bounds (including the ones a raw value scan can't
-    # see, like a bar's base or an image's extent), pads once in *transformed*
-    # space, and clamps against the marks' sticky bounds. A log axis therefore
-    # gets a multiplicative margin for free, and `xmargin`/`ymargin` work on
-    # every scale - neither of which was true when each scale padded itself
-    # with a hardcoded 0.05.
-    #
-    # What a scale still owns is its *domain*: which data it can represent, and
-    # what to show when none of it qualifies.
+    def ticks(self, lo: float, hi: float, max_ticks: int = 7, minus: bool = True) -> list[Tick]:
+        """Tick positions in ``[lo, hi]``, each with a label that says it all."""
+        return nice_ticks(lo, hi, max_ticks, minus)
 
-    def fixed_range(self) -> tuple[float, float] | None:
-        """A view range this scale pins regardless of the data, or ``None``.
+    def locate(
+        self, lo: float, hi: float, max_ticks: int = 7, minus: bool = True
+    ) -> tuple[list[Tick], str]:
+        """`ticks` as an axis shows them, with what their labels have in common
+        (an offset, a multiplier, a date) lifted out into one text."""
+        return self.ticks(lo, hi, max_ticks, minus), ""
 
-        Only a categorical axis has one: its window is a property of the
-        category list, not of the values plotted against it."""
-        return None
+    def labels(self, values: Sequence[float], minus: bool = True) -> tuple[list[str], str]:
+        """Labels for ticks at given positions, and any text they share."""
+        return ticker.write(ticker.exact(values), minus), ""
 
-    def clip_bounds(self, bounds: tuple[float, float] | None,
-                    arrays: Sequence) -> tuple[float, float] | None:
-        """Restrict raw ``(lo, hi)`` data bounds to this scale's domain.
+    def format(self, formatter: Callable[..., str], values: list[float], minus: bool) -> list[str]:
+        return ticker.format_ticks(formatter, values, minus)
 
-        Returns unpadded bounds in *data* space, or ``None`` when the data holds
-        nothing this scale can show. ``arrays`` is every contributed coordinate
-        array, for the domains that can't be decided from the bounds alone (a
-        log axis needs the smallest *positive* value, which the overall minimum
-        does not give it)."""
-        return bounds
-
-    def empty_range(self) -> tuple[float, float]:
-        """The view to show when ``clip_bounds`` finds nothing representable."""
-        return (0.0, 1.0)
-
-    def ticks(self, lo: float, hi: float, max_ticks: int) -> list[Tick]:
-        """Major ticks as ``(value, label)`` pairs, value in *data* space."""
-        raise NotImplementedError
-
-    def minor_ticks(self, lo: float, hi: float) -> list[float]:
-        """Minor-tick *values* (data space). Default: none."""
+    def minor_ticks(self, lo: float, hi: float, majors: Sequence[float]) -> list[list[float]]:
+        """Sets of minor ticks to choose from, densest first."""
         return []
 
+    def widen(self, t: float) -> float:
+        """How far to each side of the only value to show the view reaches, in
+        transformed units."""
+        return 0.5
 
-class LinearScale(Scale):
-    """The default linear scale: identity transform, ``nice_ticks`` locator."""
+    def default_range(self) -> tuple[float, float]:
+        """The view shown when there is no data."""
+        return (0.0, 1.0)
 
+    def fixed_range(self) -> tuple[float, float] | None:
+        """What the view always covers, whatever the data, if the scale has such a range."""
+        return None
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} scale>"
+
+
+class Linear(Scale):
     name = "linear"
-    code = "linear"
-    is_identity = True
-    supports_offset = True
 
-    def transform(self, v: float) -> float:
-        return v
+    def locate(
+        self, lo: float, hi: float, max_ticks: int = 7, minus: bool = True
+    ) -> tuple[list[Tick], str]:
+        ticks = _nice(lo, hi, max_ticks)
+        labels, shared = ticker.share(ticks, minus)
+        return list(zip(map(value, ticks), labels, strict=True)), shared
 
-    def inverse(self, t: float) -> float:
-        return t
-
-    def ticks(self, lo: float, hi: float, max_ticks: int = 7) -> list[Tick]:
-        return nice_ticks(lo, hi, max_ticks)
+    def widen(self, t: float) -> float:
+        return abs(t) * 0.05 or 0.5
 
 
-#: Below this magnitude a plain decimal cannot be written in the ten places
-#: `_fmt_plain` uses, so it switches to mathtext rather than rounding to zero.
-_PLAIN_MIN = 1e-10
+# -- logarithmic scales ---------------------------------------------------------
 
 
-def _fmt_plain(v: float) -> str:
-    """Format a tick value without an exponent, trimming trailing zeros
-    (e.g. ``2.0 -> "2"``, ``0.005 -> "0.005"``, ``-3.0 -> "−3"``).
-
-    A value too small for ten decimal places falls back to a mathtext
-    mantissa/exponent instead. ``f"{1e-11:.10f}"`` is ``"0.0000000000"``,
-    which stripped down to ``"0"`` - so on a log axis spanning less than two
-    decades below 1e-10, where this labels the 1-2-3-5 subdivisions, every tick
-    came out reading ``0``.
-    """
-    if v == int(v) and abs(v) < 1e16:
-        return fix_minus(str(int(v)))
-    if v == v and 0.0 < abs(v) < _PLAIN_MIN:
-        k = math.floor(math.log10(abs(v)))
-        mant = v / 10.0 ** k
-        # The engine writes its own minus, so the sign stays ASCII here.
-        m = f"{mant:.6f}".rstrip("0").rstrip(".")
-        return _fmt_pow10(k) if m in ("1", "-1") and mant > 0 else \
-            f"${m}\\times10^{{{k}}}$"
-    s = f"{v:.10f}".rstrip("0").rstrip(".")
-    return fix_minus(s) if s else "0"
+def _exp10(t: float) -> float:
+    """``10**t``, kept within what a float can hold."""
+    return 10.0 ** min(max(t, -323.0), 308.25)
 
 
-def _fmt_pow10(k: int) -> str:
-    """A power-of-ten tick label as mathtext (rendered as ``10`` with a real
-    superscript by the math engine)."""
-    return f"$10^{{{k}}}$"
+def _multiples(lo: float, hi: float, mults: Sequence[int], stride: int = 1) -> list[Exact]:
+    """Every ``m x 10^k`` in ``[lo, hi]``, for ``k`` a multiple of ``stride``."""
+    if not 0 < lo <= hi:
+        return []
+    a, b = math.log10(lo) - 1e-9, math.log10(hi) + 1e-9
+    ks = range(math.floor(a), math.floor(b) + 1)
+    return [(m, k) for k in ks if k % stride == 0 for m in mults if a <= k + math.log10(m) <= b]
 
 
-class LogScale(Scale):
-    """Base-10 logarithmic scale. Non-positive data is dropped (becomes a gap),
-    matching matplotlib; the per-point transform runs in Rust."""
+class _Decades(Scale):
+    """A scale ticked at powers of ten, or at finer steps where the view holds
+    too few of them."""
+
+    #: Fewer ticks than this at the powers of ten are too few.
+    _enough: ClassVar[int] = 3
+
+    def _pick(self, lo: float, hi: float, mults: Sequence[int], stride: int = 1) -> list[Exact]:
+        """This scale's ticks at ``mults`` times every ``stride``-th power of ten."""
+        raise NotImplementedError
+
+    def _write(self, ticks: list[Exact], minus: bool) -> list[str]:
+        return ticker.write(ticks, minus)
+
+    def ticks(self, lo: float, hi: float, max_ticks: int = 7, minus: bool = True) -> list[Tick]:
+        lo, hi = min(lo, hi), max(lo, hi)
+        ticks = self._locate(lo, hi, max(max_ticks, 3))
+        ticks = [d for d in ticks if math.isfinite(self.transform(value(d)))]
+        return list(zip(map(value, ticks), self._write(ticks, minus), strict=True))
+
+    def _locate(self, lo: float, hi: float, max_ticks: int) -> list[Exact]:
+        decades = self._pick(lo, hi, (1,))
+        if len(decades) >= self._enough:
+            stride = 1
+            while len(decades) > max_ticks:
+                stride = max(stride + 1, -(-len(decades) * stride // max_ticks))
+                decades = self._pick(lo, hi, (1,), stride)
+            return decades
+        for mults in ((1, 2, 5), (1, 3)):
+            ticks = self._pick(lo, hi, mults)
+            if 3 <= len(ticks) <= max_ticks:
+                return ticks
+        return _nice(lo, hi, max_ticks) if lo < hi else decades
+
+    def minor_ticks(self, lo: float, hi: float, majors: Sequence[float]) -> list[list[float]]:
+        def minors(mults: Sequence[int]) -> list[float]:
+            return [v for v in map(value, self._pick(lo, hi, mults)) if v not in shown]
+
+        shown = set(majors)
+        skipped = minors((1,))
+        if skipped and shown.issubset(map(value, self._pick(lo, hi, (1,)))):
+            return [skipped]  # anything finer would hide which decades are missing
+        return [minors(range(1, 10)), minors((1, 2, 5))]
+
+
+class Log(_Decades):
+    """Base-10 logarithmic. Non-positive values are not drawn."""
 
     name = "log"
-    code = "log"
-    is_identity = False
+    domain = "positive"
+    _enough = 2
+
+    @property
+    def code(self) -> str:
+        return "log"
 
     def transform(self, v: float) -> float:
-        return math.log10(v) if v > 0 else -math.inf
+        return math.log10(v) if v > 0 else math.nan
 
     def inverse(self, t: float) -> float:
-        return 10.0 ** t
+        return _exp10(t)
 
-    def clip_bounds(self, bounds, arrays):
-        # The overall minimum is useless here - it is routinely <= 0, which this
-        # scale cannot place. The smallest *positive* value is the real lower
-        # bound, and the scan for it runs in Rust over each array in turn.
-        lo = hi = None
-        for a in arrays:
-            r = _core.positive_range(a)
-            if r is None:
-                continue
-            if lo is None or r[0] < lo:
-                lo = r[0]
-            if hi is None or r[1] > hi:
-                hi = r[1]
-        return None if lo is None else (lo, hi)
-
-    def empty_range(self) -> tuple[float, float]:
+    def default_range(self) -> tuple[float, float]:
         return (0.1, 1.0)
 
-    def ticks(self, lo: float, hi: float, max_ticks: int = 7) -> list[Tick]:
-        lo = max(lo, 1e-300)
-        if hi <= lo:
-            return [(lo, _fmt_plain(lo))]
-        k0 = math.floor(math.log10(lo) - 1e-9)
-        k1 = math.ceil(math.log10(hi) + 1e-9)
-        lo_e, hi_e = lo * (1 - 1e-9), hi * (1 + 1e-9)
-        majors = [k for k in range(k0, k1 + 1) if lo_e <= 10.0 ** k <= hi_e]
-        if len(majors) >= 2:
-            step = max(1, math.ceil(len(majors) / max_ticks))
-            return [(10.0 ** k, _fmt_pow10(k)) for k in majors[::step]]
-        # Narrow span (<2 decades): label the 1-2-3-5 subdivisions in range.
-        out: list[Tick] = []
-        for k in range(k0, k1 + 1):
-            for mult in (1, 2, 3, 5):
-                v = mult * 10.0 ** k
-                if lo_e <= v <= hi_e:
-                    out.append((v, _fmt_plain(v)))
-        return out or [(lo, _fmt_plain(lo)), (hi, _fmt_plain(hi))]
+    def _pick(self, lo: float, hi: float, mults: Sequence[int], stride: int = 1) -> list[Exact]:
+        return _multiples(lo, hi, mults, stride)
 
-    def minor_ticks(self, lo: float, hi: float) -> list[float]:
-        lo = max(lo, 1e-300)
-        if hi <= lo:
-            return []
-        k0 = math.floor(math.log10(lo) - 1e-9)
-        k1 = math.ceil(math.log10(hi) + 1e-9)
-        out: list[float] = []
-        for k in range(k0, k1 + 1):
-            for mult in range(2, 10):
-                v = mult * 10.0 ** k
-                if lo <= v <= hi:
-                    out.append(v)
-        return out
+    def _write(self, ticks: list[Exact], minus: bool) -> list[str]:
+        if len(ticks) > 1 and all(n == 1 for n, _ in ticks):
+            return [f"${ticker.power(*d)}$" for d in ticks]
+        return super()._write(ticks, minus)
+
+    def labels(self, values: Sequence[float], minus: bool = True) -> tuple[list[str], str]:
+        return ticker.write(ticker.exact(values, linear=False), minus), ""
 
 
-class SymlogScale(Scale):
-    """Symmetric log: linear within ``[-linthresh, linthresh]`` and logarithmic
-    beyond, so zero and negative values are representable.
-
-    ``linthresh`` is where the axis stops being linear. It has to match the
-    data: the default of 1.0 is right for a signal measured in ones and wrong
-    for one measured in microvolts, where it puts the entire dataset inside the
-    linear region and produces a plain linear axis wearing a symlog label.
-    Setting it is the whole point of the scale, so it is a constructor
-    argument::
-
-        ax.set(yscale=pp.scales.SymlogScale(linthresh=1e-6))
-
-    The threshold travels to the Rust fast paths inside the scale ``code``
-    (``"symlog:1e-06"``), which is what lets the per-point transform stay in
-    Rust while still being this axes' transform rather than a global constant.
-    """
+class Symlog(_Decades):
+    """Linear within ``±linthresh`` and logarithmic beyond, so zero and negative
+    values can be shown. Choose ``linthresh`` to match the data's small scale."""
 
     name = "symlog"
-    is_identity = False
-    supports_offset = False
+    _ADJ = 1.0 / (1.0 - 1.0 / 10.0)
 
-    def __init__(self, linthresh: float = _SYMLOG_LINTHRESH) -> None:
-        linthresh = float(linthresh)
-        if not (math.isfinite(linthresh) and linthresh > 0.0):
-            raise ValueError(
-                f"symlog linthresh must be finite and positive; got {linthresh!r}")
-        self.linthresh = linthresh
+    def __init__(self, linthresh: float = 1.0) -> None:
+        if not (math.isfinite(linthresh) and linthresh > 0):
+            raise ValueError(f"linthresh must be positive and finite, got {linthresh!r}")
+        self.linthresh = float(linthresh)
 
     @property
     def code(self) -> str:
         return f"symlog:{self.linthresh!r}"
 
     def transform(self, v: float) -> float:
-        a = abs(v)
-        if a <= self.linthresh:
-            return v * _SYMLOG_LINSCALE_ADJ
-        return math.copysign(1.0, v) * self.linthresh * (
-            _SYMLOG_LINSCALE_ADJ + math.log(a / self.linthresh) / _LN10
-        )
+        t, a = self.linthresh, abs(v)
+        if a <= t:
+            return v * self._ADJ
+        return math.copysign(t * (self._ADJ + math.log10(a / t)), v)
 
     def inverse(self, t: float) -> float:
-        a = abs(t)
-        lin_edge = self.linthresh * _SYMLOG_LINSCALE_ADJ
-        if a <= lin_edge:
-            return t / _SYMLOG_LINSCALE_ADJ
-        return math.copysign(1.0, t) * self.linthresh * 10.0 ** (
-            a / self.linthresh - _SYMLOG_LINSCALE_ADJ
-        )
+        u = t
+        t, a = self.linthresh, abs(u)
+        if a <= t * self._ADJ:
+            return u / self._ADJ
+        return math.copysign(_exp10(a / t - self._ADJ + math.log10(t)), u)
 
-    # Symlog represents every real, so it needs no domain clipping; it inherits
-    # `clip_bounds`. Only the no-data fallback is its own - a symlog axis is
-    # centered on zero, so an empty one shows (-linthresh, linthresh).
-    def empty_range(self) -> tuple[float, float]:
+    def widen(self, t: float) -> float:
+        return 0.5 * self.linthresh
+
+    def default_range(self) -> tuple[float, float]:
         return (-self.linthresh, self.linthresh)
 
-    def _decades(self, lo: float, hi: float) -> list[float]:
-        """Signed decade positions at or beyond the threshold, inside the view."""
-        out: list[float] = []
-        for sign in (1.0, -1.0):
-            for k in range(-300, 301):
-                v = sign * 10.0 ** k
-                if abs(v) >= self.linthresh and lo <= v <= hi:
-                    out.append(v)
-        return out
+    def _pick(self, lo: float, hi: float, mults: Sequence[int], stride: int = 1) -> list[Exact]:
+        t = self.linthresh * 10.0 ** (stride - 1)  # as far from 0 as from each other
+        below = _multiples(max(t, -hi), -lo, mults, stride)
+        above = _multiples(max(t, lo), hi, mults, stride)
+        zero = [(0, 0)] if lo <= 0 <= hi else []
+        return [*((-n, e) for n, e in reversed(below)), *zero, *above]
 
-    def ticks(self, lo: float, hi: float, max_ticks: int = 7) -> list[Tick]:
-        """Decades outside the linear region, plus the threshold and zero.
-
-        The old version emitted decades and nothing else, so a view like
-        ``[-3, 3]`` at the default threshold got ticks at only -1, 0 and 1 -
-        every one of them inside the middle fifth of the axis, with the outer
-        80% carrying no label at all. The threshold itself was never marked
-        either, so nothing on the axis told a reader where the scale stops
-        being logarithmic. Both are fixed here: `±linthresh` is always a tick
-        when it is in view, and an axis too narrow to hold two decades falls
-        back to plain nice numbers, which is what such an axis actually is.
-        """
-        vals = set(self._decades(lo, hi))
-        if len(vals) < 2:
-            return nice_ticks(lo, hi, max_ticks)
-        # Too few decades in view to carry the axis on their own: subdivide
-        # them, widening the subdivision until there are enough ticks to read
-        # by. `[-3, 3]` at a threshold of 1 has exactly two decades, both
-        # inside the middle fifth - without this the outer 80% of the axis
-        # holds no tick at all.
-        for subs in ((2, 5), (2, 3, 4, 5, 6, 7, 8, 9)):
-            if len(vals) >= max_ticks - 1:
-                break
-            for sign in (1.0, -1.0):
-                for k in range(-300, 301):
-                    base = 10.0 ** k
-                    if base < self.linthresh:
-                        continue
-                    for mult in subs:
-                        v = sign * mult * base
-                        if lo <= v <= hi:
-                            vals.add(v)
-        if lo <= 0.0 <= hi:
-            vals.add(0.0)
-        # Mark the linear/log crossover, on whichever side is in view.
-        for edge in (self.linthresh, -self.linthresh):
-            if lo <= edge <= hi:
-                vals.add(edge)
-        return [(v, _fmt_symlog(v)) for v in sorted(vals)]
-
-    def minor_ticks(self, lo: float, hi: float) -> list[float]:
-        """The 2..9 subdivisions of each decade, as on a log axis.
-
-        A symlog axis had none at all, so between two labeled decades there was
-        no way to read off where a point sat - the one thing minor ticks are
-        for on a logarithmic axis.
-        """
-        out: list[float] = []
-        for sign in (1.0, -1.0):
-            for k in range(-300, 301):
-                base = 10.0 ** k
-                if base < self.linthresh:
-                    continue
-                for mult in range(2, 10):
-                    v = sign * mult * base
-                    if abs(v) >= self.linthresh and lo <= v <= hi:
-                        out.append(v)
-        return out
+    def _write(self, ticks: list[Exact], minus: bool) -> list[str]:
+        return ticker.write(ticks, minus, longest=3)
 
 
-def _fmt_symlog(v: float) -> str:
-    if v == 0.0:
-        return "0"
-    a = abs(v)
-    if a >= 1000 or a < 1e-3:
-        k = round(math.log10(a))
-        return ("$-10^{%d}$" % k) if v < 0 else _fmt_pow10(k)
-    return _fmt_plain(v)
-
-
-class LogitScale(Scale):
-    """Logit scale for probabilities in ``(0, 1)``: ``log10(p / (1 - p))``."""
+class Logit(_Decades):
+    """``log10(p / (1 - p))`` for probabilities in (0, 1)."""
 
     name = "logit"
-    code = "logit"
-    is_identity = False
+    domain = "between 0 and 1"
+
+    @property
+    def code(self) -> str:
+        return "logit"
 
     def transform(self, v: float) -> float:
-        return math.log10(v / (1.0 - v)) if 0.0 < v < 1.0 else math.copysign(math.inf, v - 0.5)
+        return math.log10(v / (1.0 - v)) if 0.0 < v < 1.0 else math.nan
 
     def inverse(self, t: float) -> float:
-        e = 10.0 ** t
-        return e / (1.0 + e)
+        e = _exp10(t)
+        return min(e / (1.0 + e), 1.0 - 2.0**-53)
 
-    def clip_bounds(self, bounds, arrays):
-        # Only the open interval (0, 1) is representable: 0 and 1 map to -inf
-        # and +inf. Like the log scale, the overall min/max is the wrong summary
-        # (a single 0.0 would drag the lower bound to -inf), so this looks at
-        # the values.
-        lo = hi = None
-        for a in arrays:
-            for v in a:
-                if 0.0 < v < 1.0:
-                    if lo is None or v < lo:
-                        lo = v
-                    if hi is None or v > hi:
-                        hi = v
-        return None if lo is None else (lo, hi)
-
-    def empty_range(self) -> tuple[float, float]:
+    def default_range(self) -> tuple[float, float]:
         return (0.01, 0.99)
 
-    def ticks(self, lo: float, hi: float, max_ticks: int = 7) -> list[Tick]:
-        # Conventional logit gridline positions, symmetric about 0.5; kept sparse
-        # so labels don't collide in the compressed mid-range.
-        std = [0.001, 0.01, 0.1, 0.5, 0.9, 0.99, 0.999]
-        return [(v, _fmt_plain(v)) for v in std if lo <= v <= hi]
+    def _pick(self, lo: float, hi: float, mults: Sequence[int], stride: int = 1) -> list[Exact]:
+        low = _multiples(lo, min(hi, 0.49), mults, stride)
+        high = _multiples(1.0 - hi, min(1.0 - lo, 0.49), mults, stride)
+        half = [(5, -1)] if lo <= 0.5 <= hi else []
+        return [*low, *half, *((10**-e - n, e) for n, e in reversed(high))]
 
-    def minor_ticks(self, lo: float, hi: float) -> list[float]:
-        sub = [0.002, 0.005, 0.02, 0.05, 0.2, 0.25, 0.75, 0.8, 0.95, 0.98, 0.995, 0.998]
-        return [v for v in sub if lo <= v <= hi]
+    def _write(self, ticks: list[Exact], minus: bool) -> list[str]:
+        others = [(10**-e - n, e) for n, e in ticks]  # 1 - p
+        if all(value(d) >= 0.99e-4 for d in (*ticks, *others)):
+            return ticker.write(ticks, minus)
+        out = []
+        for p, q in zip(ticks, others, strict=True):
+            if p == q:
+                out.append("0.5")
+            else:
+                out.append(f"${ticker.power(*p)}$" if p < q else f"$1-{ticker.power(*q)}$")
+        return out
+
+    def labels(self, values: Sequence[float], minus: bool = True) -> tuple[list[str], str]:
+        return ticker.write(ticker.exact(values, linear=False), minus), ""
 
 
-class CategoricalScale(Scale):
-    """A discrete axis: string categories occupy integer positions ``0..n-1``.
-
-    Data are mapped to their category index before plotting (see
-    ``Axes._categorize``); the transform is the identity in that index space, so
-    the Rust affine fast paths are untouched (``code = "linear"``). Ticks are one
-    per category, centered on its position; the view spans ``-0.5 .. n-0.5``."""
+class Categorical(Scale):
+    """Discrete categories at positions 0, 1, 2, ... in first-seen order. Set
+    automatically when string data is plotted."""
 
     name = "categorical"
-    code = "linear"
-    is_identity = False  # so the figure uses ``fixed_range`` for the view range
 
-    def __init__(self, categories: Sequence) -> None:
-        self.categories = [str(c) for c in categories]
-        self.index = {c: i for i, c in enumerate(self.categories)}
+    def __init__(self, categories: Sequence[str] = ()) -> None:
+        self.categories: list[str] = []
+        self.index: dict[str, int] = {}
+        for c in categories:
+            self.position(c)
 
-    def transform(self, v: float) -> float:
-        return v
-
-    def inverse(self, t: float) -> float:
-        return t
+    def position(self, category: object) -> float:
+        key = str(category)
+        if key not in self.index:
+            self.index[key] = len(self.categories)
+            self.categories.append(key)
+        return float(self.index[key])
 
     def fixed_range(self) -> tuple[float, float]:
-        # Half a slot of air either side of the first and last category, and no
-        # data margin on top: the window belongs to the category list, so it
-        # must not move when a bar is drawn narrower or a series is added.
-        n = len(self.categories)
-        return (-0.5, (n - 1) + 0.5) if n else (-0.5, 0.5)
+        return (-0.5, max(len(self.categories), 1) - 0.5)
 
-    def ticks(self, lo: float, hi: float, max_ticks: int = 7) -> list[Tick]:
-        return [(float(i), c) for i, c in enumerate(self.categories)
-                if lo - 1e-9 <= i <= hi + 1e-9]
+    def ticks(self, lo: float, hi: float, max_ticks: int = 7, minus: bool = True) -> list[Tick]:
+        lo, hi = min(lo, hi), max(lo, hi)
+        return [(float(i), c) for i, c in enumerate(self.categories) if lo - 1e-9 <= i <= hi + 1e-9]
 
-
-# -- datetime axis ----------------------------------------------------------
-
-#: Epoch for pyplotrs' day-number convention (float days since this instant).
-_EPOCH = _dt.datetime(1970, 1, 1)
+    def labels(self, values: Sequence[float], minus: bool = True) -> tuple[list[str], str]:
+        names = {float(i): c for i, c in enumerate(self.categories)}
+        return [names.get(v) or ticker.plain(v, minus) for v in values], ""
 
 
-def is_datetime_like(v) -> bool:
-    """Whether ``v`` is a datetime we can place on a ``DateScale``
-    (``datetime``/``date``, pandas ``Timestamp``, or NumPy ``datetime64``)."""
-    if isinstance(v, (_dt.datetime, _dt.date)):
-        return True
-    if hasattr(v, "to_pydatetime"):  # pandas Timestamp
-        return True
-    return type(v).__name__ == "datetime64"  # numpy
+# -- dates ------------------------------------------------------------------
+
+_DAY = dt.timedelta(days=1)
+_EPOCH = dt.datetime(1970, 1, 1)
 
 
-def date2num(v) -> float:
-    """Convert a datetime-like value to float **days since 1970-01-01**."""
-    if isinstance(v, _dt.datetime):
-        return (v - _EPOCH).total_seconds() / 86400.0
-    if isinstance(v, _dt.date):
-        return (_dt.datetime(v.year, v.month, v.day) - _EPOCH).total_seconds() / 86400.0
-    if hasattr(v, "to_pydatetime"):  # pandas Timestamp
-        return date2num(v.to_pydatetime())
-    if type(v).__name__ == "datetime64":  # numpy datetime64
-        import numpy as _np  # local: numpy is optional
-        ns = _np.datetime64(v, "ns").astype("int64")
-        return ns / 1e9 / 86400.0
+def is_datetime(v: object) -> bool:
+    return (
+        isinstance(v, (dt.datetime, dt.date))
+        or hasattr(v, "to_pydatetime")
+        or type(v).__name__ == "datetime64"
+    )
+
+
+def date2num(v: Any) -> float:
+    """A datetime as float days since 1970-01-01, in UTC if it has a time zone.
+    ``None`` and NaT are NaN, and a number stays as it is."""
+    if is_missing(v):
+        return math.nan
+    if type(v).__name__ == "datetime64":
+        return float(_from_datetime64(v))
+    if not isinstance(v, dt.date) and hasattr(v, "to_pydatetime"):
+        v = v.to_pydatetime()
+    if isinstance(v, dt.datetime):
+        if v.tzinfo is not None:
+            v = v.astimezone(dt.UTC).replace(tzinfo=None)
+        return (v - _EPOCH) / _DAY
+    if isinstance(v, dt.date):
+        return float((v - _EPOCH.date()).days)
     return float(v)
 
 
-def num2date(x: float) -> _dt.datetime:
-    """Inverse of ``date2num``: a float day-number back to a ``datetime``."""
-    return _EPOCH + _dt.timedelta(days=float(x))
+def _from_datetime64(a: Any) -> Any:
+    """Day numbers for a ``datetime64`` array or scalar of any unit."""
+    import numpy as np
+
+    days = a.astype("datetime64[D]")
+    return days.astype("float64") + (a - days) / np.timedelta64(1, "D")
 
 
-def _nice_step(target: float, options: Sequence[int]) -> int:
-    for o in options:
-        if o >= target:
-            return o
-    return options[-1]
+def _resolution(x: float) -> int:
+    """What a float day number can tell apart, as a power of ten in
+    microseconds: 1 from 1791 to 2149, 100 in the year 9999."""
+    return 10 ** max(0, math.ceil(math.log10(math.ulp(x) * 86400e6)))
 
 
-def _date_ticks(lo: float, hi: float, max_ticks: int) -> list[Tick]:
-    """An auto date locator: pick a year/month/day/hour/minute granularity from
-    the visible span and emit calendar-aligned ``(day_number, label)`` ticks."""
-    if hi <= lo:
-        return [(lo, num2date(lo).strftime("%Y-%m-%d"))]
-    span = hi - lo
-    d0, d1 = num2date(lo), num2date(hi)
-    out: list[_dt.datetime] = []
-    if span > 365 * 2:  # years
-        step = _nice_step((d1.year - d0.year) / max_ticks, [1, 2, 5, 10, 20, 50, 100])
-        y = (d0.year // step) * step
-        while y <= d1.year + 1:
-            out.append(_dt.datetime(y, 1, 1))
-            y += step
-        fmt = "%Y"
-    elif span > 60:  # months
-        step = _nice_step(span / 30.0 / max_ticks, [1, 2, 3, 6])
-        y, m = d0.year, d0.month
-        for _ in range(400):
-            t = _dt.datetime(y, m, 1)
-            if date2num(t) > hi + 31:
-                break
-            out.append(t)
-            m += step
-            while m > 12:
-                m -= 12
-                y += 1
-        fmt = "%b %Y"
-    elif span > 2:  # days
-        step = _nice_step(span / max_ticks, [1, 2, 5, 10, 15])
-        t = _dt.datetime(d0.year, d0.month, d0.day)
-        for _ in range(2000):
-            if date2num(t) > hi:
-                break
-            out.append(t)
-            t += _dt.timedelta(days=step)
-        fmt = "%b %d"
-    elif span > 2.0 / 24.0:  # hours
-        step = _nice_step(span * 24.0 / max_ticks, [1, 2, 3, 6, 12])
-        t = d0.replace(minute=0, second=0, microsecond=0)
-        for _ in range(2000):
-            if date2num(t) > hi:
-                break
-            out.append(t)
-            t += _dt.timedelta(hours=step)
-        fmt = "%H:%M"
-    else:  # minutes
-        step = _nice_step(span * 1440.0 / max_ticks, [1, 5, 10, 15, 30])
-        t = d0.replace(second=0, microsecond=0)
-        for _ in range(2000):
-            if date2num(t) > hi:
-                break
-            out.append(t)
-            t += _dt.timedelta(minutes=step)
-        fmt = "%H:%M"
-    return [(date2num(t), t.strftime(fmt)) for t in out
-            if lo - 1e-9 <= date2num(t) <= hi + 1e-9]
+def num2date(x: float) -> dt.datetime:
+    """The inverse of `date2num`, to the microsecond in this century (and to 0.1
+    milliseconds at worst)."""
+    days, unit = math.floor(x), _resolution(x)
+    return _EPOCH + dt.timedelta(days, microseconds=round((x - days) * 86400e6 / unit) * unit)
 
 
-class DateScale(Scale):
-    """A time axis over float **day numbers** (``date2num``, days since
-    1970-01-01). Datetime inputs are converted on the way in; ticks fall on
-    calendar boundaries (year/month/day/hour) chosen from the visible span."""
+_SECOND, _MINUTE, _HOUR = 10**6, 60 * 10**6, 3600 * 10**6
+#: Tick steps that divide a day, in microseconds; then days, and months.
+_CLOCK_STEPS = (
+    *(m * 10**k for k in range(6) for m in (1, 2, 5)),
+    *(unit * m for unit in (_SECOND, _MINUTE) for m in (1, 2, 5, 10, 15, 30)),
+    *(_HOUR * m for m in (1, 2, 3, 6, 12)),
+)
+_DAY_STEPS = (1, 2, 3, 7, 14)
+_MONTH_STEPS = (1, 2, 3, 4, 6, *(12 * m * 10**k for k in range(4) for m in (1, 2, 5)))
+
+
+def _clock_times(lo: dt.datetime, hi: dt.datetime, step: int) -> Iterator[dt.datetime]:
+    """Every ``step`` microseconds from midnight."""
+    midnight, delta = dt.datetime(lo.year, lo.month, lo.day), dt.timedelta(microseconds=step)
+    t = midnight + (lo - midnight) // delta * delta
+    while t <= hi:
+        yield t
+        t += delta
+
+
+def _month_times(lo: dt.datetime, hi: dt.datetime, step: int) -> Iterator[dt.datetime]:
+    """The first of every ``step``-th month, counted from year 0."""
+    first, last = (12 * t.year + t.month - 1 for t in (lo, hi))
+    for i in range(first // step * step, last + 1, step):
+        if i >= 12:
+            yield dt.datetime(i // 12, i % 12 + 1, 1)
+
+
+def _day_times(lo: dt.datetime, hi: dt.datetime, step: int) -> Iterator[dt.datetime]:
+    """Every ``step`` days from the first of each month, leaving out a last one
+    that would crowd the next month's first."""
+    for month in _month_times(lo, hi, 1):
+        length = calendar.monthrange(month.year, month.month)[1]
+        for d in range(0, length, step):
+            if length - d > step / 2:
+                yield month + d * _DAY
+
+
+class Date(Scale):
+    """Time on float day numbers (see `date2num`), ticked on calendar
+    boundaries. Set automatically when datetime data is plotted.
+
+    Times with a time zone are drawn at their UTC position and labeled in
+    ``tz``, by default the zone of the first ones plotted."""
 
     name = "date"
-    code = "linear"  # already numeric day-space, so the Rust fast paths apply
-    is_identity = False
 
-    def transform(self, v: float) -> float:
-        return v
+    def __init__(self, tz: dt.tzinfo | None = None) -> None:
+        self.tz = tz
+        self._naive = False
 
-    def inverse(self, t: float) -> float:
-        return t
+    def numbers(self, values: Any) -> Any:
+        """A column of datetimes as day numbers, with missing ones as NaN. The
+        axis takes on the column's time zone."""
+        if getattr(getattr(values, "dtype", None), "kind", "") == "M":
+            out, zones = _from_datetime64(values), [None]
+        elif set(map(type, values)) == {dt.datetime}:  # the common case, much faster
+            zones = list(dict.fromkeys(v.tzinfo for v in values))
+            epoch = _EPOCH.replace(tzinfo=dt.UTC) if zones[0] else _EPOCH
+            mixed = None in zones and len(zones) > 1  # refused below
+            out = array("d", () if mixed else [(v - epoch) / _DAY for v in values])
+        else:
+            out = array("d", map(date2num, values))
+            zones = [getattr(v, "tzinfo", None) for v in values if not is_missing(v)]
+        naive = None in zones
+        aware = next((tz for tz in zones if tz is not None), None)
+        if (naive and (aware or self.tz)) or (aware and self._naive):
+            raise ValueError("times with and without a time zone can't share an axis")
+        self._naive = self._naive or naive
+        self.tz = self.tz or aware
+        return out
 
-    def ticks(self, lo: float, hi: float, max_ticks: int = 7) -> list[Tick]:
-        return _date_ticks(lo, hi, max_ticks)
+    def _wall(self, x: float) -> dt.datetime:
+        """What a clock in the axis's time zone shows at ``x``."""
+        t = num2date(x)
+        if self.tz is None:
+            return t
+        return t.replace(tzinfo=dt.UTC).astimezone(self.tz).replace(tzinfo=None)
 
+    def _when(self, wall: dt.datetime) -> list[float]:
+        """The day numbers at which the clock shows ``wall``: two in the hour
+        that autumn repeats, none in the hour that spring skips."""
+        if self.tz is None:
+            return [date2num(wall)]
+        x = date2num(wall)
+        offsets = {self._wall(x + d) - num2date(x + d) for d in (-1.0, 1.0)}
+        xs = (date2num(wall - offset) for offset in offsets)
+        return sorted(x for x in xs if self._wall(x) == wall)
 
-def get(scale) -> Scale:
-    """Resolve ``scale`` (a ``Scale``, a name string, or ``None``) to a
-    concrete ``Scale``. ``None``/``"linear"`` -> ``LinearScale``."""
-    if scale is None:
-        return LinearScale()
-    if isinstance(scale, Scale):
-        return scale
-    if isinstance(scale, str):
-        try:
-            return _BY_NAME[scale]()
-        except KeyError:
-            raise ValueError(
-                f"unknown scale {scale!r}; expected one of {sorted(_BY_NAME)}"
+    def _positions(self, lo: float, hi: float, max_ticks: int) -> list[float]:
+        """The finest calendar steps that give at most ``max_ticks``."""
+        # Stay clear of the first and last days a datetime can hold.
+        lo, hi = max(lo, -719160.0), min(hi, 2932890.0)
+        if not lo < hi:
+            return []
+        span, eps = hi - lo, (hi - lo) * 1e-9
+        first, last = sorted((self._wall(lo), self._wall(hi)))
+        steps: list[tuple[float, Any, int]] = [
+            *((n / (24 * _HOUR), _clock_times, n) for n in _CLOCK_STEPS),
+            *((n, _day_times, n) for n in _DAY_STEPS),
+            *((n * 30.4, _month_times, n) for n in _MONTH_STEPS),
+        ]
+        finest = _resolution(max(abs(lo), abs(hi))) / (24 * _HOUR)
+        for days, times, n in steps:
+            if days >= finest and span / days <= max_ticks + 1:
+                xs = [x for t in times(first, last, n) for x in self._when(t)]
+                xs = sorted({x for x in xs if lo - eps <= x <= hi + eps})
+                if len(xs) <= max_ticks:
+                    return xs
+        return []
+
+    def ticks(self, lo: float, hi: float, max_ticks: int = 7, minus: bool = True) -> list[Tick]:
+        return self.locate(lo, hi, max_ticks, minus)[0]
+
+    def locate(
+        self, lo: float, hi: float, max_ticks: int = 7, minus: bool = True
+    ) -> tuple[list[Tick], str]:
+        xs = self._positions(min(lo, hi), max(lo, hi), max_ticks)
+        labels, shared = self.labels(xs, minus)
+        return list(zip(xs, labels, strict=True)), shared
+
+    def labels(self, values: Sequence[float], minus: bool = True) -> tuple[list[str], str]:
+        times = [self._wall(x) for x in values]
+        if not times:
+            return [], ""
+        if all(t == dt.datetime(t.year, t.month, 1) for t in times):
+            if all(t.month == 1 for t in times):
+                return [str(t.year) for t in times], ""
+            return [f"{t:%b} {t.year}" for t in times], ""
+
+        dates = [t.date() for t in times]
+        first, last = min(dates), max(dates)
+        years = "–".join(dict.fromkeys((str(first.year), str(last.year))))
+        far = last - first >= 365 * _DAY  # the same day may come twice: write every year
+        days = [f"{d:%b %d}, {d.year}" if far else f"{d:%b %d}" for d in dates]
+        shared = "" if far else years
+        midnight = [t.time() == dt.time() for t in times]
+        if all(midnight):
+            return days, shared
+
+        clock = "%H:%M:%S" if any(t.second or t.microsecond for t in times) else "%H:%M"
+        digits = max(len(f"{t.microsecond:06d}".rstrip("0")) for t in times)
+        fraction = [f".{t.microsecond:06d}"[: digits + 1] if digits else "" for t in times]
+        labels = [f"{t:{clock}}{f}" for t, f in zip(times, fraction, strict=True)]
+        if first == last:
+            shared = f"{days[0]}, {years}"
+        else:
+            # A midnight tick names the day that starts there. The others need no
+            # date if that tells their day, and no time comes twice.
+            named = [d for d, m in zip(dates, midnight, strict=True) if m]
+            rest = [(d, s) for d, s, m in zip(dates, labels, midnight, strict=True) if not m]
+            dated = len({s for _, s in rest}) < len(rest) or any(
+                d not in named and d + _DAY != min(named, default=None) for d, _ in rest
             )
-    raise TypeError(f"expected a Scale, scale name, or None; got {type(scale).__name__}")
+            labels = [
+                day if m else f"{day} {s}" if dated else s
+                for day, s, m in zip(days, labels, midnight, strict=True)
+            ]
+        if self.tz is not None:
+            aware = (num2date(x).replace(tzinfo=dt.UTC).astimezone(self.tz) for x in values)
+            shared += " " + "/".join(dict.fromkeys(t.tzname() or "" for t in aware))
+        return labels, shared.strip()
+
+    def format(self, formatter: Callable[..., str], values: list[float], minus: bool) -> list[str]:
+        if isinstance(formatter, ticker.Date):
+            return [self._wall(x).strftime(formatter.fmt) for x in values]
+        return super().format(formatter, values, minus)
 
 
-# Registry of scale-name -> constructor. Categorical/date scales register here as
-# they are added in later phases.
 _BY_NAME: dict[str, type[Scale]] = {
-    "linear": LinearScale,
-    "log": LogScale,
-    "symlog": SymlogScale,
-    "logit": LogitScale,
-    "date": DateScale,
+    "linear": Linear,
+    "log": Log,
+    "symlog": Symlog,
+    "logit": Logit,
+    "date": Date,
 }
+
+
+def get(scale: Scale | str) -> Scale:
+    """A scale from an instance or a name: linear, log, symlog, logit or date."""
+    if isinstance(scale, Scale):
+        _check_code(type(scale))
+        return scale
+    try:
+        return _BY_NAME[scale]()
+    except (KeyError, TypeError):
+        raise ValueError(f"unknown scale {scale!r}; expected one of {sorted(_BY_NAME)}") from None
+
+
+def _check_code(cls: type[Scale]) -> None:
+    """Refuse a transform the engine does not know: the points would be drawn
+    with another one than the ticks."""
+
+    def owner(name: str) -> type:
+        return next(c for c in cls.__mro__ if name in vars(c))
+
+    if not issubclass(owner("code"), owner("transform")):
+        raise TypeError(
+            f"{cls.__name__} has its own transform(), but marks are drawn by the Rust engine, "
+            f"which knows only the built-in ones. Plot transformed data on a linear axis and "
+            f"label it with a formatter instead"
+        )

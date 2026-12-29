@@ -1,765 +1,542 @@
-"""API consistency: one name per concept, one unit per quantity.
+"""The everyday interface: what calls accept, refuse and suggest."""
 
-The library's pitch includes "a better API than matplotlib", but it had
-inherited matplotlib's worst naming collision and added one of its own:
-``width`` meant a stroke width, a bar's thickness in data units, *and* a bar's
-value, while marker size was an area on ``scatter`` and a diameter on
-``line``. These tests pin the resolved vocabulary so it cannot drift back.
-"""
-
-from __future__ import annotations
-
+import ast
+import datetime as dt
 import inspect
+import re
+
+import numpy as np
+import pytest
 
 import pyplotrs as pp
-import pytest
-from pyplotrs.axes import Axes, _AxesBase
-from pyplotrs.axes3d import Axes3D
-from pyplotrs.polar import PolarAxes
+from pyplotrs import _hints
 
-# -- one name per concept ----------------------------------------------------
+from .drawn import box, marks
 
-#: Methods that draw a stroke and must therefore spell its width `linewidth`.
-_STROKE_METHODS = [
-    "line", "errorbar", "step", "stairs", "hlines", "vlines",
-    "axhline", "axvline", "axline", "contour",
-    "rectangle", "circle", "ellipse", "polygon", "arrow",
-]
+SAMPLES = [[1.0, 2.0, 3.0], [2.0, 3.0, 5.0], [4.0, 5.0, 9.0]]
 
-#: Of those, the ones that have no data-space extent of their own - so a bare
-#: `width` on them could only ever mean the stroke, and must be gone.
-_STROKE_ONLY = [
-    "line", "errorbar", "step", "stairs", "hlines", "vlines",
-    "axhline", "axvline", "axline", "contour", "polygon", "arrow",
-]
+# -- groups --------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", _STROKE_METHODS)
-def test_stroke_width_is_always_called_linewidth(name):
-    params = inspect.signature(getattr(Axes, name)).parameters
-    assert "linewidth" in params, f"Axes.{name} should spell its stroke `linewidth`"
+@pytest.mark.parametrize("name", ["boxplot", "violinplot"])
+def test_unnamed_groups_stand_where_categories_do_with_one_tick_each(name):
+    _, ax = pp.subplots()
+    getattr(ax, name)(SAMPLES)
+    assert ax.get_xticks() == [0, 1, 2]
+    assert ax.get_xticklabels() == ["0", "1", "2"]
+    ax.set(xticklabels=["a", "b", "c"])
+    assert ax.get_xticklabels() == ["a", "b", "c"]
+    ax.set(xticks=[1], xticklabels=["b"])
+    assert (ax.get_xticks(), ax.get_xticklabels()) == ([1], ["b"])
 
 
-@pytest.mark.parametrize("name", _STROKE_ONLY)
-def test_bare_width_is_gone_where_it_could_only_mean_a_stroke(name):
-    params = inspect.signature(getattr(Axes, name)).parameters
-    assert "width" not in params, (
-        f"Axes.{name} still takes `width`; that name is reserved for data-space extent"
-    )
+def test_groups_side_by_side_are_all_ticked():
+    _, ax = pp.subplots()
+    ax.boxplot(SAMPLES[:2], positions=[1, 3], orientation="horizontal")
+    ax.boxplot(SAMPLES[2:], positions=[2], orientation="horizontal")
+    assert ax.get_yticks() == [1, 2, 3]
+    assert ax.get_xticks() != [1, 2, 3]
 
 
-def test_shapes_carry_both_names_with_distinct_meanings():
-    """`rectangle(xy, width, height, linewidth=...)` is the vocabulary working:
-    `width` is the shape's extent in data units, `linewidth` is its outline."""
-    for name in ("rectangle", "ellipse"):
-        params = inspect.signature(getattr(Axes, name)).parameters
-        assert "width" in params and "linewidth" in params
+def test_groups_on_dates_keep_date_ticks():
+    _, ax = pp.subplots()
+    ax.boxplot(SAMPLES[:2], positions=[dt.date(2026, 1, 1), dt.date(2026, 7, 1)])
+    assert len(ax.get_xticks()) > 2
+    assert "2026" in "".join(map(str, ax.get_xticklabels()))
 
 
-@pytest.mark.parametrize("cls,name", [
-    (Axes3D, "plot"), (Axes3D, "plot_wireframe"), (Axes3D, "contour3d"),
-    (Axes3D, "quiver3d"), (PolarAxes, "plot"),
-])
-def test_stroke_width_is_linewidth_on_3d_and_polar(cls, name):
-    params = inspect.signature(getattr(cls, name)).parameters
-    assert "linewidth" in params and "width" not in params
-
-
-@pytest.mark.parametrize("name", ["bar", "barh", "rectangle", "ellipse"])
-def test_width_survives_only_where_it_means_data_extent(name):
-    """`width` is not banned - it is reserved. On a bar it is the bar's
-    thickness in data units, which is the one thing it should ever mean."""
-    assert "width" in inspect.signature(getattr(Axes, name)).parameters
-
-
-# -- one unit per quantity ---------------------------------------------------
-
-@pytest.mark.parametrize("cls", [Axes, Axes3D, PolarAxes])
-def test_scatter_takes_markersize(cls):
-    params = inspect.signature(cls.scatter).parameters
-    assert "markersize" in params
-
-
-def test_markersize_is_a_diameter_and_size_is_an_area():
-    """matplotlib spells this two ways; pyplotrs settles on diameter but keeps
-    accepting `size` as an area so ported code draws the right thing rather
-    than 36 pt blobs."""
+def test_violins_lie_down():
     fig, ax = pp.subplots()
-    ax.scatter([0], [0], size=36.0)
-    ax.scatter([0], [0], markersize=6.0)
-    assert ax._marks[0]["markersize"] == pytest.approx(6.0)
-    assert ax._marks[1]["markersize"] == pytest.approx(6.0)
+    ax.violinplot(SAMPLES[:1], width=0.6, orientation="horizontal")
+    assert box(ax, marks(fig)[0]) == pytest.approx((1, -0.3, 3, 0.3), abs=0.02)
+    assert ax.get_yticks() == [0]
 
 
-def test_markersize_wins_when_both_are_given():
-    fig, ax = pp.subplots()
-    ax.scatter([0], [0], markersize=3.0, size=400.0)
-    assert ax._marks[0]["markersize"] == pytest.approx(3.0)
+# -- names ---------------------------------------------------------------------
 
-
-def test_line_and_scatter_agree_on_marker_size():
-    """The whole point of the change: the same number means the same size."""
-    fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1], marker="o", markersize=7.0)
-    ax.scatter([0], [0], markersize=7.0)
-    assert ax._marks[0]["markersize"] == ax._marks[1]["markersize"]
-
-
-# -- alpha on every mark -----------------------------------------------------
-
-_ALPHA_METHODS = [
-    "line", "scatter", "bar", "barh", "hist", "errorbar", "fill_between",
-    "fill_betweenx", "step", "stairs", "stem", "hlines", "vlines",
-]
-
-
-@pytest.mark.parametrize("name", _ALPHA_METHODS)
-def test_alpha_is_accepted(name):
-    assert "alpha" in inspect.signature(getattr(Axes, name)).parameters, (
-        f"Axes.{name} should accept alpha"
-    )
-
-
-@pytest.mark.parametrize("name,call", [
-    ("line", lambda ax, a: ax.line([0, 1], [0, 1], alpha=a)),
-    ("bar", lambda ax, a: ax.bar([0], [1], alpha=a)),
-    ("barh", lambda ax, a: ax.barh([0], [1], alpha=a)),
-    ("hist", lambda ax, a: ax.hist([1, 2, 2, 3], alpha=a)),
-    ("scatter", lambda ax, a: ax.scatter([0], [0], alpha=a)),
-    ("step", lambda ax, a: ax.step([0, 1], [0, 1], alpha=a)),
-    ("stem", lambda ax, a: ax.stem([0, 1], [0, 1], alpha=a)),
-    ("hlines", lambda ax, a: ax.hlines([0], 0, 1, alpha=a)),
-])
-def test_alpha_reaches_the_marks_colour(name, call):
-    """Opacity is folded into the mark's RGBA, so it needs no separate plumbing
-    through the draw branches - but it does have to actually be folded in."""
-    fig, ax = pp.subplots()
-    call(ax, 0.4)
-    colors = [m["color"] for m in ax._marks if "color" in m]
-    assert colors, f"{name} recorded no color"
-    assert all(c[3] < 255 for c in colors), f"{name} ignored alpha: {colors}"
-
-
-def test_alpha_of_one_leaves_the_colour_untouched():
-    fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1], alpha=1.0)
-    assert ax._marks[0]["color"][3] == 255
-
-
-def test_alpha_reaches_the_svg(tmp_path):
-    fig, ax = pp.subplots(figsize=(200, 150))
-    ax.line([0, 1], [0, 1], alpha=0.4, linewidth=6)
-    out = tmp_path / "a.svg"
-    fig.save(str(out))
-    assert "stroke-opacity" in out.read_text(encoding="utf-8")
-
-
-# -- the shared axes base ----------------------------------------------------
-
-@pytest.mark.parametrize("cls", [Axes, Axes3D, PolarAxes])
-def test_every_axes_class_shares_the_base(cls):
-    assert issubclass(cls, _AxesBase)
-
-
-@pytest.mark.parametrize("cls", [Axes, Axes3D, PolarAxes])
-def test_colour_cycle_is_defined_once(cls):
-    """`_next_color` was written out three times byte-identically, which is how
-    a fix to one copy could silently miss the others."""
-    assert cls._next_color is _AxesBase._next_color
-
-
-@pytest.mark.parametrize("cls", [Axes, Axes3D, PolarAxes])
-def test_legend_is_defined_once(cls):
-    assert cls.legend is _AxesBase.legend
-
-
-def test_legend_default_position_is_per_class():
-    """2D can search for a clear corner; 3D and polar fill their cell, so they
-    pin one."""
-    assert Axes._LEGEND_DEFAULT_LOC == "best"
-    assert Axes3D._LEGEND_DEFAULT_LOC == "upper right"
-    assert PolarAxes._LEGEND_DEFAULT_LOC == "upper right"
-
-    fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1], label="a")
-    ax.legend()
-    assert ax._legend["loc"] == "best"
-
-
-def test_colour_cycle_advances_once_per_mark():
-    fig, ax = pp.subplots()
-    for _ in range(3):
-        ax.line([0, 1], [0, 1])
-    colors = [m["color"] for m in ax._marks]
-    assert len(set(colors)) == 3, f"cycle did not advance: {colors}"
-
-
-def test_explicit_colour_does_not_consume_the_cycle():
-    fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1], color="red")
-    ax.line([0, 1], [0, 1])
-    assert ax._marks[1]["color"] == pp.themes.default.palette[0]
-
-
-def test_figure_legend_includes_every_projection(tmp_path):
-    """The figure legend read `_marks` directly, so 3D panels - which keep their
-    marks in `_marks3` - were silently skipped."""
-    fig = pp.figure(figsize=(600, 240))
-    gs = fig.add_gridspec(1, 3)
-    fig.add_subplot(gs[0, 0]).line([0, 1], [0, 1], label="2D")
-    fig.add_subplot(gs[0, 1], projection="3d").plot([0, 1], [0, 1], [0, 1], label="3D")
-    fig.add_subplot(gs[0, 2], projection="polar").plot([0, 1], [1, 2], label="polar")
-    fig.legend()
-    labels = [e["label"] for e in fig._figure_legend_entries()]
-    assert labels == ["2D", "3D", "polar"]
-    fig.save(str(tmp_path / "leg.png"))
-
-
-def test_2d_legend_entries_keep_their_kind():
-    """`Axes` must not inherit the 3D/polar normalizer, which flattens every
-    mark to a line and would turn bar swatches into rules."""
-    fig, ax = pp.subplots()
-    ax.bar(["a"], [1], label="bars")
-    ax.line([0, 1], [0, 1], label="line")
-    kinds = [e["kind"] for e in ax._legend_entries()]
-    assert kinds == ["bar", "line"]
-
-
-# -- legend(loc="best") ------------------------------------------------------
-
-from pyplotrs import _legend
-from pyplotrs._legend import best_position as _best_legend_position
-
-
-#: A unit-square projection onto a 100x100 device rect, so a device coordinate
-#: below 50 is the left/top half.
-class _P:
-    sx = staticmethod(lambda v: v * 100.0)
-    sy = staticmethod(lambda v: 100.0 - v * 100.0)
-    rect = (0.0, 0.0, 100.0, 100.0)
-
-
-#: Inset candidates for a 30x20 box, laid out the way `_draw_legend` lays out
-#: real ones: fully inside the rect, so a box never scores low merely by
-#: hanging off the edge.
-_POSITIONS = {
-    "upper right": (65.0, 5.0), "upper left": (5.0, 5.0),
-    "lower right": (65.0, 75.0), "lower left": (5.0, 75.0),
-    "upper center": (35.0, 5.0), "lower center": (35.0, 75.0),
+AXES = {
+    "2d": type(pp.subplots()[1]),
+    "polar": type(pp.subplots(projection="polar")[1]),
+    "3d": type(pp.subplots(projection="3d")[1]),
+}
+#: Methods that do not add a mark.
+OTHER = {
+    "set",
+    "axis",
+    "legend",
+    "twinx",
+    "twiny",
+    "inset_axes",
+    "secondary_xaxis",
+    "secondary_yaxis",
+}
+#: Marks that are drawn with the axes, like its ticks.
+FURNITURE = {"scalebar", "bracket"}
+#: Words of matplotlib and of earlier versions for something we name otherwise.
+NOT_OUR_WORDS = {
+    "colors",
+    "facecolor",
+    "widths",
+    "heights",
+    "fontsizes",
+    "baseline",
+    "vertical",
+    "vert",
+    "format",
+    "fmt",
+    "linewidths",
+    "linestyles",
+    "lineoffsets",
+    "linelengths",
+    "s",
+    "ms",
+    "lw",
+    "ls",
+    "data",
+    "data_",
+    "X",
+    "Y",
+    "Z",
+    "opacity",
 }
 
 
-@pytest.mark.parametrize("name,ys,expect_left,expect_top", [
-    # A rising line clears the upper left; a falling one clears the upper right.
-    ("rising", [i / 20 for i in range(21)], True, True),
-    ("falling", [1 - i / 20 for i in range(21)], False, True),
-])
-def test_best_picks_a_corner_clear_of_the_data(name, ys, expect_left, expect_top):
-    """`best` used to be a plain alias for `upper right`, so it happily sat on
-    top of a rising line."""
-    xs = [i / 20 for i in range(21)]
-    fig, ax = pp.subplots(figsize=(300, 220))
-    ax.line(xs, ys, label=name)
-    ax.legend()
-
-    bx, by = _best_legend_position(ax._marks, _POSITIONS, 30.0, 20.0, _P())
-    assert (bx < 50.0) is expect_left, f"{name}: horizontal choice {bx}"
-    assert (by < 50.0) is expect_top, f"{name}: vertical choice {by}"
-
-
-def test_best_falls_back_without_a_projection():
-    """Callers that have no projection (a figure-level legend) must still get a
-    sane answer rather than an error."""
-    fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1], label="a")
-    positions = {"upper right": (9.0, 9.0), "upper left": (0.0, 0.0),
-                 "lower right": (9.0, 0.0), "lower left": (0.0, 9.0),
-                 "upper center": (4.0, 0.0), "lower center": (4.0, 9.0)}
-    assert _best_legend_position(ax._marks, positions, 1.0, 1.0, None) == (9.0, 9.0)
-
-
-def test_best_probe_is_bounded_regardless_of_data_size():
-    """The search runs at draw time, so it must not become an O(n) pass."""
-    from pyplotrs._const import _LEGEND_PROBE_POINTS
-
-    assert len(list(_legend._subsample(100_000))) <= _LEGEND_PROBE_POINTS + 1
-    assert len(list(_legend._subsample(7))) == 7
-    # The occupancy raster is fixed, so the score is bounded by the grid too.
-    assert len(_legend._Occupancy((0.0, 0.0, 100.0, 100.0)).cells) == \
-        _legend._GRID_W * _legend._GRID_H
-
-
-@pytest.mark.parametrize("kind", ["bar", "hist", "fill", "image"])
-def test_best_sees_area_marks_not_just_xs_ys(kind):
-    """The scorer used to read only `xs`/`ys`, which bar, hist, fill and image
-    do not carry - so on those (the chart types where a legend is most used) it
-    saw an empty plot and parked the box on the tallest data."""
-    fig, ax = pp.subplots(figsize=(300, 220))
-    # In every case the ink fills the right half of the unit square, so the
-    # legend belongs on the left.
-    if kind == "bar":
-        ax.bar([0.6, 0.8], [1.0, 1.0], width=0.15, label=kind)
-    elif kind == "hist":
-        ax.hist([0.6, 0.65, 0.7, 0.75, 0.8], bins=4, label=kind)
-    elif kind == "fill":
-        ax.fill_between([0.55, 1.0], [0.0, 0.0], [1.0, 1.0], label=kind)
-    else:
-        ax.imshow([[1.0, 2.0]], extent=(0.55, 1.0, 0.0, 1.0), label=kind)
-
-    grid = _legend._ink(ax._marks, _P())
-    assert any(grid.cells), f"{kind} contributed no ink at all"
-
-    bx, _by = _best_legend_position(ax._marks, _POSITIONS, 30.0, 20.0, _P())
-    assert bx < 50.0, f"{kind}: legend placed at {bx}, on top of the data"
-
-
-def test_best_sees_a_line_between_its_vertices():
-    """Sampling only vertices let a sparse polyline cross a candidate box
-    without the scorer noticing."""
-    fig, ax = pp.subplots(figsize=(300, 220))
-    # Two points only: everything interesting is *between* them.
-    ax.line([0.0, 1.0], [1.0, 0.0], label="sparse")
-
-    grid = _legend._ink(ax._marks, _P())
-    # The diagonal must have stamped cells away from both endpoints.
-    mid = grid._cell(50.0, 50.0)
-    assert mid is not None and grid.cells[mid], "the segment interior left no ink"
-
-
-def test_explicit_loc_is_still_honoured(tmp_path):
-    fig, ax = pp.subplots(figsize=(240, 180))
-    ax.line([0, 1], [0, 1], label="a")
-    ax.legend(loc="lower right")
-    assert ax._legend["loc"] == "lower right"
-    fig.save(str(tmp_path / "l.png"))
-
-
-# -- the theme is the only source of style ------------------------------------
-
-@pytest.mark.parametrize("name", [
-    "_BLACK", "_SPINE", "_WHITE", "_COLOR_CYCLE", "_LEGEND_BG", "_LEGEND_BORDER",
-    "_LEGEND_SIZE", "_TICK_LABEL_SIZE", "_AXIS_LABEL_SIZE", "_TITLE_SIZE",
-    "_SUPTITLE_SIZE",
-])
-def test_style_constants_do_not_shadow_the_theme(name):
-    """`figure.py` used to carry its own copies of the theme's palette, colors
-    and type scale, which draw methods shadowed with theme-derived locals. Any
-    method that forgot to re-shadow silently drew the module default instead -
-    that is how the hardcoded legend swatch size and the white histogram edges
-    survived. The copies are gone, so forgetting now raises."""
-    from pyplotrs import figure
-
-    assert not hasattr(figure, name), (
-        f"{name} duplicates theme.py and invites the shadowing bug it caused before"
-    )
-
-
-def test_polar_rim_follows_the_theme(tmp_path):
-    """The outer spine circle read a module constant, so it ignored the theme."""
-    theme = pp.themes.default.with_(spine_color=(200, 30, 30, 255), spine_width=3.0)
-    fig, ax = pp.subplots(figsize=(240, 240), projection="polar", theme=theme)
-    ax.plot([0, 1, 2, 3], [1, 2, 1, 2])
-    out = tmp_path / "p.svg"
-    fig.save(str(out))
-    svg = out.read_text(encoding="utf-8").lower()
-    assert "#c81e1e" in svg, "polar rim ignored the theme's spine color"
-
-
-def test_colormapped_scatter_placeholder_follows_the_theme():
-    """Its per-point colors replace this, but it is still the legend swatch."""
-    theme = pp.themes.default.with_(text_color=(10, 20, 30, 255))
-    fig, ax = pp.subplots(theme=theme)
-    ax.scatter([0, 1], [0, 1], c=[0.0, 1.0])
-    assert ax._marks[0]["color"] == (10, 20, 30, 255)
-
-
-# -- zorder ------------------------------------------------------------------
-
-_ZORDER_METHODS = [
-    "line", "scatter", "bar", "barh", "hist", "errorbar", "fill_between",
-    "fill_betweenx", "step", "stairs", "stem", "hlines", "vlines", "pie",
-]
-
-
-@pytest.mark.parametrize("name", _ZORDER_METHODS)
-def test_zorder_is_accepted(name):
-    """All or nothing: a styling knob on only some marks is the inconsistency
-    this phase exists to remove."""
-    assert "zorder" in inspect.signature(getattr(Axes, name)).parameters
-
-
-def test_default_zorder_preserves_insertion_order():
-    """Insertion order is the primary model - it is the one you can read off the
-    code - so the sort must be stable and a no-op when nobody sets zorder."""
-    fig, ax = pp.subplots()
-    for i in range(5):
-        ax.line([0, 1], [i, i])
-    assert ax._ordered_marks() == ax._marks
-
-
-def test_zorder_lifts_a_mark_above_later_ones():
-    fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1], zorder=2)          # added first, drawn last
-    ax.fill_between([0, 1], [0, 1], 0, zorder=1)
-    order = [m["kind"] for m in ax._ordered_marks()]
-    assert order == ["fill", "line"]
-
-
-def test_zorder_ties_keep_insertion_order():
-    fig, ax = pp.subplots()
-    ax.bar([0], [1], zorder=1)
-    ax.line([0, 1], [0, 1], zorder=1)
-    ax.scatter([0], [0], zorder=1)
-    assert [m["kind"] for m in ax._ordered_marks()] == ["bar", "line", "scatter"]
-
-
-def test_zorder_changes_the_rendered_output(tmp_path):
-    def render(name, line_z, fill_z):
-        fig, ax = pp.subplots(figsize=(240, 180))
-        ax.line([0, 1, 2], [0, 2, 1], linewidth=6, zorder=line_z)
-        ax.fill_between([0, 1, 2], [0, 2, 1], 0, alpha=1.0, color="C1", zorder=fill_z)
-        out = tmp_path / f"{name}.png"
-        fig.save(str(out))
-        return out.read_bytes()
-
-    assert render("line_on_top", 2, 1) != render("fill_on_top", 1, 2)
-
-
-# -- polar marks are 2D marks and take zorder too -----------------------------
-#
-# `PolarAxes.plot`/`scatter` took `label` and `alpha` but not `zorder`, and drew
-# straight from `self._marks` in insertion order - the only 2D marks outside the
-# contract, and undocumented as an exception. `_ordered_marks` was already
-# inherited from `_AxesBase`; polar simply never called it.
-
-@pytest.mark.parametrize("name", ["plot", "scatter"])
-def test_polar_marks_take_zorder(name):
-    assert "zorder" in inspect.signature(getattr(PolarAxes, name)).parameters
-
-
-def test_polar_zorder_lifts_a_mark_above_later_ones():
-    fig, ax = pp.subplots(projection="polar")
-    ax.plot([0, 1], [1, 2], zorder=2)          # added first, drawn last
-    ax.scatter([0, 1], [1, 2], zorder=1)
-    assert [m["kind"] for m in ax._ordered_marks()] == ["scatter", "line"]
-
-
-def test_polar_default_zorder_preserves_insertion_order():
-    fig, ax = pp.subplots(projection="polar")
-    for i in range(4):
-        ax.plot([0, 1], [i, i + 1])
-    assert ax._ordered_marks() == ax._marks
-
-
-def test_polar_zorder_changes_the_rendered_output(tmp_path):
-    def render(name, z):
-        fig, ax = pp.subplots(figsize=(220, 170), projection="polar")
-        ax.plot([0, 1, 2, 3], [1, 2, 3, 4], color="red", linewidth=8, zorder=z)
-        ax.plot([0, 1, 2, 3], [4, 3, 2, 1], color="blue", linewidth=8)
-        out = tmp_path / f"{name}.png"
-        fig.save(str(out))
-        return out.read_bytes()
-
-    assert render("red_under", 0) != render("red_over", 5)
-
-
-# -- the contract is universal, not just for the marks Phase 5 touched --------
-#
-# Phase 5 gave `zorder`/`alpha`/`label` to the eleven marks that existed at the
-# time. Ten more were restored from the parked set in the same window and did
-# not get them, so a boxplot could not carry a legend key and an `imshow` could
-# not be made translucent. These tests pin the contract over *every* mark, so
-# restoring or adding a plot type cannot quietly opt out of it again.
-
-#: Every mark-producing method on `Axes`.
-_ALL_MARKS = [
-    "line", "scatter", "bar", "barh", "hist", "fill_between", "fill_betweenx",
-    "hlines", "vlines", "errorbar", "boxplot", "violinplot", "pie", "imshow",
-    "step", "stairs", "stem", "broken_barh", "eventplot", "hist2d", "hexbin",
-    "pcolormesh", "contour", "contourf",
-]
-
-
-@pytest.mark.parametrize("name", _ALL_MARKS)
-def test_every_mark_takes_zorder(name):
-    assert "zorder" in inspect.signature(getattr(Axes, name)).parameters
-
-
-@pytest.mark.parametrize("name", _ALL_MARKS)
-def test_every_mark_takes_alpha(name):
-    assert "alpha" in inspect.signature(getattr(Axes, name)).parameters
-
-
-@pytest.mark.parametrize("name", [n for n in _ALL_MARKS if n != "pie"])
-def test_every_mark_takes_label(name):
-    """`pie` is the sole exception, and deliberately: its labels are per-wedge,
-    so it spells them `labels` and those are what reach the legend."""
-    assert "label" in inspect.signature(getattr(Axes, name)).parameters
-
-
-_LABELLED = [
-    ("boxplot", lambda ax: ax.boxplot([[1, 2, 3, 4, 9]], label="L")),
-    ("violinplot", lambda ax: ax.violinplot([[1, 2, 2, 3, 4]], label="L")),
-    ("imshow", lambda ax: ax.imshow([[1, 2], [3, 4]], label="L")),
-    ("eventplot", lambda ax: ax.eventplot([[1, 2, 3]], label="L")),
-    ("hist2d", lambda ax: ax.hist2d([1, 2, 3], [1, 2, 3], bins=2, label="L")),
-    ("hexbin", lambda ax: ax.hexbin([1, 2, 3], [1, 2, 3], gridsize=3, label="L")),
-    ("pcolormesh", lambda ax: ax.pcolormesh([[1, 2], [3, 9]], label="L")),
-    ("contour", lambda ax: ax.contour([[1, 2], [3, 4]], label="L")),
-    ("contourf", lambda ax: ax.contourf([[1, 2], [3, 4]], label="L")),
-    ("broken_barh", lambda ax: ax.broken_barh([(0, 2)], (0, 1), label="L")),
-]
-
-
-@pytest.mark.parametrize("name,call", _LABELLED)
-def test_a_labelled_mark_produces_a_legend_entry(name, call):
-    fig, ax = pp.subplots()
-    call(ax)
-    assert len(ax._legend_entries()) == 1, f"{name} label did not reach the legend"
-
-
-@pytest.mark.parametrize("name,call", _LABELLED)
-@pytest.mark.parametrize("ext", ["png", "svg", "pdf"])
-def test_a_labelled_mark_renders_its_legend(name, call, ext, tmp_path):
-    """The legend glyph drawer has per-kind branches; a kind it does not know
-    used to raise mid-render rather than degrade."""
-    fig, ax = pp.subplots(figsize=(240, 180))
-    call(ax)
-    ax.legend()
-    fig.save(str(tmp_path / f"{name}.{ext}"))
-
-
-def test_pie_wedges_become_one_legend_entry_each():
-    fig, ax = pp.subplots()
-    ax.pie([1, 2, 3], labels=["a", "b", "c"])
-    assert [e["label"] for e in ax._legend_entries()] == ["a", "b", "c"]
-
-
-# -- the contract, checked by behavior rather than by signature --------------
-#
-# Every audit so far has found the same bug: a contract that held for the marks
-# it was written against and silently missed the ones added afterwards. Phase 5
-# missed the ten restored beside it; Phase 6b missed the seven 3D marks; Phase
-# 7a's six new 2D types were never folded into the lists above.
-#
-# `inspect.signature` cannot close that hole, because it is wrong in *both*
-# directions. It reports a gap where there is none - `pcolor`/`matshow` forward
-# `**kwargs`, and `stackplot` spells it `labels` - and it reports success where
-# the value is accepted and then dropped, which is exactly how
-# `Axes3D.plot(alpha=)` and the 3D `label=` + `legend()` crash both survived.
-# So the tests below call every mark and look at what comes out, and
-# `test_every_public_axes_method_is_classified` makes it impossible to add a
-# thirty-first mark without deciding whether the contract applies to it.
-
-#: How to call each mark with the smallest data that draws something.
-_MARK_CALLS = {
-    "bar": lambda ax, **k: ax.bar([0, 1, 2], [1, 2, 3], **k),
-    "barh": lambda ax, **k: ax.barh([0, 1, 2], [1, 2, 3], **k),
-    "boxplot": lambda ax, **k: ax.boxplot([[1, 2, 3, 4, 9]], **k),
-    "broken_barh": lambda ax, **k: ax.broken_barh([(0, 2)], (0, 1), **k),
-    "contour": lambda ax, **k: ax.contour([[1, 2], [3, 4]], **k),
-    "contourf": lambda ax, **k: ax.contourf([[1, 2], [3, 4]], **k),
-    "errorbar": lambda ax, **k: ax.errorbar([0, 1, 2], [1, 2, 3], yerr=[0.2] * 3, **k),
-    "eventplot": lambda ax, **k: ax.eventplot([[1, 2, 3]], **k),
-    "fill_between": lambda ax, **k: ax.fill_between([0, 1, 2], [1, 2, 3], 0, **k),
-    "fill_betweenx": lambda ax, **k: ax.fill_betweenx([0, 1, 2], [1, 2, 3], 0, **k),
-    "hexbin": lambda ax, **k: ax.hexbin([1, 2, 3], [1, 2, 3], gridsize=3, **k),
-    "hist": lambda ax, **k: ax.hist([1, 2, 2, 3, 3, 3], **k),
-    "hist2d": lambda ax, **k: ax.hist2d([1, 2, 3], [1, 2, 3], bins=2, **k),
-    "hlines": lambda ax, **k: ax.hlines([1, 2], 0, 1, **k),
-    "imshow": lambda ax, **k: ax.imshow([[1, 2], [3, 9]], **k),
-    "line": lambda ax, **k: ax.line([0, 1, 2], [0, 2, 1], **k),
-    "matshow": lambda ax, **k: ax.matshow([[1, 2], [3, 9]], **k),
-    "pcolor": lambda ax, **k: ax.pcolor([[1, 2], [3, 9]], **k),
-    "pcolormesh": lambda ax, **k: ax.pcolormesh([[1, 2], [3, 9]], **k),
-    "pie": lambda ax, **k: ax.pie([1, 2, 3], **k),
-    "quiver": lambda ax, **k: ax.quiver([0, 1], [0, 1], [1, 1], [1, 0], **k),
-    "scatter": lambda ax, **k: ax.scatter([0, 1, 2], [0, 2, 1], **k),
-    "spy": lambda ax, **k: ax.spy([[1, 0], [0, 1]], **k),
-    "stackplot": lambda ax, **k: ax.stackplot([0, 1, 2], [1, 2, 3], **k),
-    "stairs": lambda ax, **k: ax.stairs([1, 2, 3], [0, 1, 2, 3], **k),
-    "stem": lambda ax, **k: ax.stem([0, 1, 2], [1, 2, 3], **k),
-    "step": lambda ax, **k: ax.step([0, 1, 2], [1, 2, 3], **k),
-    "streamplot": lambda ax, **k: ax.streamplot(
-        [0, 1, 2], [0, 1, 2], [[1] * 3] * 3, [[1] * 3] * 3, **k),
-    "violinplot": lambda ax, **k: ax.violinplot([[1, 2, 2, 3, 4]], **k),
-    "vlines": lambda ax, **k: ax.vlines([1, 2], 0, 1, **k),
+def methods():
+    for cls in AXES.values():
+        for name, f in inspect.getmembers(cls, inspect.isfunction):
+            if not name.startswith(("_", "get_")) and name not in OTHER:
+                yield f"{cls.__name__}.{name}", inspect.signature(f).parameters
+
+
+def test_one_word_per_concept():
+    defaults = {}
+    for name, params in methods():
+        assert not NOT_OUR_WORDS & set(params), name
+        if name.split(".")[1] not in FURNITURE and "kwargs" not in params:
+            assert {"alpha", "zorder"} <= set(params), name
+        assert ("edgecolor" in params) >= ("edgewidth" in params), name
+        for k in ("color", "linestyle", "marker", "cmap", "norm", "vmin", "vmax", "label"):
+            if k in params:
+                defaults.setdefault(k, set()).add(params[k].default)
+    assert defaults["label"] == defaults["norm"] == defaults["vmin"] == defaults["vmax"] == {None}
+    assert defaults["cmap"] <= {"viridis", None}
+
+
+@pytest.mark.parametrize("name", ["eventplot", "stackplot", "pie", "contour"])
+def test_marks_with_parts_take_one_color_or_a_list(name):
+    grid = [[0.0, 1.0], [2.0, 3.0]]
+    call = {
+        "eventplot": lambda ax, c: ax.eventplot([[1, 2], [3]], color=c),
+        "stackplot": lambda ax, c: ax.stackplot([0, 1], [1, 2], [1, 1], color=c),
+        "pie": lambda ax, c: ax.pie([1, 2], color=c),
+        "contour": lambda ax, c: ax.contour(grid, levels=[0.5, 2.5], color=c),
+    }[name]
+
+    def drawn(color):
+        fig, ax = pp.subplots()
+        call(ax, color)
+        painted = [s.stroke if name in ("eventplot", "contour") else s.fill for s in marks(fig)]
+        return {c[:3] for c in painted if c}
+
+    assert drawn("red") == {(255, 0, 0)}
+    assert drawn(["red", "blue"]) == {(255, 0, 0), (0, 0, 255)}
+    if name != "contour":
+        with pytest.raises(ValueError, match="3 colors for 2"):
+            drawn(["red", "blue", "lime"])
+
+
+# -- wrong values --------------------------------------------------------------
+
+X = [1.0, 2.0, 3.0]
+Z = [[1.0, 2.0], [3.0, 4.0]]
+
+
+def _set(**kwargs):
+    return lambda ax: ax.set(**kwargs)
+
+
+WRONG = {
+    "imshow origin": (lambda ax: ax.imshow(Z, origin="bottom"), "'upper' or 'lower', got 'bottom'"),
+    "imshow aspect": (lambda ax: ax.imshow(Z, aspect=2), "aspect must be 'equal' or 'auto'"),
+    "imshow extent": (lambda ax: ax.imshow(Z, extent=(0, 1)), "extent must be 4 numbers"),
+    "text coords": (lambda ax: ax.text(0, 0, "a", coords="figure"), "coords must be 'data' or"),
+    "text weight": (lambda ax: ax.text(0, 0, "a", weight="heavy"), "'normal' or 'bold'"),
+    "text ha": (lambda ax: ax.text(0, 0, "a", ha="middle"), "'left', 'center' or 'right'"),
+    "text fontsize": (lambda ax: ax.text(0, 0, "a", fontsize="big"), "fontsize must be a number"),
+    "hist histtype": (lambda ax: ax.hist(X, histtype="stepfilled"), "'bar' or 'step'"),
+    "hist bins": (lambda ax: ax.hist(X, bins=0), "bins must be 1 or more"),
+    "hist edges": (lambda ax: ax.hist(X, bins=[1]), "at least two finite increasing"),
+    "hist2d bins": (lambda ax: ax.hist2d(X, X, bins=(3, 0)), "bins must be 1 or more"),
+    "hexbin": (lambda ax: ax.hexbin(X, X, gridsize=0), "gridsize must be 1 or more"),
+    "line alpha": (lambda ax: ax.line(X, alpha=50), "alpha runs from 0"),
+    "line linewidth": (lambda ax: ax.line(X, linewidth=-1), "linewidth must be 0 or more"),
+    "line marker": (lambda ax: ax.line(X, marker="none"), "None for no marker"),
+    "line color": (lambda ax: ax.line(X, color="stelblue"), "did you mean 'steelblue'"),
+    "stem linewidth": (lambda ax: ax.stem(X, linewidth=-1), "linewidth must be 0 or more"),
+    "step where": (lambda ax: ax.step(X, X, where="before"), "where must be"),
+    "scatter limits": (lambda ax: ax.scatter(X, X, c=X, vmin=5, vmax=1), "vmin must be below vmax"),
+    "bar width": (lambda ax: ax.bar(X, X, width=-1), "width must be 0 or more"),
+    "bar hatch": (lambda ax: ax.bar(X, X, hatch="o"), "hatch must be made of"),
+    "boxplot": (lambda ax: ax.boxplot([X], orientation="h"), "'vertical' or 'horizontal'"),
+    "violinplot": (lambda ax: ax.violinplot([X], points=1), "points must be 2 or more"),
+    "eventplot": (lambda ax: ax.eventplot([X], orientation="up"), "orientation must be"),
+    "streamplot": (lambda ax: ax.streamplot([0, 1], [0, 1], Z, Z, density=0), "more than 0"),
+    "scalebar loc": (
+        lambda ax: ax.scalebar(x=1, loc="bottom right"),
+        "'lower right', 'lower left'",
+    ),
+    "scalebar x": (lambda ax: ax.scalebar(x=-1), "x must be more than 0"),
+    "axis": (lambda ax: ax.axis("tight"), "'on', 'off', 'equal' or 'auto'"),
+    "legend loc": (lambda ax: ax.legend("bottom"), "expected one of best"),
+    "legend ncols": (lambda ax: ax.legend(ncols=0), "ncols must be 1 or more"),
+    "ticks": (_set(xticks=1.0), "xticks must be a list"),
+    "tick labels": (_set(xticks=[1], xticklabels="a"), "xticklabels must be a list"),
+    "tick rotation": (_set(xtickrotation=float("nan")), "xtickrotation must be finite"),
+    "limits": (_set(xlim=5), r"xlim must be a pair \(lo, hi\)"),
+    "grid": (_set(grid="x"), "grid must be True or False"),
+    "aspect": (_set(aspect=2), "aspect must be 'auto' or 'equal'"),
+    "title_loc": (_set(title_loc="top"), "title_loc must be"),
+    "formatter": (_set(xformatter="%.2f"), r"like '\{x:.2f\}', got '%.2f'"),
+    "broken formatter": (_set(yformatter="{y:.2f}"), "cannot format a number"),
+    "labels": (_set(xticks=[1, 2, 3], xticklabels=["a", "b"]), "got 2 xticklabels for 3 xticks"),
 }
 
-#: Public `Axes` methods that are deliberately *not* marks, and so sit outside
-#: the zorder/alpha/label contract. Grouped by why.
-_NOT_MARKS = frozenset({
-    # Patches: drawn over the data, documented as outside the contract.
-    "polygon", "rectangle", "circle", "ellipse", "fill",
-    # Annotations and reference lines.
-    "text", "annotate", "arrow",
-    "axhline", "axvline", "axline", "axhspan", "axvspan",
-    # Axis and figure plumbing.
-    "axis", "set", "legend", "inset_axes", "twinx", "twiny",
-    "secondary_xaxis", "secondary_yaxis",
-    # Scale wrappers over `set(xscale=)` + `line()`.
-    "loglog", "semilogx", "semilogy",
-    # Readers.
-    "get_aspect", "get_legend_handles_labels", "get_title", "get_xlabel",
-    "get_xlim", "get_xscale", "get_xticklabels", "get_xticks", "get_ylabel",
-    "get_ylim", "get_yscale", "get_yticklabels", "get_yticks",
-})
 
-#: `pie` spells its labels per-wedge and `stackplot` per-series; both have their
-#: own legend tests below. Every other mark takes a singular `label`.
-_NO_SINGULAR_LABEL = {"pie", "stackplot"}
+@pytest.mark.parametrize(("call", "message"), WRONG.values(), ids=WRONG)
+def test_wrong_values_raise_in_the_call_that_got_them(call, message):
+    _, ax = pp.subplots()
+    ax.line(X, X, label="a")
+    with pytest.raises((ValueError, TypeError), match=message):
+        call(ax)
+    assert len(ax.artists) == 1
 
 
-def test_every_public_axes_method_is_classified():
-    """Adding a mark must be a decision, not an omission.
-
-    Each audit found new marks that had quietly skipped the contract because
-    nothing forced anyone to look. A new public method now fails here until it
-    is either registered in `_MARK_CALLS` - which subjects it to every test
-    below - or listed in `_NOT_MARKS` with a reason.
-    """
-    public = {n for n in dir(Axes)
-              if not n.startswith("_") and callable(getattr(Axes, n))}
-
-    unclassified = public - set(_MARK_CALLS) - _NOT_MARKS
-    assert not unclassified, (
-        f"unclassified public Axes method(s): {sorted(unclassified)}. If this is "
-        f"a mark, add it to _MARK_CALLS so the alpha/label/zorder contract is "
-        f"enforced on it; if not, add it to _NOT_MARKS with a reason."
-    )
-    stale = (set(_MARK_CALLS) | _NOT_MARKS) - public
-    assert not stale, f"these no longer exist on Axes: {sorted(stale)}"
-
-
-@pytest.mark.parametrize("name", sorted(_MARK_CALLS))
-def test_every_mark_records_a_mark(name):
-    """Grounds the classification: a `_MARK_CALLS` entry that draws nothing
-    would make every other test in this section vacuous."""
+def test_figures_check_their_options():
     fig, ax = pp.subplots()
-    _MARK_CALLS[name](ax)
-    assert ax._marks, f"{name} recorded no mark"
+    points = ax.scatter([1, 2], [1, 2], c=[1, 2])
+    for call, message in {
+        lambda: pp.subplots(sharex="rows"): "sharex must be True, False, 'all', 'row'",
+        lambda: pp.subplots(0): "nrows must be 1 or more",
+        lambda: fig.colorbar(points, orientation="up"): "orientation must be",
+        lambda: fig.colorbar(points, shrink=0): "shrink must be more than 0",
+        lambda: fig.colorbar(points, formatter="%d"): "a place for the number",
+        lambda: fig.legend("left"): "loc must be 'right' or 'bottom'",
+        lambda: fig.to_bytes("jpg"): "format must be 'png', 'pdf', 'svg', 'tiff' or 'html'",
+        lambda: fig.to_bytes(dpi=0): "dpi must be more than 0",
+        lambda: pp.set_theme(title_weight="heavy"): "title_weight must be 'normal' or 'bold'",
+        lambda: pp.set_theme(line_width=-1): "line_width must be 0 or more",
+        lambda: pp.set_theme(grid="y"): "grid must be True or False",
+        lambda: pp.set_theme(spines=("lef",)): "each of spines must be 'left'",
+        lambda: pp.set_theme(linewidth=2): "did you mean 'line_width'",
+    }.items():
+        with pytest.raises((ValueError, TypeError), match=message):
+            call()
 
 
-@pytest.mark.parametrize("name", sorted(_MARK_CALLS))
-def test_alpha_is_applied_not_merely_accepted(name, tmp_path):
-    """Render at two alphas and compare bytes.
+@pytest.mark.parametrize(
+    ("share", "want"),
+    [
+        ("all", [1000] * 4),
+        (True, [1000] * 4),
+        ("none", [1, 10, 100, 1000]),
+        ("row", [10, 10, 1000, 1000]),
+        ("col", [100, 1000, 100, 1000]),
+    ],
+)
+def test_shared_limits(share, want):
+    _, axs = pp.subplots(2, 2, sharex=share)
+    axs = [ax for row in axs for ax in row]
+    for i, ax in enumerate(axs):
+        ax.line([0, 10**i], [0, 1])
+        ax.set(xmargin=0)
+    assert [ax.get_xlim()[1] for ax in axs] == want
 
-    Accepting the keyword proves nothing: the colormapped kinds have no single
-    color to fold it into, so it has to ride their LUT or their color list,
-    and a mark that takes `alpha` and drops it looks identical to one that
-    honors it until you actually rasterize both.
-    """
-    def render(a):
-        fig, ax = pp.subplots(figsize=(180, 140))
-        _MARK_CALLS[name](ax, alpha=a)
-        out = tmp_path / f"{name}_{a}.png"
-        fig.save(str(out))
-        return out.read_bytes()
 
-    assert render(1.0) != render(0.25), f"{name} accepted alpha but ignored it"
+def test_brackets_join_groups_that_exist():
+    _, ax = pp.subplots()
+    ax.bar(["a", "b"], [1, 2])
+    with pytest.raises(ValueError, match="'c' is not a category on the x axis; it has 'a' or 'b'"):
+        ax.bracket("a", "c", 0.01)
+    assert ax.get_xticklabels() == ["a", "b"]
 
 
-@pytest.mark.parametrize("name", sorted(set(_MARK_CALLS) - _NO_SINGULAR_LABEL))
-def test_every_mark_label_reaches_the_legend(name):
+def test_a_legend_of_nothing_warns():
     fig, ax = pp.subplots()
-    _MARK_CALLS[name](ax, label="L")
-    assert "L" in ax.get_legend_handles_labels()[1], (
-        f"{name} accepted label= but it never reached the legend"
-    )
+    ax.line(X)
+    for call in (ax.legend, fig.legend):
+        with pytest.warns(UserWarning, match="no mark has a label") as caught:
+            call()
+        assert caught[0].filename == __file__
 
 
-@pytest.mark.parametrize("name", sorted(set(_MARK_CALLS) - _NO_SINGULAR_LABEL))
-def test_every_labelled_mark_renders_its_legend(name, tmp_path):
-    """`surface(label=...)` + `legend()` raised `KeyError: 'color'` for a whole
-    release because no test drew the legend it had just asked for."""
-    fig, ax = pp.subplots(figsize=(180, 140))
-    _MARK_CALLS[name](ax, label="L")
-    ax.legend()
-    fig.save(str(tmp_path / f"{name}.png"))
+def test_new_ticks_drop_the_names_of_the_old_ones():
+    _, ax = pp.subplots()
+    ax.line([0, 5])
+    ax.set(yticks=[1, 2], yticklabels=["a", "b"])
+    ax.set(yticks=[1, 2, 3])
+    assert ax.get_yticklabels() == ["1", "2", "3"]
 
 
-@pytest.mark.parametrize("name", sorted(_MARK_CALLS))
-def test_every_mark_honours_zorder(name):
+def test_options_take_numpy_values():
     fig, ax = pp.subplots()
-    _MARK_CALLS[name](ax, zorder=3)
-    assert all(m["zorder"] == 3 for m in ax._marks), f"{name} dropped zorder"
+    ax.line(X, linewidth=np.float32(2), alpha=np.int64(1), simplify=np.bool_(False))
+    ax.set(grid=np.bool_(True), xminor=np.int64(2), xlim=np.array([0, 3]))
+    ax.hist(X, bins=np.int64(3))
+    fig.to_bytes("svg")
 
 
-def test_stackplot_labels_each_series():
+def test_no_color_at_all():
     fig, ax = pp.subplots()
-    ax.stackplot([0, 1, 2], [1, 2, 3], [2, 1, 2], labels=["a", "b"])
-    assert ax.get_legend_handles_labels()[1] == ["a", "b"]
+    ax.bar([1], [1], color="none", edgecolor="red")
+    ax.scatter([1], [1], color="none", edgecolor="red")
+    assert {s.stroke for s in marks(fig)} == {(255, 0, 0, 255)}
+    assert not any(s.fill and s.fill[3] for s in marks(fig))
 
 
-# -- one key per concept, inside the mark dict too ----------------------------
+# -- hints ---------------------------------------------------------------------
 
-def test_the_mark_dict_never_stores_a_stroke_under_width():
-    """The public signatures split `linewidth` from `width`, but the internal
-    mark contract kept both under `"width"` - the same collision, one layer
-    down, disambiguated only by `kind`. `width` is now the data-space extent
-    everywhere and the stroke is always `linewidth`."""
-    fig, ax = pp.subplots()
-    ax.line([0, 1], [0, 1], linewidth=3.0)
-    ax.errorbar([0, 1], [0, 1], yerr=0.1, linewidth=3.0)
-    ax.eventplot([[1, 2]], linewidth=3.0)
-    ax.contour([[1, 2], [3, 4]], linewidth=3.0)
-    for m in ax._marks:
-        assert m.get("linewidth") == pytest.approx(3.0), m["kind"]
-        assert "width" not in m, f"{m['kind']} still stores a stroke as `width`"
+OWNERS = {
+    "Axes": (pp.Axes, _hints.AXES),
+    "Axes3D": (AXES["3d"], _hints.AXES3D),
+    "PolarAxes": (AXES["polar"], _hints.POLAR),
+    "Figure": (pp.Figure, _hints.FIGURE),
+    "pyplotrs": (pp, _hints.MODULE),
+    "Artist": (pp.Artist, _hints.MARK),
+    "options": (pp, _hints.NOTES),
+}
 
 
-def test_width_in_the_mark_dict_is_always_a_data_extent():
-    fig, ax = pp.subplots()
-    ax.bar([0], [1], width=0.5)
-    ax.boxplot([[1, 2, 3]], widths=0.4)
-    ax.violinplot([[1, 2, 3]], widths=0.4)
-    extents = [m["width"] for m in ax._marks]
-    assert extents == [0.5, 0.4, 0.4]
-    assert all(e < 1.0 for e in extents)  # data units here, never points
+def calls_in(hint):
+    """Every call written out in a hint, as ``(path, call)``."""
+    for m in re.finditer(r"(?<![\w.])[A-Za-z_][\w.]*\(", hint):
+        end = m.end()
+        depth = 1
+        while depth:
+            depth += {"(": 1, ")": -1}.get(hint[end], 0)
+            end += 1
+        call = ast.parse(hint[m.start() : end], mode="eval").body
+        yield m.group()[:-1], call
 
 
-# -- the theme reaches every stroke -------------------------------------------
-
-@pytest.mark.parametrize("name,call", [
-    ("line", lambda ax: ax.line([0, 1], [0, 1])),
-    ("errorbar", lambda ax: ax.errorbar([0, 1], [0, 1], yerr=0.1)),
-    ("eventplot", lambda ax: ax.eventplot([[1, 2]])),
-    ("contour", lambda ax: ax.contour([[1, 2], [3, 4]])),
-    ("step", lambda ax: ax.step([0, 1], [0, 1])),
-    ("stairs", lambda ax: ax.stairs([1, 2])),
-    ("hlines", lambda ax: ax.hlines([0], 0, 1)),
-])
-def test_theme_line_width_reaches_every_stroke_mark(name, call):
-    """`errorbar`, `eventplot` and `contour` hardcoded their stroke, so a theme
-    could not restyle them - the same leak Phase 5 found in the style
-    constants, in the marks it did not touch."""
-    fig, ax = pp.subplots(theme=pp.Theme(line_width=6.0))
-    call(ax)
-    assert ax._marks[0]["linewidth"] == pytest.approx(6.0), (
-        f"{name} ignored theme.line_width"
-    )
+def resolve(path, owner):
+    root, _, rest = path.partition(".")
+    if root in ("Axes", "Figure"):
+        return getattr(getattr(pp, root), rest)
+    if root == "pp":
+        out = pp
+        for part in rest.split("."):
+            out = getattr(out, part)
+        return out
+    return getattr(owner, path)
 
 
-# -- one idiom for writing ----------------------------------------------------
+@pytest.mark.parametrize(
+    ("owner", "name", "hint"),
+    [(owner, name, hint) for owner, table in OWNERS.values() for name, hint in table.items()],
+)
+def test_every_hint_names_what_exists(owner, name, hint):
+    if hint != _hints.NOTES.get(name):
+        assert not hasattr(owner, name), "a hint for a name that is there is never shown"
+    for path, call in calls_in(hint):
+        f = resolve(path, owner)
+        params = inspect.signature(f).parameters
+        if inspect.isfunction(f) and "." in f.__qualname__ and not path.startswith("pp."):
+            params = dict(list(params.items())[1:])  # self
+        args = [k for k, p in params.items() if p.kind is p.POSITIONAL_OR_KEYWORD]
+        if not any(p.kind is p.VAR_POSITIONAL for p in params.values()):
+            assert len(call.args) <= len(args), hint
+        for k in call.keywords:
+            themes = path in ("pp.set_theme", "pp.theme_context")
+            known = pp.Theme.__dataclass_fields__ if themes else params
+            assert k.arg in known, hint
+    for attribute in re.findall(r"attribute (\w+)|are in (\w+)", hint):
+        obj = {pp.Axes: pp.subplots()[1], pp.Figure: pp.figure()}.get(owner)
+        assert obj is None or hasattr(obj, "".join(attribute)), hint
 
-def test_polar_has_no_individual_setters():
-    """`PolarAxes` used to carry seven matplotlib-style `set_*` wrappers while
-    `Axes` and `Axes3D` had none, so polar code read differently from every
-    other panel. Writing is `set(**kwargs)` everywhere now."""
-    leftovers = [n for n in dir(PolarAxes)
-                 if n.startswith("set_") and not n.startswith("set__")]
-    assert leftovers == [], f"PolarAxes regrew individual setters: {leftovers}"
+
+def test_suggested_options_exist():
+    everywhere = {k for _, params in methods() for k in params}
+    everywhere |= set(inspect.signature(pp.Figure.colorbar).parameters)
+    everywhere |= set(inspect.signature(pp.Axes.legend).parameters)
+    everywhere |= set(pp.Theme.__dataclass_fields__)
+    for theirs, ours in _hints.OPTIONS.items():
+        assert set(ours) <= everywhere, theirs
+    for note in _hints.NOTES.values():
+        for option in re.findall(r"(?<![\w(])(\w+)=(?![^(]*\))", note):
+            assert option in everywhere | set(inspect.signature(pp.subplots).parameters), note
 
 
-@pytest.mark.parametrize("cls", [Axes, Axes3D, PolarAxes])
-def test_every_axes_class_writes_through_set(cls):
-    assert callable(cls.set)
+@pytest.mark.parametrize(
+    ("owner", "name", "message"),
+    [
+        ("2d", "set_xlabel", r"use set\(xlabel=...\)"),
+        ("2d", "grid", r"use set\(grid=...\)"),
+        ("2d", "scater", "did you mean 'scatter'"),
+        ("2d", "set_theta_zero_location", "no attribute"),
+        ("polar", "set_xlabel", "only 2D axes have it"),
+        ("polar", "hexbin", "only 2D axes have it"),
+        ("polar", "set_rmax", r"use set\(rmax=...\)"),
+        ("3d", "set_zlabel", r"use set\(zlabel=...\)"),
+        ("3d", "set_xscale", "only 2D axes have it"),
+        ("3d", "grid", "always have a grid"),
+        ("3d", "plot_surface", r"surface\(x, y, z\)"),
+    ],
+)
+def test_missing_methods_say_what_to_use(owner, name, message):
+    ax = pp.subplots(projection=None if owner == "2d" else owner)[1]
+    with pytest.raises(AttributeError, match=message):
+        getattr(ax, name)
+    assert not hasattr(ax, name)
 
 
-def test_polar_set_still_covers_everything_the_wrappers_did():
-    fig, ax = pp.subplots(projection="polar")
-    ax.set(title="t", rmin=0.0, rmax=2.0, rticks=[1, 2], thetagrids=[0, 90],
-           theta_zero_location="N", theta_direction=-1, rlabel_position=45.0)
-    assert ax._rmax == pytest.approx(2.0)
-    assert ax._rticks == [1.0, 2.0]
-    assert ax._theta_dir == -1
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("plot", r"pp.subplots\(\), then use Axes.line"),
+        ("scatter", r"then use Axes.scatter\(\)"),
+        ("xlabel", r"Axes.set\(xlabel=...\)"),
+        ("semilogy", "yscale='log'"),
+        ("subplot", "returns all the axes"),
+        ("subplotss", "did you mean 'subplots'"),
+        ("nothing_like_it", "no attribute 'nothing_like_it'$"),
+    ],
+)
+def test_pyplot_names_say_what_to_use(name, message):
+    with pytest.raises(AttributeError, match=message):
+        getattr(pp, name)
+
+
+X3 = (X, X, X)
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (lambda fig, ax: ax.line(X, X, lw=2), r"line\(\) has no option 'lw'; .* 'linewidth'"),
+        (lambda fig, ax: ax.line(X, X, ls=":"), "'linestyle'"),
+        (lambda fig, ax: ax.line(X, X, linewdith=2), "'linewidth'"),
+        (lambda fig, ax: ax.line(X, X, "r--"), "takes x, y, and then options by name: c, color"),
+        (lambda fig, ax: ax.scatter(X, X, s=9), "did you mean 'size'"),
+        (lambda fig, ax: ax.scatter(X, X, markersize=9), "did you mean 'size'"),
+        (lambda fig, ax: ax.text(0, 0, "a", size=9), "did you mean 'fontsize'"),
+        (lambda fig, ax: ax.text(0, 0, s="a"), "did you mean 'text'"),
+        (lambda fig, ax: ax.text(0, 0, "a", transform=1), "coords='axes'"),
+        (lambda fig, ax: ax.errorbar(X, X, fmt="o"), "linestyle=, marker= and color="),
+        (lambda fig, ax: ax.errorbar(X, X, yer=1), "did you mean 'yerr'"),
+        (lambda fig, ax: ax.bar(X, X, facecolor="r"), "did you mean 'color'"),
+        (lambda fig, ax: ax.bar(X, X, linewidth=1), "did you mean 'edgewidth'"),
+        (lambda fig, ax: ax.bar(X, X, yscale="log"), r"use set\(yscale=...\)"),
+        (lambda fig, ax: ax.boxplot([X], labels=["a"]), "named by a dict"),
+        (lambda fig, ax: ax.boxplot([X], vert=False), "did you mean 'orientation'"),
+        (lambda fig, ax: ax.step(X, X, lw=2), r"step\(\) has no option 'lw'"),
+        (lambda fig, ax: ax.circle((0, 0), 1, fc="r"), r"circle\(\) has no option 'fc'.*'color'"),
+        (lambda fig, ax: ax.legend(ncol=2), "did you mean 'ncols'"),
+        (lambda fig, ax: ax.legend(bbox_to_anchor=(1, 1)), r"Figure.legend\(\)"),
+        (lambda fig, ax: ax.set(xlable="x"), "did you mean 'xlabel'"),
+        (lambda fig, ax: ax.set(nonsense=1), "it has title, title_loc"),
+        (lambda fig, ax: fig.save("a.png", bbox_inches="tight"), "saved whole"),
+        (lambda fig, ax: fig.colorbar(None, cax=ax), "puts it beside those axes"),
+        (lambda fig, ax: pp.subplots(dpi=300), r"Figure.save\(path, dpi=...\)"),
+        (lambda fig, ax: pp.subplots(subplot_kw={}), "use projection="),
+        (lambda fig, ax: pp.figure(layout="tight"), "layout is automatic"),
+        (lambda fig, ax: pp.subplots(projection="3d")[1].line(*X3, lw=1), "'linewidth'"),
+        (lambda fig, ax: pp.subplots(projection="polar")[1].line(X, X, lw=1), "'linewidth'"),
+    ],
+)
+def test_unknown_options_say_what_to_use(call, message):
+    with pytest.raises(TypeError, match=message):
+        call(*pp.subplots())
+
+
+def test_other_type_errors_are_left_alone():
+    _, ax = pp.subplots()
+    with pytest.raises(TypeError, match="missing 1 required positional argument: 'y'"):
+        ax.scatter(X)
+    with pytest.raises(TypeError, match="must be numbers"):
+        ax.scatter(X, X, c=["a", "b", "c"])
+
+
+def test_marks_hint_at_attributes():
+    _, ax = pp.subplots()
+    line = ax.line(X)
+    for name, message in {
+        "set_color": "assign to color",
+        "set_lw": "assign to linewidth",
+        "get_linewidth": "it is linewidth",
+        "set_data": "xs and ys",
+        "set_visible": r"remove\(\)",
+    }.items():
+        with pytest.raises(AttributeError, match=message):
+            getattr(line, name)
+
+
+# -- automatic colors ------------------------------------------------------------
+
+
+def color_of(mark):
+    return pp.themes.default.palette.index((*mark.color[:3], 255))
+
+
+@pytest.mark.parametrize("band_first", [False, True])
+def test_a_line_and_its_band_and_markers_match(band_first):
+    _, ax = pp.subplots()
+    for i in range(3):
+        parts = [
+            lambda: ax.line(X, X),
+            lambda: ax.fill_between(X, X, 0, alpha=0.3),
+            lambda: ax.scatter(X, X),
+        ]
+        assert [color_of(part()) for part in parts[:: -1 if band_first else 1]] == [i] * 3
+
+
+def test_error_bars_match_what_they_are_drawn_on():
+    _, ax = pp.subplots()
+    line, bars = ax.line(X, X), ax.errorbar(X, X, yerr=1)
+    assert color_of(line) == color_of(bars) == 0
+    joined = ax.errorbar(X, X, yerr=1, linestyle="solid")
+    assert color_of(joined) == 1
+
+
+def test_nothing_drawn_on_a_solid_area_shares_its_color():
+    _, ax = pp.subplots()
+    marks = [
+        ax.bar(X, X),
+        ax.scatter(X, X),
+        ax.line(X, X),
+        ax.errorbar(X, X),
+        ax.hist(X),
+        ax.line(X),
+    ]
+    assert [color_of(m) for m in marks] == [0, 1, 1, 2, 3, 4]
+
+
+def test_marks_of_twins_never_match():
+    _, ax = pp.subplots()
+    twin = ax.twinx()
+    marks = [
+        ax.line(X, X),
+        twin.scatter(X, X),
+        ax.fill_between(X, X),
+        twin.line(X, X),
+        ax.line(X, X),
+    ]
+    assert [color_of(m) for m in marks] == [0, 1, 0, 1, 2]
+
+
+def test_polar_and_3d_marks_match_too():
+    ax = AXES["polar"](pp.themes.default)
+    assert [color_of(m) for m in (ax.line(X, X), ax.fill(X, X), ax.scatter(X, X))] == [0, 0, 0]
+    ax = AXES["3d"](pp.themes.default)
+    assert [color_of(m) for m in (ax.line(*X3), ax.scatter(*X3), ax.scatter(*X3))] == [0, 0, 1]
+
+
+@pytest.mark.parametrize("labels", [True, "ab", 3])
+def test_labels_are_a_list(labels):
+    _, ax = pp.subplots()
+    for name, draw in {
+        "grouped_bar": lambda: ax.grouped_bar(["u", "v"], [[1, 2], [3, 4]], labels=labels),
+        "stackplot": lambda: ax.stackplot([1, 2], [1, 2], [3, 4], labels=labels),
+        "pie": lambda: ax.pie([1, 2], labels=labels),
+    }.items():
+        with pytest.raises(TypeError, match=rf"{name}\(\): labels must be a list, got"):
+            draw()
