@@ -3,7 +3,7 @@
 Below 1.0 the API may change in a minor release. Every such change is listed here
 with its replacement.
 
-## 0.2.0 (not released yet)
+## 0.2.0 (2026-12-29)
 
 A rewrite for a smaller, clearer codebase. Output and speed are equal or better,
 and a number of names changed; [Moving from 0.1](#moving-from-01) lists them.
