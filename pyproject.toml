@@ -39,7 +39,7 @@ Issues = "https://github.com/tkclam/pyplotrs/issues"
 [dependency-groups]
 dev = [
     "maturin>=1.9",
-    "pytest>=8",
+    "pytest>=9.2.0",
     "numpy>=1.26",
     "ruff>=0.8",
     "pyright>=1.1.390",
