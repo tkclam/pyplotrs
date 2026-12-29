@@ -46,7 +46,7 @@ dev = [
     "tzdata; sys_platform == 'win32'",  # Windows has no time zones of its own
 ]
 bench = ["matplotlib>=3.8", "numpy>=1.26"]
-docs = ["mkdocs>=1.6,<2", "mkdocs-material>=9.5", "mkdocstrings[python]>=0.26"]
+docs = ["mkdocs>=1.6,<2", "mkdocs-material>=9.5", "mkdocstrings[python]>=1.0.8"]
 
 [tool.uv]
 # Rebuild the extension when Rust sources change (`uv run` keeps it current).
