@@ -41,7 +41,7 @@ dev = [
     "maturin>=1.9",
     "pytest>=8",
     "numpy>=1.26",
-    "ruff>=0.8",
+    "ruff>=0.17.8",
     "pyright>=1.1.390",
     "tzdata; sys_platform == 'win32'",  # Windows has no time zones of its own
 ]
