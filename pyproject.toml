@@ -45,7 +45,7 @@ dev = [
     "pyright>=1.1.390",
     "tzdata; sys_platform == 'win32'",  # Windows has no time zones of its own
 ]
-bench = ["matplotlib>=3.8", "numpy>=1.26"]
+bench = ["matplotlib>=3.11.2", "numpy>=1.26"]
 docs = ["mkdocs>=1.6,<2", "mkdocs-material>=9.5", "mkdocstrings[python]>=0.26"]
 
 [tool.uv]
